@@ -1,10 +1,19 @@
 //! Swarmplay core crate.
 
+pub mod config;
+pub mod dialogs;
+pub mod input;
+pub mod logging;
+pub mod update_check;
+
 /// Human-readable application name.
 pub const APP_NAME: &str = "Swarmplay";
 
 /// Crate version string.
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Public GitHub Releases URL.
+pub const RELEASES_URL: &str = "https://github.com/PavluntiyJ/swarmplay/releases";
 
 #[cfg(test)]
 mod tests {
@@ -14,5 +23,6 @@ mod tests {
     fn metadata_constants_are_non_empty() {
         assert_eq!(APP_NAME, "Swarmplay");
         assert!(!APP_VERSION.is_empty());
+        assert!(RELEASES_URL.starts_with("https://"));
     }
 }
