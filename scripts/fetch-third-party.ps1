@@ -107,7 +107,7 @@ function Invoke-VerifiedDownload {
         $ProgressPreference = "SilentlyContinue"
         try {
             Write-Host "Downloading $Url ..."
-            Invoke-WebRequest -Uri $Url -OutFile $tempFile -UseBasicParsing
+            Invoke-WebRequest -Uri $Url -OutFile $tempFile -Headers @{ "User-Agent" = "Swarmplay/0.1.0 (curl-compatible)" } -UseBasicParsing
         } finally {
             $ProgressPreference = $prevProgress
         }
@@ -271,7 +271,7 @@ try {
                 throw "tar.exe extraction failed with exit code $LASTEXITCODE"
             }
         } elseif ($swarmplayBin) {
-            & $swarmplayBin --extract-mpv-archive $mpvArchive $mpvExtract
+            & $swarmplayBin --extract-mpv-archive $mpvArchive --expected-sha256 $mpvCfg["sha256"] --dest $mpvExtract
             if ($LASTEXITCODE -ne 0) {
                 throw "swarmplay --extract-mpv-archive failed with exit code $LASTEXITCODE"
             }

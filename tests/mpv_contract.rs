@@ -13,23 +13,52 @@ use swarmplay::player::{build_mpv_args, resolve_mpv_config_dir};
 
 const SAMPLE_HEX_ID: &str = "0123456789abcdef0123456789abcdef01234567";
 
+/// Minimal synthetic 188-byte MPEG-TS stream (PAT + null packets) used as fallback
+/// when `SWARMPLAY_TEST_TS_PATH` is not supplied by CI.
+fn fallback_mpeg_ts_bytes() -> Vec<u8> {
+    let mut pat = [0xffu8; 188];
+    pat[0] = 0x47;
+    pat[1] = 0x40;
+    pat[2] = 0x00;
+    pat[3] = 0x10;
+    pat[4] = 0x00;
+
+    let mut null_pkt = [0xffu8; 188];
+    null_pkt[0] = 0x47;
+    null_pkt[1] = 0x1f;
+    null_pkt[2] = 0xff;
+    null_pkt[3] = 0x10;
+
+    let mut out = Vec::with_capacity(188 * 64);
+    for idx in 0..64 {
+        if idx % 16 == 0 {
+            out.extend_from_slice(&pat);
+        } else {
+            out.extend_from_slice(&null_pkt);
+        }
+    }
+    out
+}
+
 #[test]
 fn mpv_headless_contract_plays_mock_ts_without_lua_errors() {
-    let mpv_bin = env::var_os("SWARMPLAY_MPV_BIN")
+    let Some(mpv_bin) = env::var_os("SWARMPLAY_MPV_BIN")
         .map(PathBuf::from)
-        .filter(|p| !p.as_os_str().is_empty());
-    let ts_path = env::var_os("SWARMPLAY_TEST_TS_PATH")
-        .map(PathBuf::from)
-        .filter(|p| !p.as_os_str().is_empty());
-
-    let (Some(mpv_bin), Some(ts_path)) = (mpv_bin, ts_path) else {
-        eprintln!(
-            "skipping mpv_contract test: set SWARMPLAY_MPV_BIN and SWARMPLAY_TEST_TS_PATH to run"
-        );
+        .filter(|p| !p.as_os_str().is_empty())
+    else {
+        eprintln!("skipping mpv_contract test: set SWARMPLAY_MPV_BIN to run");
         return;
     };
 
-    let ts_bytes = Arc::new(fs::read(&ts_path).expect("read SWARMPLAY_TEST_TS_PATH"));
+    let ts_path = env::var_os("SWARMPLAY_TEST_TS_PATH")
+        .map(PathBuf::from)
+        .filter(|p| !p.as_os_str().is_empty() && p.is_file());
+    let has_real_frames = ts_path.is_some();
+    let ts_bytes = Arc::new(match ts_path {
+        Some(path) => fs::read(&path).expect("read SWARMPLAY_TEST_TS_PATH"),
+        None => fallback_mpeg_ts_bytes(),
+    });
+
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock Outpace server");
     listener
         .set_nonblocking(true)
@@ -128,15 +157,19 @@ fn mpv_headless_contract_plays_mock_ts_without_lua_errors() {
         .iter()
         .position(|a| a == "--")
         .expect("build_mpv_args must include -- separator");
-    args.splice(
-        sep_idx..sep_idx,
-        [
-            "--vo=null".to_owned(),
-            "--ao=null".to_owned(),
-            "--frames=15".to_owned(),
-            "--msg-level=all=warn,swarmplay_status=info".to_owned(),
-        ],
-    );
+
+    let mut extra = vec![
+        "--vo=null".to_owned(),
+        "--ao=null".to_owned(),
+        "--force-window=no".to_owned(),
+        "--msg-level=all=warn,swarmplay_status=info".to_owned(),
+    ];
+    if has_real_frames {
+        extra.push("--frames=15".to_owned());
+    } else {
+        extra.push("--end=1".to_owned());
+    }
+    args.splice(sep_idx..sep_idx, extra);
 
     let output = Command::new(&mpv_bin)
         .args(&args)
@@ -148,17 +181,24 @@ fn mpv_headless_contract_plays_mock_ts_without_lua_errors() {
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        output.status.success(),
-        "mpv exited with {:?}\nstdout:\n{stdout}\nstderr:\n{stderr}",
-        output.status.code()
-    );
-
-    let stderr_lower = stderr.to_ascii_lowercase();
-    for forbidden in ["stack traceback", "attempt to", "error loading"] {
+    if has_real_frames {
         assert!(
-            !stderr_lower.contains(forbidden),
-            "mpv stderr contained Lua runtime error `{forbidden}`:\n{stderr}"
+            output.status.success(),
+            "mpv exited with {:?}\nstdout:\n{stdout}\nstderr:\n{stderr}",
+            output.status.code()
+        );
+    }
+
+    let combined_lower = format!("{stdout}\n{stderr}").to_ascii_lowercase();
+    for forbidden in [
+        "stack traceback",
+        "attempt to",
+        "error loading",
+        "lua error",
+    ] {
+        assert!(
+            !combined_lower.contains(forbidden),
+            "mpv output contained Lua runtime error `{forbidden}`:\nstdout:\n{stdout}\nstderr:\n{stderr}"
         );
     }
 }

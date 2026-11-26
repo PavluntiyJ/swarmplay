@@ -30,7 +30,7 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@v2
 
   check-and-test:
-    name: Build and test (${{ matrix.os }})
+    name: Build, unit, and contract tests (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
@@ -45,8 +45,105 @@ jobs:
         run: cargo fmt --check
       - name: Run Clippy
         run: cargo clippy --all-targets -- -D warnings
-      - name: Run unit and integration tests
+
+      - name: Install FFmpeg and mpv (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg mpv
+
+      - name: Fetch pinned third-party binaries (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          bash scripts/fetch-third-party.sh --out-dir vendor
+          cp -r assets/mpv-config/* vendor/mpv-config/
+          mkdir -p build
+          ffmpeg -y -f lavfi -i testsrc=size=320x240:rate=25 -f lavfi -i sine=frequency=440 -t 3 -c:v libx264 -pix_fmt yuv420p -c:a aac -f mpegts build/test.ts
+
+      - name: Fetch pinned third-party binaries and FFmpeg clip (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/fetch-third-party.ps1 -IncludeMpv -OutDir vendor
+          Copy-Item -Path assets/mpv-config/* -Destination vendor/mpv-config -Recurse -Force
+          choco install ffmpeg -y
+          New-Item -ItemType Directory -Path build -Force | Out-Null
+          ffmpeg -y -f lavfi -i testsrc=size=320x240:rate=25 -f lavfi -i sine=frequency=440 -t 3 -c:v libx264 -pix_fmt yuv420p -c:a aac -f mpegts build/test.ts
+
+      - name: Run test suite (Linux)
+        if: runner.os == 'Linux'
+        env:
+          SWARMPLAY_NO_DIALOGS: "1"
+          SWARMPLAY_OUTPACE_BIN: ${{ github.workspace }}/vendor/outpace
+          SWARMPLAY_MPV_BIN: mpv
+          SWARMPLAY_MPV_CONFIG_DIR: ${{ github.workspace }}/vendor/mpv-config
+          SWARMPLAY_TEST_TS_PATH: ${{ github.workspace }}/build/test.ts
         run: cargo test
+
+      - name: Run test suite (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          SWARMPLAY_NO_DIALOGS: "1"
+          SWARMPLAY_RUN_REAL_ACESTREAM_REG_TEST: "1"
+          SWARMPLAY_OUTPACE_BIN: ${{ github.workspace }}\vendor\outpace.exe
+          SWARMPLAY_MPV_BIN: ${{ github.workspace }}\vendor\mpv\mpv.exe
+          SWARMPLAY_MPV_CONFIG_DIR: ${{ github.workspace }}\vendor\mpv-config
+          SWARMPLAY_TEST_TS_PATH: ${{ github.workspace }}\build\test.ts
+        run: cargo test
+
+  windows-package-and-smoke:
+    name: Windows package and installer smoke test
+    needs: check-and-test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ensure pinned Rust toolchain
+        run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Inno Setup 6
+        shell: pwsh
+        run: choco install innosetup -y
+      - name: Build portable ZIP and Inno Setup installer
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows-installer.ps1
+      - name: Upload Windows portable artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64-portable
+          path: dist/swarmplay-*-windows-x64-portable.zip
+      - name: Upload Windows installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64-installer
+          path: dist/swarmplay-*-windows-x64-setup.exe
+      - name: Silent install, verify files and HKCU protocol, run headless, and uninstall
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $installer = Get-Item dist\swarmplay-*-windows-x64-setup.exe | Select-Object -First 1
+          $installDir = Join-Path $Env:LOCALAPPDATA "Programs\Swarmplay"
+
+          $proc = Start-Process -FilePath $installer.FullName -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -Wait -PassThru
+          if ($proc.ExitCode -ne 0) { throw "Silent install failed with $($proc.ExitCode)" }
+
+          foreach ($rel in @("swarmplay.exe", "outpace.exe", "mpv\mpv.exe", "mpv-config\mpv.conf", "mpv-config\scripts\swarmplay_status.lua", "THIRD_PARTY_NOTICES.md", "licenses\AGPL-3.0.txt")) {
+            $p = Join-Path $installDir $rel
+            if (-not (Test-Path -LiteralPath $p)) { throw "Missing installed file: $p" }
+          }
+
+          $cmdVal = (Get-ItemProperty -Path "HKCU:\Software\Classes\acestream\shell\open\command")."(default)"
+          if ($cmdVal -notlike "*swarmplay.exe*") { throw "Unexpected protocol command: $cmdVal" }
+
+          & (Join-Path $installDir "swarmplay.exe") --version
+
+          $uninstaller = Join-Path $installDir "unins000.exe"
+          $uproc = Start-Process -FilePath $uninstaller -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -Wait -PassThru
+          if ($uproc.ExitCode -ne 0) { throw "Silent uninstall failed with $($uproc.ExitCode)" }
+
+          Start-Sleep -Seconds 2
+          if (Test-Path -LiteralPath (Join-Path $installDir "mpv\mpv.exe")) { throw "mpv.exe left behind after uninstall" }
+          if (Test-Path -LiteralPath "HKCU:\Software\Classes\acestream") { throw "HKCU acestream key left behind after uninstall" }
 
   fedora-container-smoke:
     name: Fedora container baseline

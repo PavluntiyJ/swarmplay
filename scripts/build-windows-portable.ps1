@@ -1,0 +1,87 @@
+<#
+.SYNOPSIS
+Builds the Windows x64 portable .zip archive (swarmplay + outpace + uosc + mpv-config + notices).
+#>
+[CmdletBinding()]
+param(
+    [Parameter()]
+    [string]$OutDir = "",
+
+    [Parameter()]
+    [string]$StageDir = ""
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = "Stop"
+
+$ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$RepoRoot = Split-Path -Parent $ScriptDir
+
+if ([string]::IsNullOrWhiteSpace($OutDir)) {
+    $OutDir = Join-Path $RepoRoot "dist"
+}
+if ([string]::IsNullOrWhiteSpace($StageDir)) {
+    $StageDir = Join-Path $RepoRoot "build\windows-stage"
+}
+
+function Get-CrateVersion {
+    param([string]$CargoToml)
+    foreach ($line in Get-Content -LiteralPath $CargoToml -Encoding UTF8) {
+        if ($line -match '^\s*version\s*=\s*"([^"]+)"') {
+            return $Matches[1]
+        }
+    }
+    throw "Failed to read package version from $CargoToml"
+}
+
+$version = Get-CrateVersion -CargoToml (Join-Path $RepoRoot "Cargo.toml")
+
+Write-Host "Building swarmplay.exe (release)..."
+Push-Location $RepoRoot
+try {
+    cargo build --release --locked
+    if ($LASTEXITCODE -ne 0) {
+        throw "cargo build --release --locked failed with exit code $LASTEXITCODE"
+    }
+} finally {
+    Pop-Location
+}
+
+if (Test-Path -LiteralPath $StageDir) {
+    Remove-Item -LiteralPath $StageDir -Recurse -Force
+}
+New-Item -ItemType Directory -Path $StageDir -Force | Out-Null
+
+# Stage verified outpace.exe and uosc into StageDir
+& (Join-Path $ScriptDir "fetch-third-party.ps1") -OutDir $StageDir
+if ($LASTEXITCODE -ne 0) {
+    throw "fetch-third-party.ps1 failed"
+}
+
+# Overlay Swarmplay's own mpv-config files on top of uosc
+$srcMpvConfig = Join-Path $RepoRoot "assets\mpv-config"
+$dstMpvConfig = Join-Path $StageDir "mpv-config"
+Get-ChildItem -LiteralPath $srcMpvConfig -Recurse -File | ForEach-Object {
+    $rel = $_.FullName.Substring($srcMpvConfig.Length).TrimStart('\', '/')
+    $target = Join-Path $dstMpvConfig $rel
+    $targetParent = Split-Path -Parent $target
+    if (-not (Test-Path -LiteralPath $targetParent)) {
+        New-Item -ItemType Directory -Path $targetParent -Force | Out-Null
+    }
+    Copy-Item -LiteralPath $_.FullName -Destination $target -Force
+}
+
+Copy-Item -LiteralPath (Join-Path $RepoRoot "target\release\swarmplay.exe") -Destination (Join-Path $StageDir "swarmplay.exe") -Force
+Copy-Item -LiteralPath (Join-Path $RepoRoot "LICENSE") -Destination (Join-Path $StageDir "LICENSE") -Force
+Copy-Item -LiteralPath (Join-Path $RepoRoot "THIRD_PARTY_NOTICES.md") -Destination (Join-Path $StageDir "THIRD_PARTY_NOTICES.md") -Force
+Copy-Item -LiteralPath (Join-Path $RepoRoot "licenses") -Destination (Join-Path $StageDir "licenses") -Recurse -Force
+
+New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
+$zipName = "swarmplay-$version-windows-x64-portable.zip"
+$zipPath = Join-Path $OutDir $zipName
+if (Test-Path -LiteralPath $zipPath) {
+    Remove-Item -LiteralPath $zipPath -Force
+}
+
+Compress-Archive -Path (Join-Path $StageDir "*") -DestinationPath $zipPath -CompressionLevel Optimal
+Write-Host "Created Windows portable archive -> $zipPath"

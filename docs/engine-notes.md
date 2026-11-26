@@ -26,7 +26,7 @@ Future compatibility note: upstream also publishes `aarch64-apple-darwin`, `x86_
 
 - **Version**: `20261108-git-55d3feb45c`
 - **Asset**: `mpv-x86_64-20261108-git-55d3feb45c.7z` (baseline `x86_64` build for full CPU compatibility)
-- **URL (SourceForge)**: `https://sourceforge.net/projects/mpv-player-windows/files/64bit/mpv-x86_64-20261108-git-55d3feb45c.7z/download`
+- **URL (SourceForge)**: `https://downloads.sourceforge.net/project/mpv-player-windows/64bit/mpv-x86_64-20261108-git-55d3feb45c.7z`
 - **Size**: `34145102` bytes
 - **SHA-256**: `465faafbf90527421ccc304870f02e59f3f47d3361a6f526ef95f40f8f2c2459`
 - **Effective binary license**: **GPL-3.0-or-later** (`mpv` defaults to `GPL-2.0-or-later`; FFmpeg is built with `--enable-gpl --enable-version3` linking GPLv2+ libraries and Apache-2.0 OpenSSL 3).

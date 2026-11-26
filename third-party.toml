@@ -28,6 +28,6 @@ version = "20261108-git-55d3feb45c"
 bundled = false
 license = "GPL-3.0-or-later"
 archive = "mpv-x86_64-20261108-git-55d3feb45c.7z"
-url = "https://sourceforge.net/projects/mpv-player-windows/files/64bit/mpv-x86_64-20261108-git-55d3feb45c.7z/download"
+url = "https://downloads.sourceforge.net/project/mpv-player-windows/64bit/mpv-x86_64-20261108-git-55d3feb45c.7z"
 sha256 = "465faafbf90527421ccc304870f02e59f3f47d3361a6f526ef95f40f8f2c2459"
 size_bytes = 34145102
