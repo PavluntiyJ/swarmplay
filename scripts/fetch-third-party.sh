@@ -89,8 +89,22 @@ except ModuleNotFoundError:
                     v = v.split("#", 1)[0].strip()
                 data[current][k] = v
 
-val = data.get(section, {}).get(key)
+sec = data.get(section, {})
+val = sec.get(key)
 if val is None:
+    sys.exit(1)
+val = str(val)
+# Expand manifest templates; {version} first because `tag` may be "v{version}".
+resolved = {}
+for name in ("version", "tag", "repository"):
+    raw = str(sec.get(name, ""))
+    for done, value in resolved.items():
+        raw = raw.replace("{" + done + "}", value)
+    resolved[name] = raw
+for name, value in resolved.items():
+    val = val.replace("{" + name + "}", value)
+if "{" in val and "}" in val:
+    sys.stderr.write("unresolved template in [%s].%s: %s\n" % (section, key, val))
     sys.exit(1)
 print(val)
 PY

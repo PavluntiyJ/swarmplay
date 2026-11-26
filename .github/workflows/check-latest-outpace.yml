@@ -25,7 +25,10 @@ jobs:
         continue-on-error: true
         run: |
           set -euo pipefail
-          TAG=$(curl -fsSL https://api.github.com/repos/outpace-stream/outpace-engine/releases/latest \
+          # Engine repository comes from third-party.toml (ADR 0006: one edit switches the source).
+          REPO=$(python3 -c 'import tomllib; print(tomllib.load(open("third-party.toml", "rb"))["outpace"]["repository"])')
+          echo "repo=$REPO" >> "$GITHUB_OUTPUT"
+          TAG=$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" \
             | python3 -c 'import json, sys; print(json.load(sys.stdin)["tag_name"])')
           VER="${TAG#v}"
           ASSET="outpace-${VER}-x86_64-unknown-linux-musl.tar.gz"
@@ -35,8 +38,8 @@ jobs:
           WORKDIR=$(mktemp -d)
           echo "workdir=$WORKDIR" >> "$GITHUB_OUTPUT"
 
-          curl -fsSL "https://github.com/outpace-stream/outpace-engine/releases/download/${TAG}/SHA256SUMS" -o "$WORKDIR/SHA256SUMS"
-          curl -fsSL "https://github.com/outpace-stream/outpace-engine/releases/download/${TAG}/${ASSET}" -o "$WORKDIR/${ASSET}"
+          curl -fsSL "https://github.com/${REPO}/releases/download/${TAG}/SHA256SUMS" -o "$WORKDIR/SHA256SUMS"
+          curl -fsSL "https://github.com/${REPO}/releases/download/${TAG}/${ASSET}" -o "$WORKDIR/${ASSET}"
           (cd "$WORKDIR" && grep " ${ASSET}$" SHA256SUMS | sha256sum -c -)
           tar -xzf "$WORKDIR/${ASSET}" -C "$WORKDIR"
           OUTPACE_BIN=$(find "$WORKDIR" -type f -name outpace | head -n 1)
@@ -53,6 +56,7 @@ jobs:
           VER="${{ steps.fetch.outputs.ver }}"
           WORKDIR="${{ steps.fetch.outputs.workdir }}"
           WIN_ASSET="outpace-${VER}-x86_64-pc-windows-msvc.zip"
+          REPO="${{ steps.fetch.outputs.repo }}"
 
           if ! grep -q " ${WIN_ASSET}$" "$WORKDIR/SHA256SUMS"; then
             echo "win_vcruntime_free=false" >> "$GITHUB_OUTPUT"
@@ -60,7 +64,7 @@ jobs:
             exit 0
           fi
 
-          curl -fsSL "https://github.com/outpace-stream/outpace-engine/releases/download/${TAG}/${WIN_ASSET}" -o "$WORKDIR/${WIN_ASSET}"
+          curl -fsSL "https://github.com/${REPO}/releases/download/${TAG}/${WIN_ASSET}" -o "$WORKDIR/${WIN_ASSET}"
           (cd "$WORKDIR" && grep " ${WIN_ASSET}$" SHA256SUMS | sha256sum -c -)
           WIN_DIR="$WORKDIR/win-extract"
           mkdir -p "$WIN_DIR"
@@ -149,7 +153,7 @@ jobs:
             });
             const match = existing.data.find(i => i.title === title);
             const body = [
-              `The official Windows \`outpace.exe\` archive in \`outpace-stream/outpace-engine\` \`${tag}\` no longer imports \`VCRUNTIME*\` or \`MSVCP*\` DLLs.`,
+              `The official Windows \`outpace.exe\` archive in \`${{ steps.fetch.outputs.repo }}\` \`${tag}\` no longer imports \`VCRUNTIME*\` or \`MSVCP*\` DLLs.`,
               ``,
               `- **Verified imports:** \`${imports}\``,
               `- **Action:** Consider reverting Windows Outpace staging back to the official release asset in \`third-party.toml\` / \`scripts/fetch-third-party.ps1\` and removing \`scripts/build-outpace-windows.ps1\`.`,
@@ -215,7 +219,7 @@ jobs:
           curl -fsS "http://127.0.0.1:${PORT}/server/api?method=get_version" | grep -q '"result"'
 
           # Run Swarmplay's Outpace binary contract tests against the latest release.
-          cargo test --test outpace_contract
+          cargo test --test engine_contract
 
       - name: Open issue on failure
         if: steps.fetch.outcome == 'failure' || steps.contract.outcome == 'failure'
@@ -232,7 +236,7 @@ jobs:
             });
             const match = existing.data.find(i => i.title === title);
             const body = [
-              `The weekly contract check against the latest \`outpace-stream/outpace-engine\` release failed.`,
+              `The weekly contract check against the latest \`${{ steps.fetch.outputs.repo }}\` release failed.`,
               ``,
               `- **Latest upstream tag:** \`${tag}\``,
               `- **Workflow run:** ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,

@@ -74,7 +74,8 @@ echo "Identifier hygiene check passed."
 # script from matching its own source.
 NAMING_ALLOWED_FILES=("THIRD_PARTY_NOTICES.md" "src/input.rs")
 NAMING_REGEX='(^|[^[:alnum:]_])(ac[e][ -]?str[e]am|ac[e][ -]?pl[a]yer)([^[:alnum:]_]|$)'
-NAMING_STRIP='s/ac[e]str[e]am:[^[:space:]"'"'"'`)<>]*//Ig; s/Classes\\+ac[e]str[e]am//Ig'
+# Third-party repository names are kept verbatim (ADR 0006 names a compatible engine fork).
+NAMING_STRIP='s/ac[e]str[e]am:[^[:space:]"'"'"'`)<>]*//Ig; s/Classes\\+ac[e]str[e]am//Ig; s#open-ott-play/outpace-ac[e]str[e]am##Ig'
 
 naming_status=0
 for file in "${FILES[@]}"; do

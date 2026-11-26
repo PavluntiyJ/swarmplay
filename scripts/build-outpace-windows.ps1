@@ -126,12 +126,51 @@ function Invoke-VerifiedSourceDownload {
 
 $manifest = ConvertFrom-OutpaceToml -Path $ManifestPath
 $outpaceCfg = $manifest["outpace"]
-$version = [string]$outpaceCfg["version"]
-$sourceUrl = [string]$outpaceCfg["source_url"]
-$sourceSha256 = ([string]$outpaceCfg["source_sha256"]).Trim().ToLowerInvariant()
 
-if ([string]::IsNullOrWhiteSpace($version) -or [string]::IsNullOrWhiteSpace($sourceUrl) -or [string]::IsNullOrWhiteSpace($sourceSha256)) {
-    throw "Missing outpace version/source_url/source_sha256 in $ManifestPath"
+# Expands {version}, {tag}, {repository} templates (ADR 0006: one manifest edit switches source).
+function Expand-EngineTemplate {
+    param([string]$Value, [hashtable]$Cfg)
+    $resolved = [ordered]@{}
+    foreach ($name in @("version", "tag", "repository")) {
+        $raw = [string]$Cfg[$name]
+        foreach ($done in $resolved.Keys) {
+            $raw = $raw.Replace("{$done}", $resolved[$done])
+        }
+        $resolved[$name] = $raw
+    }
+    foreach ($name in $resolved.Keys) {
+        $Value = $Value.Replace("{$name}", $resolved[$name])
+    }
+    if ($Value -match '\{[a-z_]+\}') {
+        throw "Unresolved template in third-party.toml [outpace]: $Value"
+    }
+    return $Value
+}
+
+function Get-EngineSetting {
+    param([string]$Key, [string]$Default = "")
+    $raw = [string]$outpaceCfg[$Key]
+    if ([string]::IsNullOrWhiteSpace($raw)) {
+        $raw = $Default
+    }
+    return (Expand-EngineTemplate -Value $raw -Cfg $outpaceCfg)
+}
+
+$version = Get-EngineSetting -Key "version"
+$sourceUrl = Get-EngineSetting -Key "source_url"
+$sourceSha256 = (Get-EngineSetting -Key "source_sha256").Trim().ToLowerInvariant()
+$buildPackage = Get-EngineSetting -Key "build_package"
+$buildBin = Get-EngineSetting -Key "build_bin" -Default "outpace"
+$buildProfile = Get-EngineSetting -Key "build_profile" -Default "release"
+
+if ([string]::IsNullOrWhiteSpace($version) -or [string]::IsNullOrWhiteSpace($sourceUrl) -or [string]::IsNullOrWhiteSpace($sourceSha256) -or [string]::IsNullOrWhiteSpace($buildPackage)) {
+    throw "Missing outpace version/source_url/source_sha256/build_package in $ManifestPath"
+}
+foreach ($token in @($buildPackage, $buildBin, $buildProfile)) {
+    # Passed to cargo as separate arguments; keep them to plain identifiers.
+    if ($token -notmatch '^[A-Za-z0-9_-]+$') {
+        throw "Invalid build setting in third-party.toml [outpace]: '$token'"
+    }
 }
 
 $targetTriple = "x86_64-pc-windows-msvc"
@@ -156,6 +195,7 @@ if ((Test-Path -LiteralPath $cachedExe -PathType Leaf) -and (Test-Path -LiteralP
         $stamp["source_sha256"] -eq $sourceSha256 -and
         $stamp["target"] -eq $targetTriple -and
         $stamp["rustflags"] -eq $requiredRustflags -and
+        $(if ($stamp.ContainsKey("build")) { $stamp["build"] } else { "ace-engine/outpace/dist" }) -eq "$buildPackage/$buildBin/$buildProfile" -and
         $stamp["outpace_sha256"] -eq $actualCachedHash
     ) {
         & $peChecker -Paths @($cachedExe)
@@ -185,7 +225,7 @@ try {
     }
 
     $cargoToml = Get-ChildItem -LiteralPath $srcExtract -Filter "Cargo.toml" -Recurse -File |
-        Where-Object { (Get-Content -LiteralPath $_.FullName -Raw) -match 'ace-engine' } |
+        Where-Object { (Get-Content -LiteralPath $_.FullName -Raw) -match [regex]::Escape($buildPackage) } |
         Select-Object -First 1
     if (-not $cargoToml) {
         throw "Could not find Outpace workspace Cargo.toml in extracted archive"
@@ -201,7 +241,7 @@ try {
 
     Push-Location $workspaceDir
     try {
-        cargo build --locked --profile dist -p ace-engine --bin outpace --target $targetTriple
+        cargo build --locked --profile $buildProfile -p $buildPackage --bin $buildBin --target $targetTriple
         if ($LASTEXITCODE -ne 0) {
             throw "Outpace cargo build failed with exit code $LASTEXITCODE"
         }
@@ -209,7 +249,7 @@ try {
         Pop-Location
     }
 
-    $builtExe = Join-Path $cargoTargetDir "$targetTriple\dist\outpace.exe"
+    $builtExe = Join-Path $cargoTargetDir "$targetTriple\$buildProfile\$buildBin.exe"
     if (-not (Test-Path -LiteralPath $builtExe -PathType Leaf)) {
         throw "Expected built binary not found: $builtExe"
     }
@@ -226,6 +266,7 @@ try {
         "source_sha256=$sourceSha256",
         "target=$targetTriple",
         "rustflags=$requiredRustflags",
+        "build=$buildPackage/$buildBin/$buildProfile",
         "outpace_sha256=$builtHash"
     )
     Set-Content -LiteralPath $stampPath -Value $stampLines -Encoding UTF8
