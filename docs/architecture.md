@@ -32,6 +32,8 @@ flowchart TD
 
 To keep Swarmplay resilient across upstream updates, interactions with Outpace and `mpv` are restricted to a minimal, explicitly tested contract surface:
 
+All engine communication goes through one module, `src/engine/api.rs` (`EngineApi`, implemented by `OutpaceApi`); the link parser produces an engine-neutral `StreamSelector`. `tests/engine_contract.rs` checks the points below against any engine binary (`SWARMPLAY_ENGINE_BIN`). See [ADR 0006](adr/0006-engine-continuity.md) for how the engine source or implementation can be replaced.
+
 ### Outpace Contract Points
 1. **Startup & environment**: `outpace serve` starts with `OUTPACE_BIND=127.0.0.1:<port>`, `OUTPACE_RTMP_BIND=127.0.0.1:0`, `OUTPACE_DATA_DIR`, `OUTPACE_ENABLE_INBOUND=0`, `OUTPACE_ENABLE_SEEDING=1`, `OUTPACE_ACE_COMPAT=1`, and optional `OUTPACE_PREBUFFER_MS`.
 2. **Readiness probe**: `GET /healthz` returns HTTP `200` (`ok`).

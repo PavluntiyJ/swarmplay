@@ -236,7 +236,7 @@ Swarmplay follows an **omnivorous input policy**: the launcher validates untrust
 | --- | --- | --- | --- |
 | `acestream://<id>` (optional `?index=0` or query) | Scheme `acestream://`, safe path/query chars, max length | Native `GET /streams/ace/<id>` (if 40-hex + optional `index=0`), else Compat `GET /ace/getstream?id=<id>&format=` | Native `GET /streams/ace/<id>/status` (or compat `stat_url`) |
 | `<40-hex>` (bare CLI arg) | Exact 40 ASCII hex digits | Native `GET /streams/ace/<id>` | Native `GET /streams/ace/<id>/status` |
-| `acestream:?content_id=<id>` | Safe query encoding, no duplicate/forbidden keys | Native `GET /streams/ace/cid:<id>` (when 40-hex) | Native `GET /streams/ace/cid:<id>/status` |
+| `acestream:?content_id=<id>` | Safe query encoding, no duplicate/forbidden keys | Native `GET /streams/ace/<id>` (when 40-hex; same route as a bare content id, see ADR 0006) | Native `GET /streams/ace/<id>/status` |
 | `acestream:?infohash=<hash>` | Safe query encoding | Native `GET /streams/ace/ih:<hash>` (when 40-hex) | Native `GET /streams/ace/ih:<hash>/status` |
 | `acestream:?magnet=<encoded>` | Safe query encoding | Compat `GET /ace/getstream?magnet=<url-encoded>&format=` (or `format=json` lease -> `playback_url`) | Compat `stat_url` (or `ih:<hex>/status` when decoded) |
 | `magnet:?xt=urn:btih:...` | `magnet:` scheme, safe ASCII chars | Compat `GET /ace/getstream?magnet=<url-encoded>&format=` | Compat `stat_url` |

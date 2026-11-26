@@ -30,7 +30,7 @@ Download the latest release for your platform from **[GitHub Releases](https://g
 ## How It Works (3 Steps)
 
 1. **Install**: Run the installer (or extract the portable `.zip` / AppImage). When asked whether Swarmplay should open stream links, confirm **Yes** (enabled by default).
-2. **Click a link**: Click a stream link in your browser and confirm opening Swarmplay.
+2. **Click a link**: Click a stream link in your browser and confirm opening Swarmplay. You can also start Swarmplay from the Start menu and paste a link into its window (**Ctrl+V**) or drag it there. Settings such as link handling are in the window's menu (right click → **Swarmplay**).
 3. **Watch**: `mpv` opens **immediately** and displays connection progress on screen (`Connecting... peers: N, buffer: X%`) during the 20–60 s cold start, then plays the stream. When you close `mpv`, the background engine shuts down shortly after — nothing lingers in the background.
 
 ---

@@ -72,7 +72,19 @@ All log files, `--collect-logs`, `--diagnose`, and `--debug` console output pass
 
 If a live stream hits EOF or drops temporarily while peers are scarce, `mpv` stays open, displays an overlay with the elapsed wait (`Stream interrupted, waiting for data... 45 s, peers: N`), and retries the engine URL for up to 3 minutes before prompting with an on-screen `[ Retry ]` button (or press `R`). Persistent stalls with a frozen live window are upstream Outpace behavior (see `docs/engine-notes.md`, section 6).
 
-## 5a. One Window vs. Several Windows (`multi_window`)
+## 5a. Starting Without a Link, Pasting Links, and the Swarmplay Menu
+
+- Starting Swarmplay without a link (Start menu shortcut, double-clicking `swarmplay.exe`) opens the player window with the hint *"Click a stream link in your browser, or paste it here (Ctrl+V)"*. If a Swarmplay window is already open, it is brought to the front instead.
+- **Ctrl+V** or **dragging a link into the window** opens it through exactly the same path as a click in the browser (`swarmplay <link>`: same validation, same single-window behavior). Text that is not a stream link shows an error in the window; the window stays open and the current stream (if any) continues.
+- **Menu** (right click, or the menu button) → **Swarmplay**:
+  - **Link handling: on / off** — turns opening `acestream://` links in this Swarmplay copy on or off (per user, no administrator rights). "off (another Swarmplay copy)" / "off (another program)" means links currently open elsewhere; choosing the item makes them open here.
+  - **Check for updates** — checks GitHub Releases and opens the download page when a newer version exists.
+  - **Open logs folder** — opens the folder with the masked logs.
+  - **About** — version and project link.
+- Window texts follow the Windows display language (English, or Russian). Set `SWARMPLAY_UI_LANG=en` or `ru` to override.
+- The portable build asks once on first start whether to open links in Swarmplay (*"Yes, open links in Swarmplay"* / *"Not now"*). The installer asks with its checkbox on a fresh install only; after that, the menu item is the single place to change it, and upgrades keep the current setting.
+
+## 5b. One Window vs. Several Windows (`multi_window`)
 
 By default Swarmplay behaves like a classic single-window player: clicking another `acestream://` link while a Swarmplay window is open replaces the stream in that window (via mpv's JSON IPC), closes the previous engine session, and brings the window to the front. To open every link in its own window instead, set in `config.toml` (`%APPDATA%\swarmplay\Swarmplay\config\config.toml` on Windows):
 

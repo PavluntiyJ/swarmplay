@@ -7,6 +7,7 @@ Items below track pre-release Windows installer verification before `v0.1.0` and
 - Finalize the Windows installer decision in [ADR 0001](adr/0001-windows-installer.md) after portable testing in Windows Sandbox.
 - Build the Windows installer (`swarmplay-<version>-windows-x64-setup.exe`) and verify install, `mpv` download/SHA-256 check, `acestream://` browser launch, upgrade-in-place, and full uninstall cleanup inside **Windows Sandbox**.
 - ~~Add Russian localization to the Windows installer~~ (done: `Russian.isl` + localized `[CustomMessages]`, selected automatically from the Windows UI language).
+- Russian translation of the remaining player texts: the waiting hint, paste errors, and the Swarmplay menu are translated (`TEXTS` in `swarmplay_status.lua`); the connection/reconnect status lines and engine error messages in the overlay, and the native dialogs of the launcher (first-run question, errors), are still English only.
 
 ## 1. Local `.acelive` / `.torrent` Transport File Double-Click Support (Deferred)
 
