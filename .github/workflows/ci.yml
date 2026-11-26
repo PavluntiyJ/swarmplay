@@ -47,16 +47,15 @@ jobs:
         with:
           path: build/outpace-cache
           key: outpace-win-${{ runner.os }}-${{ hashFiles('third-party.toml') }}
+      - name: Install Linux build and test dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg mpv pkg-config libwayland-dev
       - name: Check formatting
         run: cargo fmt --check
       - name: Run Clippy
         run: cargo clippy --all-targets -- -D warnings
-
-      - name: Install FFmpeg and mpv (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg mpv
 
       - name: Fetch pinned third-party binaries (Linux)
         if: runner.os == 'Linux'
@@ -81,7 +80,7 @@ jobs:
         env:
           SWARMPLAY_NO_DIALOGS: "1"
           SWARMPLAY_OUTPACE_BIN: ${{ github.workspace }}/vendor/outpace
-          SWARMPLAY_MPV_BIN: mpv
+          SWARMPLAY_MPV_BIN: /usr/bin/mpv
           SWARMPLAY_MPV_CONFIG_DIR: ${{ github.workspace }}/vendor/mpv-config
           SWARMPLAY_TEST_TS_PATH: ${{ github.workspace }}/build/test.ts
         run: cargo test
