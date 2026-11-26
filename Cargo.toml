@@ -4,10 +4,10 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.99.1"
 license = "MIT"
-description = "Click-a-link-and-watch player launcher for public Ace Stream links, powered by Outpace and mpv"
+description = "Click-a-link-and-watch player launcher for public P2P live stream links, powered by Outpace and mpv"
 repository = "https://github.com/PavluntiyJ/swarmplay"
 readme = "README.md"
-keywords = ["acestream", "mpv", "outpace", "streaming", "launcher"]
+keywords = ["p2p", "mpv", "outpace", "streaming", "launcher"]
 categories = ["multimedia::video"]
 
 [dependencies]

@@ -39,4 +39,6 @@ On Linux, Swarmplay uses the system-installed `mpv` or Flatpak `io.mpv.Mpv` pack
 
 ## 4. Disclaimer
 
-Swarmplay is an independent open-source project and is not affiliated with, sponsored by, or endorsed by Ace Stream, Outpace, mpv, or uosc. "Ace Stream" is mentioned solely to describe link protocol compatibility.
+Ace Stream is a trademark of its respective owner. Swarmplay is an independent project, not affiliated with or endorsed by it, and refers to the acestream:// link scheme only to describe compatibility.
+
+Swarmplay is likewise not affiliated with, sponsored by, or endorsed by the Outpace, mpv, or uosc projects.

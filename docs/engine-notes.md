@@ -76,7 +76,7 @@ All Outpace daemon settings are read once at startup:
 
 | Variable | Upstream v1.3.0 Default | Swarmplay Default | Notes |
 | --- | --- | --- | --- |
-| `OUTPACE_BIND` | `127.0.0.1:6878` | `127.0.0.1:<port>` (preferred `16878`) | Loopback-only; avoids colliding with official Ace Stream on `6878`. |
+| `OUTPACE_BIND` | `127.0.0.1:6878` | `127.0.0.1:<port>` (preferred `16878`) | Loopback-only; avoids colliding with other local P2P engines on the common default port `6878`. |
 | `OUTPACE_RTMP_BIND` | `127.0.0.1:1935` | `127.0.0.1:0` | Ephemeral loopback port avoids conflicts on `1935`. |
 | `OUTPACE_DATA_DIR` | platform data dir + `outpace` | `<swarmplay_data_dir>/outpace` | Stores node identity and warm peer cache cleanly under Swarmplay's directory. |
 | `OUTPACE_ENABLE_INBOUND` | `true` | `0` | Outbound-only by default (no listening peer port, no Windows Firewall prompt). Configurable to `1` for full-participant mode. |

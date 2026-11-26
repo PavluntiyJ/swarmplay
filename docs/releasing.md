@@ -40,7 +40,7 @@ SourceForge does not have a built-in Renovate datasource. Rather than maintainin
 | Scenario | How Detected | Action |
 | --- | --- | --- |
 | **Incompatible new Outpace release** | Weekly `.github/workflows/check-latest-outpace.yml` opens an `upstream-breakage` issue, or Renovate PR fails contract tests | **Do not merge** the bump. Keep `third-party.toml` on the working pin; fix Swarmplay's adapter/parser against the new Outpace contract in a dedicated PR before updating the pin. |
-| **Ace Stream network/protocol change** | Live stream playback fails across users | Wait for an upstream fix in `outpace-stream/outpace-engine`, then update the Outpace pin through the standard PR + CI + live verification flow. |
+| **Upstream P2P network/protocol change** | Live stream playback fails across users | Wait for an upstream fix in `outpace-stream/outpace-engine`, then update the Outpace pin through the standard PR + CI + live verification flow. |
 | **Pinned SourceForge `mpv` URL disappears or checksum fails** | Weekly `.github/workflows/check-mpv-pin.yml` opens an `upstream-breakage` issue | Re-pin `[mpv_windows]` to the latest verified SourceForge archive using Section 3 (or switch to the deferred alternative in [ADR 0004](adr/0004-mpv-discovery-and-bundling.md)) and cut a patch release. |
 | **Bug in Swarmplay code** | Bug report or CI failure | Fix on a `fix/<topic>` branch with a regression test, verify CI on Windows + Linux, and cut a patch release. |
 

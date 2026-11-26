@@ -1,9 +1,11 @@
 # Swarmplay
 
-A lightweight, ad-free, open-source **"click a link and watch"** player launcher for public, unencrypted Ace Stream (`acestream://`) links — powered by the [Outpace](https://github.com/outpace-stream/outpace-engine) engine and [mpv](https://mpv.io) with [uosc](https://github.com/tomasklaen/uosc).
+A lightweight, ad-free, open-source **"click a link and watch"** player launcher for public, unencrypted P2P live streams — powered by the [Outpace](https://github.com/outpace-stream/outpace-engine) engine and [mpv](https://mpv.io) with [uosc](https://github.com/tomasklaen/uosc).
+
+Swarmplay opens `acestream://` links from your browser or the command line.
 
 > [!NOTE]
-> Swarmplay is an independent project and is **not** affiliated with, sponsored by, or endorsed by Ace Stream or the Outpace project. "Ace Stream" is used solely to describe link protocol compatibility.
+> Swarmplay is an independent project and is **not** affiliated with the Outpace, mpv, or uosc projects. Third-party components, licenses, and trademarks are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ---
 
@@ -27,8 +29,8 @@ Download the latest release for your platform from **[GitHub Releases](https://g
 
 ## How It Works (3 Steps)
 
-1. **Install**: Run the installer (or extract the portable `.zip` / AppImage). When asked *"Open Ace Stream links (`acestream://`) with Swarmplay?"*, confirm **Yes** (enabled by default).
-2. **Click a link**: Click any `acestream://` link in your browser and confirm opening Swarmplay.
+1. **Install**: Run the installer (or extract the portable `.zip` / AppImage). When asked whether Swarmplay should open stream links, confirm **Yes** (enabled by default).
+2. **Click a link**: Click a stream link in your browser and confirm opening Swarmplay.
 3. **Watch**: `mpv` opens **immediately** and displays connection progress on screen (`Connecting... peers: N, buffer: X%`) during the 20–60 s cold start, then plays the stream. When you close `mpv`, the background engine shuts down shortly after — nothing lingers in the background.
 
 ---
@@ -41,11 +43,11 @@ Early releases of Swarmplay are **unsigned**. When running the installer or port
 ### Network, Firewall, and Seeding
 - By default, Swarmplay runs Outpace with **outbound-only reciprocal seeding** (`OUTPACE_ENABLE_INBOUND=0`, `OUTPACE_ENABLE_SEEDING=1`). It uploads pieces over connections it opens itself and does **not** open a listening port (`8621`), so Windows Firewall will not prompt you and no admin privileges are needed.
 - Advanced users can opt into full-participant inbound seeding (TCP `8621`) in Swarmplay's configuration file if desired.
-- Swarmplay binds the local HTTP API strictly to `127.0.0.1` on a non-colliding port (preferring `16878`) so it never conflicts with an existing official Ace Stream installation on `6878`.
-- **Browser JavaScript port `6878` note**: Websites that talk directly to `http://127.0.0.1:6878` via browser JavaScript instead of using `acestream://` links are **not** supported unless you deliberately configure Swarmplay to bind to port `6878`.
+- Swarmplay binds the local HTTP API strictly to `127.0.0.1` on a non-colliding port (preferring `16878`) so it never conflicts with another local P2P engine that uses the common default port `6878`.
+- **Browser JavaScript port `6878` note**: Websites that talk directly to `http://127.0.0.1:6878` via browser JavaScript instead of opening stream links are **not** supported unless you deliberately configure Swarmplay to bind to port `6878`.
 
 ### Scope & Privacy
-- Supports **public, unencrypted** streams only (live streams, `acestream://`, `acestream:?content_id=`, `acestream:?infohash=`, `acestream:?magnet=`, `acestream:?url=`).
+- Supports **public, unencrypted** live streams only, in every link form Outpace accepts (`content_id`, `infohash`, `magnet`, and transport-file `url` parameters).
 - No ads, no accounts, no telemetry, no analytics, and no built-in channel catalogs or EPG.
 - Logs automatically mask content identifiers and infohashes.
 

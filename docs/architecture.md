@@ -2,7 +2,7 @@
 
 Swarmplay is a thin, native Rust launcher (`swarmplay` / `swarmplay.exe`) with no embedded browser, webview, or custom video renderer. It connects `acestream://` links from a browser or command line to two external processes:
 
-1. **Outpace engine (`outpace serve`)**: unmodified official release binary handling Ace Stream P2P swarm discovery, piece verification, and local loopback HTTP delivery.
+1. **Outpace engine (`outpace serve`)**: unmodified official release binary handling P2P swarm discovery, piece verification, and local loopback HTTP delivery.
 2. **mpv + uosc + Lua status overlay**: handles the entire video window, playback controls, and live connection/buffering status OSD.
 
 ## End-to-End User Journey

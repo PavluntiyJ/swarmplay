@@ -20,7 +20,7 @@ pub enum PlaybackRoute {
         status_path: String,
         display_id: String,
     },
-    /// Outpace Ace-compatible endpoint (`/ace/getstream?...`).
+    /// Outpace compatibility endpoint (`/ace/getstream?...`).
     Compat {
         playback_path: String,
         compat_json_path: String,

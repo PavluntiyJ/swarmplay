@@ -62,3 +62,43 @@ if [[ "$status" -ne 0 ]]; then
 fi
 
 echo "Identifier hygiene check passed."
+
+# --- Naming hygiene (AGENTS.md section 1) ---------------------------------------------
+# The upstream protocol vendor's product/brand names must not appear anywhere except the
+# single disclaimer line in THIRD_PARTY_NOTICES.md and the link-parsing code + its tests.
+# Technically required spellings are stripped before matching:
+#   - the link scheme itself (`<scheme>://...`, `<scheme>:?...`);
+#   - the per-user protocol registry key (`Classes\<scheme>`).
+# Identifiers such as `parse_<scheme>_query` or `OUTPACE_ACE_COMPAT` never match because the
+# pattern requires a non-word character on both sides. Character classes below keep this
+# script from matching its own source.
+NAMING_ALLOWED_FILES=("THIRD_PARTY_NOTICES.md" "src/input.rs")
+NAMING_REGEX='(^|[^[:alnum:]_])(ac[e][ -]?str[e]am|ac[e][ -]?pl[a]yer)([^[:alnum:]_]|$)'
+NAMING_STRIP='s/ac[e]str[e]am:[^[:space:]"'"'"'`)<>]*//Ig; s/Classes\\+ac[e]str[e]am//Ig'
+
+naming_status=0
+for file in "${FILES[@]}"; do
+  [[ -f "$file" ]] || continue
+  rel="${file#./}"
+  skip=0
+  for allowed in "${NAMING_ALLOWED_FILES[@]}"; do
+    [[ "$rel" == "$allowed" ]] && skip=1
+  done
+  [[ "$skip" -eq 1 ]] && continue
+  if ! grep -Iq . "$file" 2>/dev/null; then
+    continue
+  fi
+  if hits="$(sed -E "$NAMING_STRIP" "$file" | grep -n -i -E "$NAMING_REGEX")"; then
+    while IFS= read -r hit; do
+      echo "NAMING ERROR: upstream brand name in ${rel}:${hit%%:*}: ${hit#*:}" >&2
+    done <<< "$hits"
+    naming_status=1
+  fi
+done
+
+if [[ "$naming_status" -ne 0 ]]; then
+  echo "Use neutral wording (\"Swarmplay link\", \"P2P stream\"). Only the link scheme with '://' or ':?', the registry key, and the disclaimer in THIRD_PARTY_NOTICES.md are allowed." >&2
+  exit 1
+fi
+
+echo "Naming hygiene check passed."

@@ -5,7 +5,7 @@
 
 ## Context
 
-Swarmplay launches `outpace serve` on demand when a user clicks an `acestream://` link, must coexist cleanly with an already-installed official Ace Stream engine (listening on `127.0.0.1:6878`), must accept all link formats supported by Outpace `v1.3.0`, must allow opening a second stream while one stream is already playing, and must never leave orphaned background processes after all `mpv` windows close.
+Swarmplay launches `outpace serve` on demand when a user clicks an `acestream://` link, must coexist cleanly with another locally installed P2P engine already listening on the common default port `127.0.0.1:6878`, must accept all link formats supported by Outpace `v1.3.0`, must allow opening a second stream while one stream is already playing, and must never leave orphaned background processes after all `mpv` windows close.
 
 ## Decision
 
