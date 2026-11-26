@@ -1,4 +1,5 @@
 # Build & packaging artifacts
+/.worktrees/
 /target/
 /dist/
 /build/
