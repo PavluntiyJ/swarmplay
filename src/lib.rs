@@ -4,6 +4,9 @@ pub mod config;
 pub mod dialogs;
 pub mod input;
 pub mod logging;
+pub mod mpv_download;
+pub mod player;
+pub mod protocol;
 pub mod update_check;
 
 /// Human-readable application name.

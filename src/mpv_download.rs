@@ -1,0 +1,395 @@
+//! Pinned SHA-256-verified Windows `mpv` downloader and atomic `.7z` extractor.
+
+use std::error::Error;
+use std::fmt;
+use std::fs::{self, File};
+use std::io::{self, BufReader, BufWriter, Read, Write};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+
+use crate::dialogs::ask_retry;
+use crate::logging::Logger;
+use crate::{APP_NAME, APP_VERSION};
+
+const THIRD_PARTY_TOML: &str = include_str!("../third-party.toml");
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const READ_TIMEOUT: Duration = Duration::from_secs(60);
+const CHUNK_SIZE: usize = 64 * 1024;
+
+#[derive(Debug, Deserialize)]
+struct ThirdPartyManifest {
+    mpv_windows: PinnedMpvSpec,
+}
+
+/// Pinned Windows `mpv` archive specification loaded from `third-party.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct PinnedMpvSpec {
+    pub version: String,
+    pub archive: String,
+    pub url: String,
+    pub sha256: String,
+    pub size_bytes: u64,
+}
+
+/// Returns the pinned `[mpv_windows]` specification embedded from `third-party.toml`.
+pub fn pinned_mpv_spec() -> PinnedMpvSpec {
+    let manifest: ThirdPartyManifest =
+        toml::from_str(THIRD_PARTY_TOML).expect("valid embedded third-party.toml");
+    manifest.mpv_windows
+}
+
+/// Errors returned while downloading, verifying, or extracting `mpv`.
+#[derive(Debug)]
+pub enum DownloadError {
+    Network(String),
+    ChecksumMismatch { expected: String, actual: String },
+    Extraction(String),
+    Io(io::Error),
+}
+
+impl fmt::Display for DownloadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Network(msg) => write!(f, "network download failed: {msg}"),
+            Self::ChecksumMismatch { expected, actual } => {
+                write!(
+                    f,
+                    "SHA-256 checksum mismatch (expected {expected}, got {actual})"
+                )
+            }
+            Self::Extraction(msg) => write!(f, "archive extraction failed: {msg}"),
+            Self::Io(err) => write!(f, "filesystem I/O error: {err}"),
+        }
+    }
+}
+
+impl Error for DownloadError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Io(err) => Some(err),
+            Self::Network(_) | Self::ChecksumMismatch { .. } | Self::Extraction(_) => None,
+        }
+    }
+}
+
+impl From<io::Error> for DownloadError {
+    fn from(value: io::Error) -> Self {
+        Self::Io(value)
+    }
+}
+
+struct RemoveFileGuard(PathBuf);
+
+impl Drop for RemoveFileGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+struct RemoveDirGuard {
+    path: PathBuf,
+    active: bool,
+}
+
+impl RemoveDirGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path, active: true }
+    }
+}
+
+impl Drop for RemoveDirGuard {
+    fn drop(&mut self) {
+        if self.active {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
+/// Downloads an `mpv` `.7z` archive to `<dest_dir>.download.part`, verifies its SHA-256 digest,
+/// and atomically extracts it into `dest_dir`, returning the path to `mpv.exe`.
+///
+/// Any partial file or staging directory is removed on error so unverified files are never kept.
+pub fn download_and_install_mpv<F>(
+    url: &str,
+    expected_sha256: &str,
+    dest_dir: &Path,
+    mut on_progress: F,
+) -> Result<PathBuf, DownloadError>
+where
+    F: FnMut(u64, Option<u64>),
+{
+    if let Some(parent) = dest_dir.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
+    }
+
+    let part_path = sibling_path(dest_dir, ".download.part")?;
+    let _ = fs::remove_file(&part_path);
+    let _part_guard = RemoveFileGuard(part_path.clone());
+
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(CONNECT_TIMEOUT)
+        .timeout_read(READ_TIMEOUT)
+        .build();
+    let user_agent = format!("{APP_NAME}/{APP_VERSION} (curl-compatible)");
+
+    let response = agent
+        .get(url)
+        .set("User-Agent", &user_agent)
+        .call()
+        .map_err(|err| match err {
+            ureq::Error::Status(code, _) => {
+                DownloadError::Network(format!("HTTP {code} from {url}"))
+            }
+            ureq::Error::Transport(transport) => DownloadError::Network(transport.to_string()),
+        })?;
+
+    if !(200..300).contains(&response.status()) {
+        return Err(DownloadError::Network(format!(
+            "unexpected HTTP status {}",
+            response.status()
+        )));
+    }
+
+    let total_bytes = response
+        .header("Content-Length")
+        .and_then(|val| val.trim().parse::<u64>().ok());
+
+    let mut reader = response.into_reader();
+    let file = File::create(&part_path)?;
+    let mut writer = BufWriter::new(file);
+    let mut hasher = Sha256::new();
+    let mut downloaded: u64 = 0;
+    let mut buf = [0u8; CHUNK_SIZE];
+
+    loop {
+        let read_bytes = reader
+            .read(&mut buf)
+            .map_err(|err| DownloadError::Network(format!("stream read failed: {err}")))?;
+        if read_bytes == 0 {
+            break;
+        }
+        writer.write_all(&buf[..read_bytes])?;
+        hasher.update(&buf[..read_bytes]);
+        downloaded = downloaded.saturating_add(read_bytes as u64);
+        on_progress(downloaded, total_bytes);
+    }
+
+    writer.flush()?;
+    drop(writer);
+
+    if let Some(expected_len) = total_bytes
+        && downloaded != expected_len
+    {
+        return Err(DownloadError::Network(format!(
+            "truncated download: received {downloaded} of {expected_len} bytes"
+        )));
+    }
+
+    let expected_norm = normalize_hex(expected_sha256);
+    let actual_sha256 = hex::encode(hasher.finalize());
+    if actual_sha256 != expected_norm {
+        return Err(DownloadError::ChecksumMismatch {
+            expected: expected_norm,
+            actual: actual_sha256,
+        });
+    }
+
+    extract_verified_archive(&part_path, &expected_norm, dest_dir)
+}
+
+/// Re-verifies `archive_path` against `expected_sha256`, extracts `.7z` contents into
+/// `<dest_dir>.staging`, locates `mpv.exe`, and atomically swaps the directory into `dest_dir`.
+pub fn extract_verified_archive(
+    archive_path: &Path,
+    expected_sha256: &str,
+    dest_dir: &Path,
+) -> Result<PathBuf, DownloadError> {
+    let expected_norm = normalize_hex(expected_sha256);
+    let actual_sha256 = sha256_file(archive_path)?;
+    if actual_sha256 != expected_norm {
+        return Err(DownloadError::ChecksumMismatch {
+            expected: expected_norm,
+            actual: actual_sha256,
+        });
+    }
+
+    if let Some(parent) = dest_dir.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
+    }
+
+    let staging_dir = sibling_path(dest_dir, ".staging")?;
+    if staging_dir.exists() {
+        fs::remove_dir_all(&staging_dir)?;
+    }
+    let mut staging_guard = RemoveDirGuard::new(staging_dir.clone());
+    fs::create_dir_all(&staging_dir)?;
+
+    sevenz_rust2::decompress_file(archive_path, &staging_dir)
+        .map_err(|err| DownloadError::Extraction(err.to_string()))?;
+
+    let source_root = locate_mpv_root(&staging_dir)?;
+    let backup_dir = sibling_path(dest_dir, ".old")?;
+    if backup_dir.exists() {
+        fs::remove_dir_all(&backup_dir)?;
+    }
+
+    let had_existing = dest_dir.exists();
+    if had_existing {
+        fs::rename(dest_dir, &backup_dir)?;
+    }
+
+    if let Err(err) = fs::rename(&source_root, dest_dir) {
+        if had_existing && backup_dir.exists() {
+            let _ = fs::rename(&backup_dir, dest_dir);
+        }
+        return Err(DownloadError::Io(err));
+    }
+
+    if source_root == staging_dir {
+        staging_guard.active = false;
+    }
+
+    if had_existing && backup_dir.exists() {
+        let _ = fs::remove_dir_all(&backup_dir);
+    }
+
+    let mpv_exe = dest_dir.join("mpv.exe");
+    if !mpv_exe.is_file() {
+        return Err(DownloadError::Extraction(
+            "mpv.exe missing after directory installation".to_owned(),
+        ));
+    }
+
+    Ok(mpv_exe)
+}
+
+/// Ensures `dest_dir/mpv.exe` exists, prompting the user to retry if downloading fails.
+pub fn ensure_windows_mpv_interactive(
+    dest_dir: &Path,
+    logger: &Logger,
+) -> Result<PathBuf, DownloadError> {
+    let existing = dest_dir.join("mpv.exe");
+    if existing.is_file() {
+        return Ok(existing);
+    }
+
+    let spec = pinned_mpv_spec();
+    loop {
+        logger.info(&format!(
+            "Downloading pinned mpv {} ({})...",
+            spec.version, spec.archive
+        ));
+
+        match download_and_install_mpv(&spec.url, &spec.sha256, dest_dir, |_, _| {}) {
+            Ok(path) => {
+                logger.info("Pinned mpv download and SHA-256 verification succeeded.");
+                return Ok(path);
+            }
+            Err(err) => {
+                logger.error(&format!("mpv download failed: {err}"));
+                let message = format!(
+                    "Swarmplay could not download or verify mpv ({}):\n{err}",
+                    spec.archive
+                );
+                if !ask_retry("Swarmplay — mpv Download Failed", &message) {
+                    return Err(err);
+                }
+            }
+        }
+    }
+}
+
+fn locate_mpv_root(staging_dir: &Path) -> Result<PathBuf, DownloadError> {
+    if staging_dir.join("mpv.exe").is_file() {
+        return Ok(staging_dir.to_path_buf());
+    }
+
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(staging_dir)? {
+        entries.push(entry?.path());
+    }
+
+    if entries.len() == 1 && entries[0].is_dir() && entries[0].join("mpv.exe").is_file() {
+        return Ok(entries.into_iter().next().expect("checked len == 1"));
+    }
+
+    Err(DownloadError::Extraction(
+        "extracted .7z archive does not contain mpv.exe at root or in a single nested directory"
+            .to_owned(),
+    ))
+}
+
+fn sha256_file(path: &Path) -> Result<String, DownloadError> {
+    let file = File::open(path)?;
+    let mut reader = BufReader::new(file);
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; CHUNK_SIZE];
+
+    loop {
+        let read_bytes = reader.read(&mut buf)?;
+        if read_bytes == 0 {
+            break;
+        }
+        hasher.update(&buf[..read_bytes]);
+    }
+
+    Ok(hex::encode(hasher.finalize()))
+}
+
+fn normalize_hex(raw: &str) -> String {
+    raw.trim().to_ascii_lowercase()
+}
+
+fn sibling_path(dest_dir: &Path, suffix: &str) -> Result<PathBuf, DownloadError> {
+    let name = dest_dir.file_name().ok_or_else(|| {
+        DownloadError::Io(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "destination directory has no file name: {}",
+                dest_dir.display()
+            ),
+        ))
+    })?;
+    let mut os = name.to_os_string();
+    os.push(suffix);
+    Ok(match dest_dir.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.join(os),
+        _ => PathBuf::from(os),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loads_pinned_mpv_spec_from_third_party_toml() {
+        let spec = pinned_mpv_spec();
+        assert!(!spec.version.is_empty());
+        assert!(spec.archive.ends_with(".7z"));
+        assert!(spec.url.starts_with("https://"));
+        assert_eq!(spec.sha256.len(), 64);
+        assert!(spec.sha256.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert!(spec.size_bytes > 0);
+    }
+
+    #[test]
+    fn sibling_path_handles_trailing_separators() {
+        let base = Path::new("C:/temp/mpv/");
+        assert_eq!(
+            sibling_path(base, ".download.part").expect("part path"),
+            PathBuf::from("C:/temp/mpv.download.part")
+        );
+        assert_eq!(
+            sibling_path(base, ".staging").expect("staging path"),
+            PathBuf::from("C:/temp/mpv.staging")
+        );
+    }
+}
