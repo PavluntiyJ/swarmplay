@@ -147,13 +147,39 @@ pub fn build_mpv_args(
     api_mode: &str,
     prebuffer_ms: u64,
 ) -> Vec<String> {
+    build_mpv_args_with_options(
+        config_dir,
+        stream_url,
+        stream_url,
+        status_url,
+        health_url,
+        api_mode,
+        prebuffer_ms,
+        false,
+    )
+}
+
+/// Constructs `mpv` CLI arguments with explicit `reopen_url` and Lua debug-stats flag.
+#[allow(clippy::too_many_arguments)]
+pub fn build_mpv_args_with_options(
+    config_dir: &Path,
+    stream_url: &str,
+    reopen_url: &str,
+    status_url: &str,
+    health_url: &str,
+    api_mode: &str,
+    prebuffer_ms: u64,
+    debug: bool,
+) -> Vec<String> {
     let safe_status = sanitize_script_opt_value(status_url);
     let safe_health = sanitize_script_opt_value(health_url);
+    let safe_reopen = sanitize_script_opt_value(reopen_url);
     let safe_mode = sanitize_script_opt_value(api_mode);
     let safe_stream = strip_control_chars(stream_url);
+    let debug_val = u8::from(debug);
 
     let script_opts = format!(
-        "swarmplay-status_url={safe_status},swarmplay-health_url={safe_health},swarmplay-api_mode={safe_mode},swarmplay-prebuffer_ms={prebuffer_ms}"
+        "swarmplay-status_url={safe_status},swarmplay-health_url={safe_health},swarmplay-reopen_url={safe_reopen},swarmplay-api_mode={safe_mode},swarmplay-prebuffer_ms={prebuffer_ms},swarmplay-debug={debug_val}"
     );
 
     vec![
@@ -303,7 +329,7 @@ mod tests {
         assert_eq!(
             args[3],
             format!(
-                "--script-opts=swarmplay-status_url={status_url},swarmplay-health_url={health_url},swarmplay-api_mode=native,swarmplay-prebuffer_ms=30000"
+                "--script-opts=swarmplay-status_url={status_url},swarmplay-health_url={health_url},swarmplay-reopen_url={stream_url},swarmplay-api_mode=native,swarmplay-prebuffer_ms=30000,swarmplay-debug=0"
             )
         );
         assert_eq!(args[4], "--");
@@ -321,6 +347,23 @@ mod tests {
         assert!(
             comma_args[3]
                 .contains("swarmplay-status_url=http://127.0.0.1:16878/ace/stat?a=1%2Cb=2,")
+        );
+
+        let debug_args = build_mpv_args_with_options(
+            cfg,
+            stream_url,
+            "http://127.0.0.1:16878/ace/getstream?id=abc&format=",
+            status_url,
+            health_url,
+            "compat",
+            10000,
+            true,
+        );
+        assert!(debug_args[3].contains("swarmplay-debug=1"));
+        assert!(
+            debug_args[3].contains(
+                "swarmplay-reopen_url=http://127.0.0.1:16878/ace/getstream?id=abc&format="
+            )
         );
     }
 }

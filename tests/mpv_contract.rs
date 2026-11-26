@@ -1,62 +1,195 @@
 use std::env;
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use swarmplay::engine::process::ManagedChild;
 use swarmplay::player::{build_mpv_args, resolve_mpv_config_dir};
 
 const SAMPLE_HEX_ID: &str = "0123456789abcdef0123456789abcdef01234567";
 
-/// Minimal synthetic 188-byte MPEG-TS stream (PAT + null packets) used as fallback
-/// when `SWARMPLAY_TEST_TS_PATH` is not supplied by CI.
-fn fallback_mpeg_ts_bytes() -> Vec<u8> {
-    let mut pat = [0xffu8; 188];
-    pat[0] = 0x47;
-    pat[1] = 0x40;
-    pat[2] = 0x00;
-    pat[3] = 0x10;
-    pat[4] = 0x00;
+fn unique_temp_dir(name: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system clock after epoch")
+        .as_nanos();
+    env::temp_dir().join(format!(
+        "swarmplay-mpv-it-{name}-{}-{nanos}",
+        std::process::id()
+    ))
+}
 
-    let mut null_pkt = [0xffu8; 188];
-    null_pkt[0] = 0x47;
-    null_pkt[1] = 0x1f;
-    null_pkt[2] = 0xff;
-    null_pkt[3] = 0x10;
+struct DirCleanup(PathBuf);
 
-    let mut out = Vec::with_capacity(188 * 64);
-    for idx in 0..64 {
-        if idx % 16 == 0 {
-            out.extend_from_slice(&pat);
-        } else {
-            out.extend_from_slice(&null_pkt);
+impl Drop for DirCleanup {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn mpegts_crc32(data: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &byte in data {
+        crc ^= u32::from(byte) << 24;
+        for _ in 0..8 {
+            if (crc & 0x8000_0000) != 0 {
+                crc = (crc << 1) ^ 0x04C1_1DB7;
+            } else {
+                crc <<= 1;
+            }
         }
     }
+    crc
+}
+
+fn build_psi_packet(pid: u16, cc: u8, section_without_crc: &[u8]) -> [u8; 188] {
+    let mut pkt = [0xFFu8; 188];
+    pkt[0] = 0x47;
+    pkt[1] = 0x40 | ((pid >> 8) as u8 & 0x1F);
+    pkt[2] = (pid & 0xFF) as u8;
+    pkt[3] = 0x10 | (cc & 0x0F);
+    pkt[4] = 0x00;
+
+    let start = 5;
+    let end = start + section_without_crc.len();
+    pkt[start..end].copy_from_slice(section_without_crc);
+    let crc = mpegts_crc32(section_without_crc);
+    pkt[end..end + 4].copy_from_slice(&crc.to_be_bytes());
+    pkt
+}
+
+/// Builds a playable MPEG-TS payload (PAT + PMT + valid silent 48kHz MP2 frames with advancing PTS)
+/// so `mpv` starts real playback and advances `time-pos` without requiring an external `ffmpeg`.
+fn build_playable_synthetic_ts(frame_count: usize, pts_offset_frames: usize) -> Vec<u8> {
+    let pat_sec = [
+        0x00, 0xB0, 0x0D, // table_id=0x00, section_length=13
+        0x00, 0x01, // transport_stream_id=1
+        0xC1, 0x00, 0x00, // version=0, current=1
+        0x00, 0x01, // program_number=1
+        0xF0, 0x00, // PMT PID = 0x1000
+    ];
+    let pat_pkt = build_psi_packet(0x0000, 0, &pat_sec);
+
+    let pmt_sec = [
+        0x02, 0xB0, 0x12, // table_id=0x02, section_length=18
+        0x00, 0x01, // program_number=1
+        0xC1, 0x00, 0x00, // version=0, current=1
+        0xE1, 0x00, // PCR_PID = 0x0100
+        0xF0, 0x00, // program_info_length = 0
+        0x03, // stream_type = MPEG-1 Audio
+        0xE1, 0x00, // elementary_PID = 0x0100
+        0xF0, 0x00, // ES_info_length = 0
+    ];
+    let pmt_pkt = build_psi_packet(0x1000, 0, &pmt_sec);
+
+    let mut mp2_frame = [0u8; 144];
+    mp2_frame[0] = 0xFF;
+    mp2_frame[1] = 0xFD;
+    mp2_frame[2] = 0x34;
+    mp2_frame[3] = 0xC0;
+
+    let mut out = Vec::with_capacity((frame_count + 6) * 188);
+    out.extend_from_slice(&pat_pkt);
+    out.extend_from_slice(&pmt_pkt);
+
+    for idx in 0..frame_count {
+        if idx > 0 && idx % 10 == 0 {
+            out.extend_from_slice(&pat_pkt);
+            out.extend_from_slice(&pmt_pkt);
+        }
+        let pts = 90_000u64 + ((pts_offset_frames + idx) as u64) * 2_160;
+        let mut pes = Vec::with_capacity(14 + mp2_frame.len());
+        pes.extend_from_slice(&[0x00, 0x00, 0x01, 0xC0]);
+        let pes_len = (3 + 5 + mp2_frame.len()) as u16;
+        pes.extend_from_slice(&pes_len.to_be_bytes());
+        pes.extend_from_slice(&[0x80, 0x80, 0x05]);
+        pes.push((0x20 | (((pts >> 30) & 0x07) << 1) | 0x01) as u8);
+        pes.push(((pts >> 22) & 0xFF) as u8);
+        pes.push(((((pts >> 15) & 0x7F) << 1) | 0x01) as u8);
+        pes.push(((pts >> 7) & 0xFF) as u8);
+        pes.push((((pts & 0x7F) << 1) | 0x01) as u8);
+        pes.extend_from_slice(&mp2_frame);
+
+        let mut pkt = [0xFFu8; 188];
+        pkt[0] = 0x47;
+        pkt[1] = 0x41; // PUSI=1, PID=0x0100
+        pkt[2] = 0x00;
+        pkt[3] = 0x30 | ((idx as u8) & 0x0F);
+        let payload_len = pes.len();
+        let adapt_len = 184 - payload_len - 1;
+        pkt[4] = adapt_len as u8;
+        pkt[5] = 0x00;
+        pkt[188 - payload_len..].copy_from_slice(&pes);
+        out.extend_from_slice(&pkt);
+    }
+
     out
 }
 
-#[test]
-fn mpv_headless_contract_plays_mock_ts_without_lua_errors() {
-    let Some(mpv_bin) = env::var_os("SWARMPLAY_MPV_BIN")
+fn require_mpv_bin() -> Option<PathBuf> {
+    let mpv_bin = env::var_os("SWARMPLAY_MPV_BIN")
         .map(PathBuf::from)
         .filter(|p| !p.as_os_str().is_empty())
-    else {
-        eprintln!("skipping mpv_contract test: set SWARMPLAY_MPV_BIN to run");
+        .or_else(|| {
+            // Local fallback: the pinned binary staged by scripts/fetch-third-party.* .
+            let exe = if cfg!(windows) { "mpv.exe" } else { "mpv" };
+            let vendored = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("vendor")
+                .join("mpv")
+                .join(exe);
+            vendored.is_file().then_some(vendored)
+        });
+    match &mpv_bin {
+        Some(path) => eprintln!("mpv_contract: using real mpv at {}", path.display()),
+        None => eprintln!(
+            "SKIPPING mpv_contract test: no mpv found (set SWARMPLAY_MPV_BIN or stage vendor/mpv)"
+        ),
+    }
+    mpv_bin
+}
+
+fn read_http_path(socket: &mut TcpStream) -> Option<String> {
+    let _ = socket.set_nonblocking(false);
+    let _ = socket.set_read_timeout(Some(Duration::from_secs(2)));
+    let mut buf = [0u8; 4096];
+    let mut filled = 0usize;
+    while filled < buf.len() {
+        match socket.read(&mut buf[filled..]) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                filled += n;
+                if buf[..filled].windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+        }
+    }
+    let req = String::from_utf8_lossy(&buf[..filled]);
+    req.lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .map(str::to_owned)
+}
+
+#[test]
+fn mpv_headless_contract_plays_mock_ts_without_lua_or_uosc_errors() {
+    let Some(mpv_bin) = require_mpv_bin() else {
         return;
     };
 
     let ts_path = env::var_os("SWARMPLAY_TEST_TS_PATH")
         .map(PathBuf::from)
         .filter(|p| !p.as_os_str().is_empty() && p.is_file());
-    let has_real_frames = ts_path.is_some();
+    let has_external_ts = ts_path.is_some();
     let ts_bytes = Arc::new(match ts_path {
         Some(path) => fs::read(&path).expect("read SWARMPLAY_TEST_TS_PATH"),
-        None => fallback_mpeg_ts_bytes(),
+        None => build_playable_synthetic_ts(25, 0),
     });
 
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock Outpace server");
@@ -84,28 +217,9 @@ fn mpv_headless_contract_plays_mock_ts_without_lua_errors() {
                     let status_p = status_path.clone();
                     let status_body = status_json.clone();
                     thread::spawn(move || {
-                        let _ = socket.set_nonblocking(false);
-                        let mut buf = [0u8; 4096];
-                        let mut filled = 0usize;
-                        while filled < buf.len() {
-                            match socket.read(&mut buf[filled..]) {
-                                Ok(0) | Err(_) => break,
-                                Ok(n) => {
-                                    filled += n;
-                                    if buf[..filled].windows(4).any(|w| w == b"\r\n\r\n") {
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-
-                        let req = String::from_utf8_lossy(&buf[..filled]);
-                        let req_path = req
-                            .lines()
-                            .next()
-                            .and_then(|line| line.split_whitespace().nth(1))
-                            .unwrap_or("");
-
+                        let Some(req_path) = read_http_path(&mut socket) else {
+                            return;
+                        };
                         if req_path == stream_p {
                             let hdr = format!(
                                 "HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -162,12 +276,14 @@ fn mpv_headless_contract_plays_mock_ts_without_lua_errors() {
         "--vo=null".to_owned(),
         "--ao=null".to_owned(),
         "--force-window=no".to_owned(),
-        "--msg-level=all=warn,swarmplay_status=info".to_owned(),
+        "--idle=no".to_owned(),
+        "--keep-open=no".to_owned(),
+        "--msg-level=all=warn,swarmplay_status=info,uosc=warn".to_owned(),
     ];
-    if has_real_frames {
+    if has_external_ts {
         extra.push("--frames=15".to_owned());
     } else {
-        extra.push("--end=1".to_owned());
+        extra.push("--end=0.3".to_owned());
     }
     args.splice(sep_idx..sep_idx, extra);
 
@@ -181,13 +297,11 @@ fn mpv_headless_contract_plays_mock_ts_without_lua_errors() {
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    if has_real_frames {
-        assert!(
-            output.status.success(),
-            "mpv exited with {:?}\nstdout:\n{stdout}\nstderr:\n{stderr}",
-            output.status.code()
-        );
-    }
+    assert!(
+        output.status.success(),
+        "mpv exited with {:?}\nstdout:\n{stdout}\nstderr:\n{stderr}",
+        output.status.code()
+    );
 
     let combined_lower = format!("{stdout}\n{stderr}").to_ascii_lowercase();
     for forbidden in [
@@ -195,10 +309,441 @@ fn mpv_headless_contract_plays_mock_ts_without_lua_errors() {
         "attempt to",
         "error loading",
         "lua error",
+        "unknown element kind",
+        "[uosc] error",
     ] {
         assert!(
             !combined_lower.contains(forbidden),
-            "mpv output contained Lua runtime error `{forbidden}`:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+            "mpv output contained error `{forbidden}`:\nstdout:\n{stdout}\nstderr:\n{stderr}"
         );
     }
+}
+
+#[test]
+fn mpv_reconnects_and_recovers_after_stream_eof() {
+    let Some(mpv_bin) = require_mpv_bin() else {
+        return;
+    };
+
+    let root = unique_temp_dir("reconnect-recover");
+    let _cleanup = DirCleanup(root.clone());
+    fs::create_dir_all(&root).expect("mkdir temp");
+    let log_file = root.join("mpv.log");
+
+    let ts_short = Arc::new(build_playable_synthetic_ts(20, 0));
+    let ts_long = Arc::new(build_playable_synthetic_ts(120, 20));
+    let stream_hits = Arc::new(AtomicUsize::new(0));
+    let stop = Arc::new(AtomicBool::new(false));
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind reconnect mock");
+    listener
+        .set_nonblocking(true)
+        .expect("non-blocking listener");
+    let addr = listener.local_addr().expect("mock addr");
+
+    let stream_path = format!("/streams/ace/{SAMPLE_HEX_ID}");
+    let status_path = format!("/streams/ace/{SAMPLE_HEX_ID}/status");
+    let stop_flag = Arc::clone(&stop);
+    let hits_srv = Arc::clone(&stream_hits);
+
+    let server = thread::spawn(move || {
+        while !stop_flag.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut socket, _)) => {
+                    let hits = Arc::clone(&hits_srv);
+                    let short_buf = Arc::clone(&ts_short);
+                    let long_buf = Arc::clone(&ts_long);
+                    let s_path = stream_path.clone();
+                    let st_path = status_path.clone();
+                    thread::spawn(move || {
+                        let Some(req_path) = read_http_path(&mut socket) else {
+                            return;
+                        };
+                        if req_path == s_path {
+                            let hit = hits.fetch_add(1, Ordering::SeqCst) + 1;
+                            let payload = if hit == 1 { &short_buf } else { &long_buf };
+                            let hdr = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                payload.len()
+                            );
+                            let _ = socket.write_all(hdr.as_bytes());
+                            let _ = socket.write_all(payload);
+                        } else if req_path == st_path {
+                            let phase = if hits.load(Ordering::SeqCst) >= 2 {
+                                "playing"
+                            } else {
+                                "buffering"
+                            };
+                            let body = format!(
+                                r#"{{"network":"ace","id":"cid:{SAMPLE_HEX_ID}","phase":"{phase}","error":null,"clients":1,"peers":2,"buffer_ms":5000}}"#
+                            );
+                            let hdr = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                body.len(),
+                                body
+                            );
+                            let _ = socket.write_all(hdr.as_bytes());
+                        } else if req_path == "/healthz" {
+                            let _ = socket.write_all(
+                                b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                            );
+                        }
+                        let _ = socket.flush();
+                    });
+                }
+                Err(err) if err.kind() == ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let config_dir = resolve_mpv_config_dir(&PathBuf::from(".")).expect("assets/mpv-config");
+    let stream_url = format!("http://{addr}/streams/ace/{SAMPLE_HEX_ID}");
+    let status_url = format!("http://{addr}/streams/ace/{SAMPLE_HEX_ID}/status");
+    let health_url = format!("http://{addr}/healthz");
+    let script_opts = format!(
+        "swarmplay-status_url={status_url},swarmplay-health_url={health_url},swarmplay-reopen_url={stream_url},swarmplay-api_mode=native,swarmplay-prebuffer_ms=30000,swarmplay-poll_interval_secs=0.2,swarmplay-retry_interval_secs=0.25,swarmplay-reconnect_timeout_secs=8"
+    );
+
+    let mut cmd = Command::new(&mpv_bin);
+    cmd.arg(format!("--config-dir={}", config_dir.display()))
+        .arg("--vo=null")
+        .arg("--ao=null")
+        .arg("--force-window=no")
+        .arg("--stream-lavf-o=reconnect=0")
+        .arg(format!("--log-file={}", log_file.display()))
+        .arg("--msg-level=all=warn,swarmplay_status=info,uosc=warn")
+        .arg(format!("--script-opts={script_opts}"))
+        .arg("--")
+        .arg(&stream_url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+    let mut child = ManagedChild::spawn(&mut cmd).expect("spawn mpv");
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut recovered = false;
+    while Instant::now() < deadline {
+        if let Ok(Some(status)) = child.try_wait() {
+            let log_text = fs::read_to_string(&log_file).unwrap_or_default();
+            panic!("mpv closed on EOF instead of reconnecting (status={status}):\n{log_text}");
+        }
+        let log_text = fs::read_to_string(&log_file).unwrap_or_default();
+        if stream_hits.load(Ordering::SeqCst) >= 2
+            && log_text.contains("[reconnect] stream resumed cleanly")
+        {
+            recovered = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+
+    child.stop_gracefully();
+    stop.store(true, Ordering::Relaxed);
+    let _ = server.join();
+
+    let log_text = fs::read_to_string(&log_file).unwrap_or_default();
+    assert!(
+        recovered,
+        "expected mpv to reconnect and resume cleanly (hits={}):\n{log_text}",
+        stream_hits.load(Ordering::SeqCst)
+    );
+}
+
+#[test]
+fn mpv_shows_retry_prompt_after_reconnect_timeout() {
+    let Some(mpv_bin) = require_mpv_bin() else {
+        return;
+    };
+
+    let root = unique_temp_dir("reconnect-timeout");
+    let _cleanup = DirCleanup(root.clone());
+    fs::create_dir_all(&root).expect("mkdir temp");
+    let log_file = root.join("mpv.log");
+
+    let ts_short = Arc::new(build_playable_synthetic_ts(15, 0));
+    let stream_hits = Arc::new(AtomicUsize::new(0));
+    let stop = Arc::new(AtomicBool::new(false));
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind timeout mock");
+    listener
+        .set_nonblocking(true)
+        .expect("non-blocking listener");
+    let addr = listener.local_addr().expect("mock addr");
+
+    let stream_path = format!("/streams/ace/{SAMPLE_HEX_ID}");
+    let status_path = format!("/streams/ace/{SAMPLE_HEX_ID}/status");
+    let stop_flag = Arc::clone(&stop);
+    let hits_srv = Arc::clone(&stream_hits);
+
+    let server = thread::spawn(move || {
+        while !stop_flag.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut socket, _)) => {
+                    let hits = Arc::clone(&hits_srv);
+                    let short_buf = Arc::clone(&ts_short);
+                    let s_path = stream_path.clone();
+                    let st_path = status_path.clone();
+                    thread::spawn(move || {
+                        let Some(req_path) = read_http_path(&mut socket) else {
+                            return;
+                        };
+                        if req_path == s_path {
+                            let hit = hits.fetch_add(1, Ordering::SeqCst) + 1;
+                            if hit == 1 {
+                                let hdr = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                    short_buf.len()
+                                );
+                                let _ = socket.write_all(hdr.as_bytes());
+                                let _ = socket.write_all(&short_buf);
+                            } else {
+                                let _ = socket.write_all(
+                                    b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                                );
+                            }
+                        } else if req_path == st_path {
+                            let body = format!(
+                                r#"{{"network":"ace","id":"cid:{SAMPLE_HEX_ID}","phase":"connecting","error":null,"clients":1,"peers":0,"buffer_ms":0}}"#
+                            );
+                            let hdr = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                body.len(),
+                                body
+                            );
+                            let _ = socket.write_all(hdr.as_bytes());
+                        } else if req_path == "/healthz" {
+                            let _ = socket.write_all(
+                                b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                            );
+                        }
+                        let _ = socket.flush();
+                    });
+                }
+                Err(err) if err.kind() == ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let config_dir = resolve_mpv_config_dir(&PathBuf::from(".")).expect("assets/mpv-config");
+    let stream_url = format!("http://{addr}/streams/ace/{SAMPLE_HEX_ID}");
+    let status_url = format!("http://{addr}/streams/ace/{SAMPLE_HEX_ID}/status");
+    let health_url = format!("http://{addr}/healthz");
+    let script_opts = format!(
+        "swarmplay-status_url={status_url},swarmplay-health_url={health_url},swarmplay-reopen_url={stream_url},swarmplay-api_mode=native,swarmplay-prebuffer_ms=30000,swarmplay-poll_interval_secs=0.2,swarmplay-retry_interval_secs=0.3,swarmplay-reconnect_timeout_secs=1.2"
+    );
+
+    let mut cmd = Command::new(&mpv_bin);
+    cmd.arg(format!("--config-dir={}", config_dir.display()))
+        .arg("--vo=null")
+        .arg("--ao=null")
+        .arg("--force-window=no")
+        .arg("--stream-lavf-o=reconnect=0")
+        .arg(format!("--log-file={}", log_file.display()))
+        .arg("--msg-level=all=warn,swarmplay_status=info,uosc=warn")
+        .arg(format!("--script-opts={script_opts}"))
+        .arg("--")
+        .arg(&stream_url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+    let mut child = ManagedChild::spawn(&mut cmd).expect("spawn mpv");
+
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let mut gave_up = false;
+    while Instant::now() < deadline {
+        if let Ok(Some(status)) = child.try_wait() {
+            let log_text = fs::read_to_string(&log_file).unwrap_or_default();
+            panic!(
+                "mpv exited instead of keeping Retry prompt open (status={status}):\n{log_text}"
+            );
+        }
+        let log_text = fs::read_to_string(&log_file).unwrap_or_default();
+        if log_text.contains("[reconnect] gave up; showing retry prompt") {
+            gave_up = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+
+    // Also confirm mpv remains alive waiting for Retry rather than closing immediately.
+    thread::sleep(Duration::from_millis(300));
+    assert!(
+        matches!(child.try_wait(), Ok(None)),
+        "mpv closed instead of staying open on Retry prompt"
+    );
+
+    child.stop_gracefully();
+    stop.store(true, Ordering::Relaxed);
+    let _ = server.join();
+
+    let log_text = fs::read_to_string(&log_file).unwrap_or_default();
+    assert!(
+        gave_up && stream_hits.load(Ordering::SeqCst) >= 2,
+        "expected give-up retry prompt after reconnect attempts (hits={}):\n{log_text}",
+        stream_hits.load(Ordering::SeqCst)
+    );
+}
+
+#[test]
+fn mpv_reopens_session_on_mid_playback_status_404() {
+    let Some(mpv_bin) = require_mpv_bin() else {
+        return;
+    };
+
+    let root = unique_temp_dir("status-404");
+    let _cleanup = DirCleanup(root.clone());
+    fs::create_dir_all(&root).expect("mkdir temp");
+    let log_file = root.join("mpv.log");
+
+    let ts_head = Arc::new(build_playable_synthetic_ts(25, 0));
+    let ts_drip = Arc::new(build_playable_synthetic_ts(8, 25));
+    let stream_hits = Arc::new(AtomicUsize::new(0));
+    let status_hits = Arc::new(AtomicUsize::new(0));
+    let stop = Arc::new(AtomicBool::new(false));
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind 404 mock");
+    listener
+        .set_nonblocking(true)
+        .expect("non-blocking listener");
+    let addr = listener.local_addr().expect("mock addr");
+
+    let stream_path = format!("/streams/ace/{SAMPLE_HEX_ID}");
+    let status_path = format!("/streams/ace/{SAMPLE_HEX_ID}/status");
+    let stop_flag = Arc::clone(&stop);
+    let hits_srv = Arc::clone(&stream_hits);
+    let st_hits_srv = Arc::clone(&status_hits);
+
+    let server = thread::spawn(move || {
+        while !stop_flag.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut socket, _)) => {
+                    let hits = Arc::clone(&hits_srv);
+                    let st_hits = Arc::clone(&st_hits_srv);
+                    let stop_conn = Arc::clone(&stop_flag);
+                    let head_buf = Arc::clone(&ts_head);
+                    let drip_buf = Arc::clone(&ts_drip);
+                    let s_path = stream_path.clone();
+                    let st_path = status_path.clone();
+                    thread::spawn(move || {
+                        let Some(req_path) = read_http_path(&mut socket) else {
+                            return;
+                        };
+                        if req_path == s_path {
+                            let hit = hits.fetch_add(1, Ordering::SeqCst) + 1;
+                            if hit == 1 {
+                                let hdr = "HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nConnection: close\r\n\r\n";
+                                if socket.write_all(hdr.as_bytes()).is_ok()
+                                    && socket.write_all(&head_buf).is_ok()
+                                {
+                                    let _ = socket.flush();
+                                    // Keep initial connection alive while mid-playback 404 is observed.
+                                    for _ in 0..25 {
+                                        if stop_conn.load(Ordering::Relaxed) {
+                                            break;
+                                        }
+                                        thread::sleep(Duration::from_millis(120));
+                                        if socket.write_all(&drip_buf).is_err() {
+                                            break;
+                                        }
+                                        let _ = socket.flush();
+                                    }
+                                }
+                            } else {
+                                let hdr = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                    head_buf.len()
+                                );
+                                let _ = socket.write_all(hdr.as_bytes());
+                                let _ = socket.write_all(&head_buf);
+                            }
+                        } else if req_path == st_path {
+                            let count = st_hits.fetch_add(1, Ordering::SeqCst) + 1;
+                            if count <= 2 {
+                                let body = format!(
+                                    r#"{{"network":"ace","id":"cid:{SAMPLE_HEX_ID}","phase":"playing","error":null,"clients":1,"peers":3,"buffer_ms":5000}}"#
+                                );
+                                let hdr = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                    body.len(),
+                                    body
+                                );
+                                let _ = socket.write_all(hdr.as_bytes());
+                            } else {
+                                let _ = socket.write_all(
+                                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                                );
+                            }
+                        } else if req_path == "/healthz" {
+                            let _ = socket.write_all(
+                                b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                            );
+                        }
+                        let _ = socket.flush();
+                    });
+                }
+                Err(err) if err.kind() == ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let config_dir = resolve_mpv_config_dir(&PathBuf::from(".")).expect("assets/mpv-config");
+    let stream_url = format!("http://{addr}/streams/ace/{SAMPLE_HEX_ID}");
+    let status_url = format!("http://{addr}/streams/ace/{SAMPLE_HEX_ID}/status");
+    let health_url = format!("http://{addr}/healthz");
+    let script_opts = format!(
+        "swarmplay-status_url={status_url},swarmplay-health_url={health_url},swarmplay-reopen_url={stream_url},swarmplay-api_mode=native,swarmplay-prebuffer_ms=30000,swarmplay-poll_interval_secs=0.25,swarmplay-retry_interval_secs=0.25,swarmplay-reconnect_timeout_secs=8"
+    );
+
+    let mut cmd = Command::new(&mpv_bin);
+    cmd.arg(format!("--config-dir={}", config_dir.display()))
+        .arg("--vo=null")
+        .arg("--ao=null")
+        .arg("--force-window=no")
+        .arg("--stream-lavf-o=reconnect=0")
+        .arg(format!("--log-file={}", log_file.display()))
+        .arg("--msg-level=all=warn,swarmplay_status=info,uosc=warn")
+        .arg(format!("--script-opts={script_opts}"))
+        .arg("--")
+        .arg(&stream_url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+    let mut child = ManagedChild::spawn(&mut cmd).expect("spawn mpv");
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut reopened = false;
+    while Instant::now() < deadline {
+        let log_text = fs::read_to_string(&log_file).unwrap_or_default();
+        if stream_hits.load(Ordering::SeqCst) >= 2
+            && log_text.contains("[reconnect] status returned 404 mid-playback")
+        {
+            reopened = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+
+    child.stop_gracefully();
+    stop.store(true, Ordering::Relaxed);
+    let _ = server.join();
+
+    let log_text = fs::read_to_string(&log_file).unwrap_or_default();
+    assert!(
+        reopened,
+        "expected mid-playback 404 to trigger session reopen (stream_hits={}, status_hits={}):\n{log_text}",
+        stream_hits.load(Ordering::SeqCst),
+        status_hits.load(Ordering::SeqCst)
+    );
 }
