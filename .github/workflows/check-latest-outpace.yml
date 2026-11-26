@@ -85,8 +85,8 @@ jobs:
           # Verify compat control endpoint responds when OUTPACE_ACE_COMPAT=1.
           curl -fsS "http://127.0.0.1:${PORT}/server/api?method=get_version" | grep -q '"result"'
 
-          # Phase 2 expands this step with `cargo test --test outpace_contract`.
-          cargo test
+          # Run Swarmplay's Outpace binary contract tests against the latest release.
+          cargo test --test outpace_contract
 
       - name: Open issue on failure
         if: steps.fetch.outcome == 'failure' || steps.contract.outcome == 'failure'
