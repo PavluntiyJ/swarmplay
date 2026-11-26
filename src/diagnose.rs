@@ -1,0 +1,366 @@
+//! Self-diagnostic checks for `--diagnose` and bug reports.
+
+use std::env;
+use std::fs;
+use std::net::{Ipv4Addr, TcpListener};
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use crate::config::{AppConfig, AppPaths};
+use crate::engine::port::{probe_healthz_detailed, select_loopback_port};
+use crate::engine::process::{ManagedChild, build_outpace_command, resolve_outpace_binary};
+use crate::engine::wait_for_healthz;
+use crate::input::mask_sensitive;
+use crate::logging::Logger;
+use crate::mpv_download::{pinned_versions, sha256_file};
+use crate::pe;
+use crate::player;
+use crate::protocol::{self, RegistrationStatus};
+use crate::{APP_NAME, APP_VERSION};
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Inputs and test overrides for [`run_diagnostics`].
+pub struct DiagnoseContext<'a> {
+    pub exe_path: &'a Path,
+    pub exe_dir: &'a Path,
+    pub paths: &'a AppPaths,
+    pub config: &'a AppConfig,
+    pub outpace_bin_override: Option<&'a Path>,
+    pub mpv_bin_override: Option<&'a Path>,
+    #[cfg(windows)]
+    pub hkcu_subkey_override: Option<&'a str>,
+}
+
+/// Structured output returned by `--diagnose`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiagnoseReport {
+    pub lines: Vec<String>,
+    pub issues: Vec<String>,
+}
+
+impl DiagnoseReport {
+    /// Returns `true` when zero fatal issues were recorded.
+    pub fn is_ok(&self) -> bool {
+        self.issues.is_empty()
+    }
+
+    /// Formats a privacy-safe multi-line diagnostic report.
+    pub fn render(&self) -> String {
+        let mut out = self.lines.join("\n");
+        out.push('\n');
+        out.push('\n');
+        if self.issues.is_empty() {
+            out.push_str("Summary: OK\n");
+        } else {
+            out.push_str(&format!("Summary: ISSUES FOUND ({})\n", self.issues.len()));
+            for issue in &self.issues {
+                out.push_str(&format!("- {issue}\n"));
+            }
+        }
+        mask_sensitive(&out)
+    }
+}
+
+/// Runs non-destructive self-checks covering versions, mpv SHA-256, protocol registration,
+/// preferred port status, trial engine startup + `/healthz`, and PE runtime dependencies.
+pub fn run_diagnostics(ctx: &DiagnoseContext<'_>) -> DiagnoseReport {
+    let mut lines = Vec::new();
+    let mut issues = Vec::new();
+    let pinned = pinned_versions();
+
+    lines.push(format!("{APP_NAME} Diagnostics"));
+    lines.push(format!("  Swarmplay: {APP_NAME} {APP_VERSION}"));
+    lines.push(format!(
+        "  Platform:  {} / {}",
+        env::consts::OS,
+        env::consts::ARCH
+    ));
+    lines.push(format!("  Executable: {}", ctx.exe_path.display()));
+    lines.push(format!(
+        "  Pinned components: outpace={}, uosc={}, mpv_windows={}",
+        pinned.outpace, pinned.uosc, pinned.mpv_windows.version
+    ));
+    lines.push(format!(
+        "  Logs directory: {}",
+        ctx.paths.logs_dir.display()
+    ));
+
+    // 1. Resolve mpv binary & verify SHA-256 on Windows
+    let resolved_mpv = match ctx.mpv_bin_override {
+        Some(path) => {
+            if path.is_file() {
+                Ok(path.to_path_buf())
+            } else {
+                Err(format!("mpv override does not exist: {}", path.display()))
+            }
+        }
+        None => {
+            player::resolve_mpv_binary(ctx.exe_dir, &ctx.paths.data_dir).map_err(|e| e.to_string())
+        }
+    };
+
+    let mpv_bin_for_pe = match &resolved_mpv {
+        Ok(mpv_path) => {
+            lines.push(format!("  mpv binary: {}", mpv_path.display()));
+            if let Some(ver) = probe_binary_version(mpv_path, "--version") {
+                lines.push(format!("  mpv --version: {ver}"));
+            }
+            match sha256_file(mpv_path) {
+                Ok(actual) => {
+                    if cfg!(windows) {
+                        if let Some(expected_exe) = pinned.mpv_windows.exe_sha256.as_deref() {
+                            if actual.eq_ignore_ascii_case(expected_exe) {
+                                lines.push(format!("  mpv SHA-256: MATCH ({actual})"));
+                            } else {
+                                let msg = format!(
+                                    "mpv.exe SHA-256 mismatch (expected {expected_exe}, got {actual})"
+                                );
+                                lines.push(format!("  mpv SHA-256: MISMATCH ({actual})"));
+                                issues.push(msg);
+                            }
+                        } else {
+                            lines.push(format!("  mpv SHA-256: {actual} (no exe_sha256 pinned)"));
+                        }
+                    } else {
+                        lines.push(format!("  mpv SHA-256: {actual}"));
+                    }
+                }
+                Err(err) => {
+                    let msg = format!("Failed hashing mpv binary: {err}");
+                    lines.push(format!("  mpv SHA-256: ERROR ({err})"));
+                    issues.push(msg);
+                }
+            }
+            Some(mpv_path.clone())
+        }
+        Err(err) => {
+            lines.push(format!("  mpv binary: MISSING ({err})"));
+            issues.push(format!("mpv player not found: {err}"));
+            None
+        }
+    };
+
+    match player::resolve_mpv_config_dir(ctx.exe_dir) {
+        Some(cfg_dir) => lines.push(format!("  mpv-config dir: {}", cfg_dir.display())),
+        None => {
+            let msg = "mpv-config directory could not be resolved".to_owned();
+            lines.push("  mpv-config dir: MISSING".to_owned());
+            issues.push(msg);
+        }
+    }
+
+    // 2. Check acestream:// protocol handler status
+    #[cfg(windows)]
+    let reg_result = match ctx.hkcu_subkey_override {
+        Some(subkey) => protocol::windows::registration_status_under(subkey),
+        None => protocol::registration_status(),
+    };
+    #[cfg(not(windows))]
+    let reg_result = protocol::registration_status();
+
+    match reg_result {
+        Ok(RegistrationStatus::Swarmplay { command }) => {
+            lines.push(format!("  acestream:// handler: Swarmplay ({command})"));
+        }
+        Ok(RegistrationStatus::Other { command }) => {
+            lines.push(format!(
+                "  acestream:// handler: OTHER APPLICATION ({command}) [browser links may open another app]"
+            ));
+        }
+        Ok(RegistrationStatus::NotRegistered) => {
+            lines.push(
+                "  acestream:// handler: NOT REGISTERED (run Swarmplay with no args or --register)"
+                    .to_owned(),
+            );
+        }
+        Ok(RegistrationStatus::UnsupportedPlatform) => {
+            lines.push("  acestream:// handler: not applicable on this platform".to_owned());
+        }
+        Err(err) => {
+            lines.push(format!("  acestream:// handler: ERROR ({err})"));
+            issues.push(format!(
+                "Failed inspecting acestream:// registration: {err}"
+            ));
+        }
+    }
+
+    // 3. Check default preferred loopback port
+    let preferred_port = ctx.config.preferred_port;
+    match TcpListener::bind((Ipv4Addr::LOCALHOST, preferred_port)) {
+        Ok(listener) => {
+            drop(listener);
+            lines.push(format!("  Default port (127.0.0.1:{preferred_port}): FREE"));
+        }
+        Err(err) => {
+            let health_hint =
+                match probe_healthz_detailed(preferred_port, Duration::from_millis(250)) {
+                    Ok(detail) => format!("responds to /healthz: {detail}"),
+                    Err(probe_err) => format!("no /healthz response: {probe_err}"),
+                };
+            lines.push(format!(
+                "  Default port (127.0.0.1:{preferred_port}): IN USE ({err}; {health_hint})"
+            ));
+        }
+    }
+
+    // 4. Trial Outpace launch + /healthz + clean stop
+    let resolved_outpace = match ctx.outpace_bin_override {
+        Some(path) => {
+            if path.is_file() {
+                Ok(path.to_path_buf())
+            } else {
+                Err(format!(
+                    "outpace override does not exist: {}",
+                    path.display()
+                ))
+            }
+        }
+        None => resolve_outpace_binary().map_err(|e| e.to_string()),
+    };
+
+    let outpace_bin_for_pe = match &resolved_outpace {
+        Ok(outpace_path) => {
+            lines.push(format!("  outpace binary: {}", outpace_path.display()));
+            if let Some(ver) = probe_binary_version(outpace_path, "--version") {
+                lines.push(format!("  outpace --version: {ver}"));
+            }
+            match trial_run_outpace(outpace_path, ctx.config) {
+                Ok((port, elapsed_ms, health_detail)) => {
+                    lines.push(format!(
+                        "  Trial engine /healthz (127.0.0.1:{port}): OK in {elapsed_ms}ms ({health_detail}); stopped cleanly"
+                    ));
+                }
+                Err(err) => {
+                    lines.push(format!("  Trial engine /healthz: FAILED ({err})"));
+                    issues.push(format!("Trial Outpace startup failed: {err}"));
+                }
+            }
+            Some(outpace_path.clone())
+        }
+        Err(err) => {
+            lines.push(format!("  outpace binary: MISSING ({err})"));
+            issues.push(format!("outpace binary not found: {err}"));
+            None
+        }
+    };
+
+    // 5. Inspect Windows PE dependencies
+    if cfg!(windows) {
+        check_pe_entry("swarmplay.exe", ctx.exe_path, &mut lines, &mut issues);
+        if let Some(outpace_path) = &outpace_bin_for_pe {
+            check_pe_entry("outpace.exe", outpace_path, &mut lines, &mut issues);
+        }
+        if let Some(mpv_path) = &mpv_bin_for_pe {
+            check_pe_entry("mpv.exe", mpv_path, &mut lines, &mut issues);
+        }
+    }
+
+    DiagnoseReport { lines, issues }
+}
+
+fn check_pe_entry(label: &str, path: &Path, lines: &mut Vec<String>, issues: &mut Vec<String>) {
+    match pe::check_pe_runtime_deps(path) {
+        Ok(report) => {
+            if report.is_ok() {
+                lines.push(format!(
+                    "  PE deps ({label}): OK ({} imports: {})",
+                    report.imports.len(),
+                    report.imports.join(", ")
+                ));
+            } else {
+                let forbidden = report.forbidden.join(", ");
+                lines.push(format!(
+                    "  PE deps ({label}): FAIL (forbidden VC++ runtime imports: {forbidden})"
+                ));
+                issues.push(format!(
+                    "{label} depends on forbidden MSVC runtime DLL(s): {forbidden}"
+                ));
+            }
+        }
+        Err(err) => {
+            lines.push(format!("  PE deps ({label}): ERROR ({err})"));
+            issues.push(format!("Failed inspecting PE imports for {label}: {err}"));
+        }
+    }
+}
+
+fn probe_binary_version(bin: &Path, arg: &str) -> Option<String> {
+    let mut cmd = Command::new(bin);
+    cmd.arg(arg)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let output = cmd.output().ok()?;
+    let combined = if !output.stdout.is_empty() {
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    } else {
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    };
+    combined
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .map(|line| line.trim().to_owned())
+}
+
+fn trial_run_outpace(
+    outpace_bin: &Path,
+    config: &AppConfig,
+) -> Result<(u16, u128, String), String> {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let temp_root = env::temp_dir().join(format!(
+        "swarmplay-diagnose-{}-{}",
+        std::process::id(),
+        nanos
+    ));
+    let paths = AppPaths::from_dirs(temp_root.join("data"), temp_root.join("config"));
+    paths
+        .ensure_dirs()
+        .map_err(|e| format!("failed creating temp diagnose dirs: {e}"))?;
+
+    let result = (|| {
+        let port = select_loopback_port(0).map_err(|e| format!("select port failed: {e}"))?;
+        let mut cmd = build_outpace_command(outpace_bin, port, &paths, config);
+        let child_logger = Logger::new_named(&paths.logs_dir, "outpace-diagnose.log")
+            .map_err(|e| format!("failed opening temp diagnose log: {e}"))?;
+        let started = Instant::now();
+        let mut child = ManagedChild::spawn_logged(&mut cmd, Arc::new(child_logger))
+            .map_err(|e| format!("failed spawning outpace: {e}"))?;
+
+        let healthy = wait_for_healthz(port, Duration::from_secs(10));
+        let detail = if healthy {
+            probe_healthz_detailed(port, Duration::from_millis(500))
+                .unwrap_or_else(|_| "HTTP 200 ok".to_owned())
+        } else {
+            let err = probe_healthz_detailed(port, Duration::from_millis(250))
+                .err()
+                .unwrap_or_else(|| "timed out".to_owned());
+            let exited = child.try_wait().ok().flatten().map(|s| s.to_string());
+            child.stop_gracefully();
+            return Err(match exited {
+                Some(status) => format!("exited with {status} before /healthz ({err})"),
+                None => format!("timed out waiting for 127.0.0.1:{port}/healthz ({err})"),
+            });
+        };
+
+        let elapsed_ms = started.elapsed().as_millis();
+        child.stop_gracefully();
+        Ok((port, elapsed_ms, detail))
+    })();
+
+    let _ = fs::remove_dir_all(&temp_root);
+    result
+}

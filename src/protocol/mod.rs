@@ -7,6 +7,15 @@ use std::path::Path;
 #[cfg(windows)]
 pub mod windows;
 
+/// Current registration ownership status for the `acestream://` URL scheme.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RegistrationStatus {
+    Swarmplay { command: String },
+    Other { command: String },
+    NotRegistered,
+    UnsupportedPlatform,
+}
+
 /// Errors produced when inspecting, registering, or unregistering the `acestream://` handler.
 #[derive(Debug)]
 pub enum ProtocolError {
@@ -44,6 +53,18 @@ impl Error for ProtocolError {
 impl From<std::io::Error> for ProtocolError {
     fn from(value: std::io::Error) -> Self {
         Self::Io(value)
+    }
+}
+
+/// Inspects current user registration ownership for `acestream://`.
+pub fn registration_status() -> Result<RegistrationStatus, ProtocolError> {
+    #[cfg(windows)]
+    {
+        windows::registration_status()
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(RegistrationStatus::UnsupportedPlatform)
     }
 }
 

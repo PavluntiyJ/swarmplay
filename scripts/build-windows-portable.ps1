@@ -76,6 +76,16 @@ Copy-Item -LiteralPath (Join-Path $RepoRoot "LICENSE") -Destination (Join-Path $
 Copy-Item -LiteralPath (Join-Path $RepoRoot "THIRD_PARTY_NOTICES.md") -Destination (Join-Path $StageDir "THIRD_PARTY_NOTICES.md") -Force
 Copy-Item -LiteralPath (Join-Path $RepoRoot "licenses") -Destination (Join-Path $StageDir "licenses") -Recurse -Force
 
+$peDepsToCheck = @(
+    (Join-Path $StageDir "swarmplay.exe"),
+    (Join-Path $StageDir "outpace.exe")
+)
+$ziggyExe = Join-Path $StageDir "mpv-config\scripts\uosc\bin\ziggy-windows.exe"
+if (Test-Path -LiteralPath $ziggyExe -PathType Leaf) {
+    $peDepsToCheck += $ziggyExe
+}
+& (Join-Path $ScriptDir "check-windows-pe-deps.ps1") -Paths $peDepsToCheck
+
 New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
 $zipName = "swarmplay-$version-windows-x64-portable.zip"
 $zipPath = Join-Path $OutDir $zipName

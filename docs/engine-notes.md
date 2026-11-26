@@ -13,11 +13,13 @@ All engine details below are verified directly against `outpace-stream/outpace-e
 
 - **Version**: `v1.3.0` (published `2026-11-26`)
 - **License**: `AGPL-3.0-or-later`
-- **Source archive**: `https://github.com/outpace-stream/outpace-engine/archive/refs/tags/v1.3.0.tar.gz`
+- **Source archive**: `https://github.com/outpace-stream/outpace-engine/archive/refs/tags/v1.3.0.tar.gz` (`SHA-256`: `49deee69b299ae9719c527195a6ede104f0220ac37bb7650aa565113f06aa133`)
+- **Windows x64 static-CRT build**: Upstream's official `outpace-1.3.0-x86_64-pc-windows-msvc.zip` binary imports `VCRUNTIME140.dll`, which causes startup failure on clean Windows 10/11 installations and Windows Sandbox without Visual C++ Redistributable. Rather than bundling proprietary Microsoft redistributables, Swarmplay compiles **unmodified** `v1.3.0` sources (`source_sha256`-verified) using upstream's release command (`cargo build --locked --profile dist -p ace-engine --bin outpace --target x86_64-pc-windows-msvc`) with `RUSTFLAGS="-C target-feature=+crt-static"` via `scripts/build-outpace-windows.ps1` (cached in `build/outpace-cache`). Linux continues using the official `x86_64-unknown-linux-musl` binary. Once upstream releases a Windows binary without `VCRUNTIME*`/`MSVCP*` imports (monitored weekly by `.github/workflows/check-latest-outpace.yml`), Swarmplay will revert to the official Windows release asset.
 
 | Platform | Asset | URL | SHA-256 |
 | --- | --- | --- | --- |
-| Windows x64 | `outpace-1.3.0-x86_64-pc-windows-msvc.zip` | `https://github.com/outpace-stream/outpace-engine/releases/download/v1.3.0/outpace-1.3.0-x86_64-pc-windows-msvc.zip` | `e8ca0d7931149bb4412fad5efc65decc81f46b31d030c85a222012068a4f5a4a` |
+| Windows x64 (source build) | Built from `v1.3.0.tar.gz` (`+crt-static`) | `https://github.com/outpace-stream/outpace-engine/archive/refs/tags/v1.3.0.tar.gz` | `49deee69b299ae9719c527195a6ede104f0220ac37bb7650aa565113f06aa133` |
+| Windows x64 (upstream archive, currently imports `VCRUNTIME140.dll`) | `outpace-1.3.0-x86_64-pc-windows-msvc.zip` | `https://github.com/outpace-stream/outpace-engine/releases/download/v1.3.0/outpace-1.3.0-x86_64-pc-windows-msvc.zip` | `e8ca0d7931149bb4412fad5efc65decc81f46b31d030c85a222012068a4f5a4a` |
 | Linux x86_64 (musl) | `outpace-1.3.0-x86_64-unknown-linux-musl.tar.gz` | `https://github.com/outpace-stream/outpace-engine/releases/download/v1.3.0/outpace-1.3.0-x86_64-unknown-linux-musl.tar.gz` | `6c3fd3015e27c7adc4c3a50bd741e26d7999405ae4f07487989a0ca629af3c0b` |
 
 Future compatibility note: upstream also publishes `aarch64-apple-darwin`, `x86_64-apple-darwin`, `aarch64-pc-windows-msvc`, and `aarch64-unknown-linux-musl` archives for `v1.3.0`.

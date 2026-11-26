@@ -30,6 +30,7 @@ jobs:
           VER="${TAG#v}"
           ASSET="outpace-${VER}-x86_64-unknown-linux-musl.tar.gz"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "ver=$VER" >> "$GITHUB_OUTPUT"
 
           WORKDIR=$(mktemp -d)
           echo "workdir=$WORKDIR" >> "$GITHUB_OUTPUT"
@@ -41,6 +42,134 @@ jobs:
           OUTPACE_BIN=$(find "$WORKDIR" -type f -name outpace | head -n 1)
           chmod +x "$OUTPACE_BIN"
           echo "outpace_bin=$OUTPACE_BIN" >> "$GITHUB_OUTPUT"
+
+      - name: Inspect Windows Outpace PE imports for VCRUNTIME removal
+        id: win_pe
+        if: steps.fetch.outcome == 'success'
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.fetch.outputs.tag }}"
+          VER="${{ steps.fetch.outputs.ver }}"
+          WORKDIR="${{ steps.fetch.outputs.workdir }}"
+          WIN_ASSET="outpace-${VER}-x86_64-pc-windows-msvc.zip"
+
+          if ! grep -q " ${WIN_ASSET}$" "$WORKDIR/SHA256SUMS"; then
+            echo "win_vcruntime_free=false" >> "$GITHUB_OUTPUT"
+            echo "win_imports=asset-not-present" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          curl -fsSL "https://github.com/outpace-stream/outpace-engine/releases/download/${TAG}/${WIN_ASSET}" -o "$WORKDIR/${WIN_ASSET}"
+          (cd "$WORKDIR" && grep " ${WIN_ASSET}$" SHA256SUMS | sha256sum -c -)
+          WIN_DIR="$WORKDIR/win-extract"
+          mkdir -p "$WIN_DIR"
+          unzip -q "$WORKDIR/${WIN_ASSET}" -d "$WIN_DIR"
+          WIN_EXE=$(find "$WIN_DIR" -type f -name outpace.exe | head -n 1)
+
+          python3 - "$WIN_EXE" >> "$GITHUB_OUTPUT" << 'PY'
+          import struct, sys, re
+
+          data = open(sys.argv[1], "rb").read()
+          assert data[:2] == b"MZ"
+          pe_off = struct.unpack_from("<I", data, 0x3C)[0]
+          assert data[pe_off:pe_off+4] == b"PE\x00\x00"
+          num_sec = struct.unpack_from("<H", data, pe_off + 6)[0]
+          opt_size = struct.unpack_from("<H", data, pe_off + 20)[0]
+          opt_off = pe_off + 24
+          magic = struct.unpack_from("<H", data, opt_off)[0]
+          dd_off = opt_off + (112 if magic == 0x20B else 96)
+          num_dd = struct.unpack_from("<I", data, dd_off - 4)[0]
+          imp_rva = struct.unpack_from("<I", data, dd_off + 8)[0] if num_dd > 1 else 0
+          delay_rva = struct.unpack_from("<I", data, dd_off + 13 * 8)[0] if num_dd > 13 else 0
+
+          sec_off = opt_off + opt_size
+          sections = []
+          for i in range(num_sec):
+              o = sec_off + i * 40
+              vsize, vaddr, rsize, rptr = struct.unpack_from("<IIII", data, o + 8)
+              sections.append((vaddr, max(vsize, rsize), rptr))
+
+          def rva_to_off(rva):
+              for vaddr, span, rptr in sections:
+                  if vaddr <= rva < vaddr + span:
+                      off = rptr + (rva - vaddr)
+                      return off if off < len(data) else None
+              return None
+
+          def cstr(off):
+              end = data.find(b"\x00", off)
+              return data[off:end].decode("ascii", "replace")
+
+          dlls = set()
+          if imp_rva:
+              off = rva_to_off(imp_rva)
+              while off is not None and off + 20 <= len(data):
+                  ilt, _, _, name_rva, iat = struct.unpack_from("<IIIII", data, off)
+                  if ilt == 0 and name_rva == 0 and iat == 0:
+                      break
+                  if name_rva:
+                      noff = rva_to_off(name_rva)
+                      if noff is not None:
+                          dlls.add(cstr(noff))
+                  off += 20
+          if delay_rva:
+              off = rva_to_off(delay_rva)
+              while off is not None and off + 32 <= len(data):
+                  attrs, name_rva, _, iat = struct.unpack_from("<IIII", data, off)
+                  if attrs == 0 and name_rva == 0 and iat == 0:
+                      break
+                  if name_rva and (attrs & 1):
+                      noff = rva_to_off(name_rva)
+                      if noff is not None:
+                          dlls.add(cstr(noff))
+                  off += 32
+
+          sorted_dlls = sorted(dlls, key=str.lower)
+          bad = [
+              d for d in sorted_dlls
+              if re.match(r"^(vcruntime|msvcp|msvcr|concrt|vcomp|mfc)", d, re.I)
+          ]
+          print(f"win_vcruntime_free={'false' if bad else 'true'}")
+          print("win_imports=" + ", ".join(sorted_dlls))
+          PY
+
+      - name: Notify if upstream Windows binary drops VCRUNTIME
+        if: steps.win_pe.outputs.win_vcruntime_free == 'true'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const tag = "${{ steps.fetch.outputs.tag }}" || "unknown";
+            const imports = "${{ steps.win_pe.outputs.win_imports }}" || "";
+            const title = `Upstream Outpace Windows binary no longer depends on VCRUNTIME (${tag})`;
+            const existing = await github.rest.issues.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: "open"
+            });
+            const match = existing.data.find(i => i.title === title);
+            const body = [
+              `The official Windows \`outpace.exe\` archive in \`outpace-stream/outpace-engine\` \`${tag}\` no longer imports \`VCRUNTIME*\` or \`MSVCP*\` DLLs.`,
+              ``,
+              `- **Verified imports:** \`${imports}\``,
+              `- **Action:** Consider reverting Windows Outpace staging back to the official release asset in \`third-party.toml\` / \`scripts/fetch-third-party.ps1\` and removing \`scripts/build-outpace-windows.ps1\`.`,
+              `- **Workflow run:** ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`
+            ].join("\n");
+            if (match) {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: match.number,
+                body
+              });
+            } else {
+              await github.rest.issues.create({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                title,
+                body
+              });
+            }
 
       - name: Run Outpace contract checks
         id: contract

@@ -1,11 +1,13 @@
 //! Swarmplay core crate.
 
 pub mod config;
+pub mod diagnose;
 pub mod dialogs;
 pub mod engine;
 pub mod input;
 pub mod logging;
 pub mod mpv_download;
+pub mod pe;
 pub mod player;
 pub mod protocol;
 pub mod update_check;

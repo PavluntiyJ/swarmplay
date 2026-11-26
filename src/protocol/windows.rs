@@ -6,7 +6,7 @@ use std::path::Path;
 use winreg::RegKey;
 use winreg::enums::{HKEY_CURRENT_USER, KEY_READ};
 
-use super::ProtocolError;
+use super::{ProtocolError, RegistrationStatus};
 
 /// Default HKCU subkey for the per-user `acestream://` protocol class.
 pub const ACESTREAM_CLASS_SUBKEY: &str = r"Software\Classes\acestream";
@@ -16,6 +16,47 @@ const URL_PROTOCOL_VALUE: &str = "URL Protocol";
 const MANAGED_VALUE_NAME: &str = "SwarmplayManaged";
 const DEFAULT_ICON_SUBKEY: &str = "DefaultIcon";
 const SHELL_OPEN_COMMAND_SUBKEY: &str = r"shell\open\command";
+
+/// Inspects `HKCU\Software\Classes\acestream` ownership without modifying the registry.
+pub fn registration_status() -> Result<RegistrationStatus, ProtocolError> {
+    registration_status_under(ACESTREAM_CLASS_SUBKEY)
+}
+
+/// Inspects `HKCU\<base_subkey>` ownership (`Swarmplay`, `Other`, or `NotRegistered`).
+pub fn registration_status_under(base_subkey: &str) -> Result<RegistrationStatus, ProtocolError> {
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let key = match hkcu.open_subkey_with_flags(base_subkey, KEY_READ) {
+        Ok(key) => key,
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            return Ok(RegistrationStatus::NotRegistered);
+        }
+        Err(err) => return Err(ProtocolError::Io(err)),
+    };
+
+    let managed = key.get_value::<u32, _>(MANAGED_VALUE_NAME).ok() == Some(1u32);
+    let cmd_key = match key.open_subkey_with_flags(SHELL_OPEN_COMMAND_SUBKEY, KEY_READ) {
+        Ok(key) => key,
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            return Ok(RegistrationStatus::NotRegistered);
+        }
+        Err(err) => return Err(ProtocolError::Io(err)),
+    };
+
+    let command = match cmd_key.get_value::<String, _>("") {
+        Ok(cmd) if !cmd.trim().is_empty() => cmd,
+        Ok(_) => return Ok(RegistrationStatus::NotRegistered),
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            return Ok(RegistrationStatus::NotRegistered);
+        }
+        Err(err) => return Err(ProtocolError::Io(err)),
+    };
+
+    if managed || command_targets_swarmplay(&command) {
+        Ok(RegistrationStatus::Swarmplay { command })
+    } else {
+        Ok(RegistrationStatus::Other { command })
+    }
+}
 
 /// Returns `true` when `HKCU\Software\Classes\acestream` is registered and owned by Swarmplay.
 pub fn is_registered() -> Result<bool, ProtocolError> {

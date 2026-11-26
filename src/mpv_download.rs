@@ -21,7 +21,22 @@ const CHUNK_SIZE: usize = 64 * 1024;
 
 #[derive(Debug, Deserialize)]
 struct ThirdPartyManifest {
+    outpace: PinnedComponentVersion,
+    uosc: PinnedComponentVersion,
     mpv_windows: PinnedMpvSpec,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct PinnedComponentVersion {
+    pub version: String,
+}
+
+/// Pinned component versions embedded from `third-party.toml`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PinnedVersions {
+    pub outpace: String,
+    pub uosc: String,
+    pub mpv_windows: PinnedMpvSpec,
 }
 
 /// Pinned Windows `mpv` archive specification loaded from `third-party.toml`.
@@ -32,13 +47,23 @@ pub struct PinnedMpvSpec {
     pub url: String,
     pub sha256: String,
     pub size_bytes: u64,
+    pub exe_sha256: Option<String>,
 }
 
 /// Returns the pinned `[mpv_windows]` specification embedded from `third-party.toml`.
 pub fn pinned_mpv_spec() -> PinnedMpvSpec {
+    pinned_versions().mpv_windows
+}
+
+/// Returns all pinned upstream versions embedded from `third-party.toml`.
+pub fn pinned_versions() -> PinnedVersions {
     let manifest: ThirdPartyManifest =
         toml::from_str(THIRD_PARTY_TOML).expect("valid embedded third-party.toml");
-    manifest.mpv_windows
+    PinnedVersions {
+        outpace: manifest.outpace.version,
+        uosc: manifest.uosc.version,
+        mpv_windows: manifest.mpv_windows,
+    }
 }
 
 /// Errors returned while downloading, verifying, or extracting `mpv`.
@@ -287,7 +312,20 @@ pub fn ensure_windows_mpv_interactive(
             spec.version, spec.archive
         ));
 
-        match download_and_install_mpv(&spec.url, &spec.sha256, dest_dir, |_, _| {}) {
+        let mut next_pct = 20u64;
+        match download_and_install_mpv(&spec.url, &spec.sha256, dest_dir, |downloaded, total| {
+            if let Some(total_bytes) = total
+                && total_bytes > 0
+            {
+                let pct = downloaded.saturating_mul(100) / total_bytes;
+                while pct >= next_pct && next_pct <= 100 {
+                    logger.debug(&format!(
+                        "mpv download progress: {next_pct}% ({downloaded}/{total_bytes} bytes)"
+                    ));
+                    next_pct += 20;
+                }
+            }
+        }) {
             Ok(path) => {
                 logger.info("Pinned mpv download and SHA-256 verification succeeded.");
                 return Ok(path);
@@ -326,7 +364,8 @@ fn locate_mpv_root(staging_dir: &Path) -> Result<PathBuf, DownloadError> {
     ))
 }
 
-fn sha256_file(path: &Path) -> Result<String, DownloadError> {
+/// Computes the lowercase hexadecimal SHA-256 digest of a file on disk.
+pub fn sha256_file(path: &Path) -> Result<String, DownloadError> {
     let file = File::open(path)?;
     let mut reader = BufReader::new(file);
     let mut hasher = Sha256::new();

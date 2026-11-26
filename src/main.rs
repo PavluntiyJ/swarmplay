@@ -2,29 +2,42 @@
 
 use std::env;
 use std::fs;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::{Command, ExitCode, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
 use std::time::Duration;
 
 use serde::Deserialize;
 use swarmplay::config::{AppConfig, AppPaths};
+use swarmplay::diagnose::{self, DiagnoseContext};
 use swarmplay::dialogs::{self, FirstRunAction};
 use swarmplay::engine::{self, SessionGuard};
 use swarmplay::input::{self, PlaybackRoute, PlaybackTarget, mask_sensitive};
-use swarmplay::logging::Logger;
+use swarmplay::logging::{LogTailer, Logger, pipe_stream_to_logger};
 use swarmplay::mpv_download;
 use swarmplay::player;
-use swarmplay::protocol;
+use swarmplay::protocol::{self, RegistrationStatus};
 use swarmplay::update_check;
 use swarmplay::{APP_NAME, APP_VERSION, RELEASES_URL};
 
 const DOCS_URL: &str = "https://github.com/PavluntiyJ/swarmplay#readme";
 const DEFAULT_PREBUFFER_MS: u64 = 30_000;
 const COMPAT_LEASE_TIMEOUT: Duration = Duration::from_secs(5);
+const STATUS_POLL_TIMEOUT: Duration = Duration::from_millis(600);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CliOptions {
+    debug: bool,
+    action: CliAction,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum CliAction {
     Version,
+    Diagnose,
     SuperviseEngine {
         port: u16,
     },
@@ -41,40 +54,53 @@ enum CliAction {
     },
 }
 
-fn parse_cli_args<I, S>(args: I) -> Result<CliAction, String>
+fn parse_cli_args<I, S>(args: I) -> Result<CliOptions, String>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
 {
-    let items: Vec<String> = args.into_iter().map(|s| s.as_ref().to_owned()).collect();
-    if items.is_empty() {
-        return Ok(CliAction::FirstRun);
+    let mut debug = false;
+    let mut rest: Vec<String> = Vec::new();
+    for item in args {
+        let s = item.as_ref();
+        if s == "--debug" {
+            debug = true;
+        } else {
+            rest.push(s.to_owned());
+        }
     }
 
-    match items[0].as_str() {
-        "--version" | "-V" if items.len() == 1 => Ok(CliAction::Version),
-        "--register" if items.len() == 1 => Ok(CliAction::Register),
-        "--unregister" if items.len() == 1 => Ok(CliAction::Unregister),
-        "--supervise-engine" => {
-            if items.len() == 3 && items[1] == "--port" {
-                let port: u16 = items[2]
-                    .parse()
-                    .map_err(|_| format!("invalid port for --supervise-engine: {}", items[2]))?;
-                if port == 0 {
-                    return Err("supervisor port must be non-zero".to_owned());
+    let action = if rest.is_empty() {
+        CliAction::FirstRun
+    } else {
+        match rest[0].as_str() {
+            "--version" | "-V" if rest.len() == 1 => CliAction::Version,
+            "--diagnose" if rest.len() == 1 => CliAction::Diagnose,
+            "--register" if rest.len() == 1 => CliAction::Register,
+            "--unregister" if rest.len() == 1 => CliAction::Unregister,
+            "--supervise-engine" => {
+                if rest.len() == 3 && rest[1] == "--port" {
+                    let port: u16 = rest[2]
+                        .parse()
+                        .map_err(|_| format!("invalid port for --supervise-engine: {}", rest[2]))?;
+                    if port == 0 {
+                        return Err("supervisor port must be non-zero".to_owned());
+                    }
+                    CliAction::SuperviseEngine { port }
+                } else {
+                    return Err("usage: swarmplay --supervise-engine --port <PORT>".to_owned());
                 }
-                Ok(CliAction::SuperviseEngine { port })
-            } else {
-                Err("usage: swarmplay --supervise-engine --port <PORT>".to_owned())
             }
+            "--extract-mpv-archive" => parse_extract_args(&rest[1..])?,
+            first if first.starts_with('-') => return Err(format!("unknown option: {first}")),
+            _ if rest.len() == 1 => CliAction::Play {
+                raw_input: rest[0].clone(),
+            },
+            _ => return Err("expected a single acestream:// link or content ID".to_owned()),
         }
-        "--extract-mpv-archive" => parse_extract_args(&items[1..]),
-        first if first.starts_with('-') => Err(format!("unknown option: {first}")),
-        _ if items.len() == 1 => Ok(CliAction::Play {
-            raw_input: items[0].clone(),
-        }),
-        _ => Err("expected a single acestream:// link or content ID".to_owned()),
-    }
+    };
+
+    Ok(CliOptions { debug, action })
 }
 
 fn parse_extract_args(rest: &[String]) -> Result<CliAction, String> {
@@ -86,6 +112,85 @@ fn parse_extract_args(rest: &[String]) -> Result<CliAction, String> {
         });
     }
     Err("usage: swarmplay --extract-mpv-archive <PATH> --expected-sha256 <HEX> --dest <DIR>".into())
+}
+
+fn env_is_truthy(name: &str) -> bool {
+    matches!(
+        env::var(name)
+            .ok()
+            .as_deref()
+            .map(str::trim)
+            .map(str::to_ascii_lowercase)
+            .as_deref(),
+        Some("1" | "true" | "yes" | "on")
+    )
+}
+
+#[cfg(windows)]
+mod console {
+    use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_UNKNOWN, GetFileType};
+    use windows_sys::Win32::System::Console::{
+        ATTACH_PARENT_PROCESS, AllocConsole, AttachConsole, GetStdHandle, STD_OUTPUT_HANDLE,
+        SetConsoleOutputCP,
+    };
+
+    const CP_UTF8: u32 = 65001;
+
+    pub fn has_valid_stdout() -> bool {
+        // Safety: querying standard output handle metadata only.
+        let handle: HANDLE = unsafe { GetStdHandle(STD_OUTPUT_HANDLE) };
+        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+            return false;
+        }
+        // Safety: `handle` is non-null and not INVALID_HANDLE_VALUE.
+        unsafe { GetFileType(handle) != FILE_TYPE_UNKNOWN }
+    }
+
+    /// Attaches to the parent terminal console if present; returns `true` only if a brand-new
+    /// console window was allocated via `AllocConsole` (e.g. `SWARMPLAY_DEBUG=1` from a browser).
+    pub fn prepare_console(attach_parent: bool, alloc_if_missing: bool) -> bool {
+        if has_valid_stdout() {
+            return false;
+        }
+        if attach_parent {
+            // Safety: `ATTACH_PARENT_PROCESS` safely binds when launched from a shell.
+            let attached = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+            if attached != 0 {
+                // Safety: best-effort UTF-8 console output code page.
+                unsafe {
+                    let _ = SetConsoleOutputCP(CP_UTF8);
+                }
+                return false;
+            }
+        }
+        if alloc_if_missing {
+            // Safety: allocates a console window for browser-launched debug sessions.
+            let allocated = unsafe { AllocConsole() };
+            if allocated != 0 {
+                // Safety: best-effort UTF-8 console output code page.
+                unsafe {
+                    let _ = SetConsoleOutputCP(CP_UTF8);
+                }
+                return true;
+            }
+        }
+        false
+    }
+}
+
+#[cfg(not(windows))]
+mod console {
+    pub fn prepare_console(_attach_parent: bool, _alloc_if_missing: bool) -> bool {
+        false
+    }
+}
+
+fn wait_for_enter_before_close() {
+    println!("\n[swarmplay] Press Enter to close this window...");
+    let _ = io::stdout().flush();
+    let mut line = String::new();
+    let _ = io::stdin().read_line(&mut line);
 }
 
 #[derive(Debug, Deserialize)]
@@ -130,46 +235,61 @@ fn resolve_stream_endpoints(
             playback_path,
             status_path,
             ..
-        } => Ok(StreamEndpoints {
-            stream_url: format!("{base}{playback_path}"),
-            status_url: format!("{base}{status_path}"),
-            api_mode: "native",
-        }),
+        } => {
+            let endpoints = StreamEndpoints {
+                stream_url: format!("{base}{playback_path}"),
+                status_url: format!("{base}{status_path}"),
+                api_mode: "native",
+            };
+            logger.debug(&format!(
+                "Resolved native endpoints: stream={}, status={}",
+                endpoints.stream_url, endpoints.status_url
+            ));
+            Ok(endpoints)
+        }
         PlaybackRoute::Compat {
             playback_path,
             compat_json_path,
             ..
         } => {
             let lease_url = format!("{base}{compat_json_path}");
+            logger.debug(&format!("Requesting compat lease: {lease_url}"));
             let agent = ureq::AgentBuilder::new()
                 .timeout(COMPAT_LEASE_TIMEOUT)
                 .build();
             match agent.get(&lease_url).call() {
-                Ok(resp) => match resp.into_string() {
-                    Ok(body) => match parse_compat_lease_json(&body) {
-                        Ok(Some((playback_url, stat_url))) => Ok(StreamEndpoints {
-                            stream_url: playback_url,
-                            status_url: stat_url,
-                            api_mode: "compat",
-                        }),
-                        Ok(None) => Ok(StreamEndpoints {
-                            stream_url: format!("{base}{playback_path}"),
-                            status_url: String::new(),
-                            api_mode: "compat",
-                        }),
-                        Err(err) => Err(err),
-                    },
-                    Err(err) => {
-                        logger.warn(&format!("failed reading compat lease body: {err}"));
-                        Ok(StreamEndpoints {
-                            stream_url: format!("{base}{playback_path}"),
-                            status_url: String::new(),
-                            api_mode: "compat",
-                        })
+                Ok(resp) => {
+                    let status = resp.status();
+                    match resp.into_string() {
+                        Ok(body) => {
+                            logger.debug(&format!("Compat lease HTTP {status}: {body}"));
+                            match parse_compat_lease_json(&body) {
+                                Ok(Some((playback_url, stat_url))) => Ok(StreamEndpoints {
+                                    stream_url: playback_url,
+                                    status_url: stat_url,
+                                    api_mode: "compat",
+                                }),
+                                Ok(None) => Ok(StreamEndpoints {
+                                    stream_url: format!("{base}{playback_path}"),
+                                    status_url: String::new(),
+                                    api_mode: "compat",
+                                }),
+                                Err(err) => Err(err),
+                            }
+                        }
+                        Err(err) => {
+                            logger.warn(&format!("failed reading compat lease body: {err}"));
+                            Ok(StreamEndpoints {
+                                stream_url: format!("{base}{playback_path}"),
+                                status_url: String::new(),
+                                api_mode: "compat",
+                            })
+                        }
                     }
-                },
+                }
                 Err(ureq::Error::Status(code, resp)) => {
                     let body = resp.into_string().unwrap_or_default();
+                    logger.debug(&format!("Compat lease error HTTP {code}: {body}"));
                     parse_compat_lease_json(&body)?;
                     logger.warn(&format!(
                         "compat lease returned HTTP {code}; falling back to direct compat URL"
@@ -195,6 +315,74 @@ fn resolve_stream_endpoints(
     }
 }
 
+struct StatusMonitorGuard {
+    stop_flag: Arc<AtomicBool>,
+    handle: Option<thread::JoinHandle<()>>,
+}
+
+impl StatusMonitorGuard {
+    fn start(status_url: String, logger: Arc<Logger>) -> Self {
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let thread_stop = Arc::clone(&stop_flag);
+        let handle = thread::spawn(move || {
+            let agent = ureq::AgentBuilder::new()
+                .timeout_connect(STATUS_POLL_TIMEOUT)
+                .timeout_read(STATUS_POLL_TIMEOUT)
+                .timeout(STATUS_POLL_TIMEOUT)
+                .build();
+            let mut last_snapshot = String::new();
+
+            // Allow mpv a moment to open the stream socket before probing /status.
+            for _ in 0..10 {
+                if thread_stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+
+            while !thread_stop.load(Ordering::Relaxed) {
+                let snapshot = match agent.get(&status_url).call() {
+                    Ok(resp) => {
+                        let code = resp.status();
+                        let body = resp.into_string().unwrap_or_default();
+                        format!("HTTP {code}: {}", body.trim())
+                    }
+                    Err(ureq::Error::Status(code, resp)) => {
+                        let body = resp.into_string().unwrap_or_default();
+                        format!("HTTP {code}: {}", body.trim())
+                    }
+                    Err(ureq::Error::Transport(err)) => format!("transport error: {err}"),
+                };
+
+                if snapshot != last_snapshot {
+                    logger.debug(&format!("/status -> {snapshot}"));
+                    last_snapshot = snapshot;
+                }
+
+                for _ in 0..20 {
+                    if thread_stop.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    thread::sleep(Duration::from_millis(100));
+                }
+            }
+        });
+        Self {
+            stop_flag,
+            handle: Some(handle),
+        }
+    }
+}
+
+impl Drop for StatusMonitorGuard {
+    fn drop(&mut self) {
+        self.stop_flag.store(true, Ordering::Relaxed);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
 fn current_exe_and_dir() -> Result<(PathBuf, PathBuf), String> {
     let exe = env::current_exe().map_err(|e| format!("failed to locate executable: {e}"))?;
     let dir = exe
@@ -206,7 +394,10 @@ fn current_exe_and_dir() -> Result<(PathBuf, PathBuf), String> {
 
 fn ensure_mpv_ready(exe_dir: &Path, paths: &AppPaths, logger: &Logger) -> Result<PathBuf, String> {
     match player::resolve_mpv_binary(exe_dir, &paths.data_dir) {
-        Ok(path) => Ok(path),
+        Ok(path) => {
+            logger.debug(&format!("Resolved mpv binary: {}", path.display()));
+            Ok(path)
+        }
         Err(err) => {
             #[cfg(windows)]
             {
@@ -275,6 +466,11 @@ fn handle_first_run(
     config: &AppConfig,
     logger: &Logger,
 ) -> Result<(), String> {
+    logger.debug(&format!(
+        "First-run workflow started (exe={})",
+        exe_path.display()
+    ));
+
     #[cfg(windows)]
     ensure_mpv_ready(exe_dir, paths, logger)?;
     #[cfg(not(windows))]
@@ -295,14 +491,39 @@ fn handle_first_run(
         }
     }
 
+    match protocol::registration_status() {
+        Ok(RegistrationStatus::Swarmplay { command }) => {
+            logger.debug(&format!("acestream:// currently registered: {command}"));
+        }
+        Ok(RegistrationStatus::Other { command }) => {
+            logger.debug(&format!(
+                "acestream:// currently owned by another handler: {command}"
+            ));
+        }
+        Ok(RegistrationStatus::NotRegistered) => {
+            logger.debug("acestream:// is currently not registered for this user");
+        }
+        Ok(RegistrationStatus::UnsupportedPlatform) => {}
+        Err(err) => {
+            logger.warn(&format!("Failed checking acestream:// registration: {err}"));
+        }
+    }
+
     let registered = protocol::is_registered().unwrap_or(false);
     if !registered {
         let should_register = dialogs::confirm_yes_no(
             APP_NAME,
             "Open Ace Stream links (acestream://) with Swarmplay?",
         );
+        logger.debug(&format!(
+            "User confirmation for acestream:// registration: {should_register}"
+        ));
         if should_register {
             protocol::register(exe_path).map_err(|e| format!("Failed to register handler: {e}"))?;
+            logger.info(&format!(
+                "Registered acestream:// protocol handler for {}",
+                exe_path.display()
+            ));
             dialogs::show_info(
                 APP_NAME,
                 &format!(
@@ -316,10 +537,15 @@ fn handle_first_run(
     match dialogs::show_first_run_dialog(registered) {
         FirstRunAction::Register => {
             protocol::register(exe_path).map_err(|e| format!("Failed to register handler: {e}"))?;
+            logger.info(&format!(
+                "Registered acestream:// protocol handler for {}",
+                exe_path.display()
+            ));
             dialogs::show_info(APP_NAME, "Registered acestream:// handler for this user.");
         }
         FirstRunAction::Unregister => {
             protocol::unregister().map_err(|e| format!("Failed to unregister handler: {e}"))?;
+            logger.info("Unregistered Swarmplay's acestream:// protocol handler.");
             dialogs::show_info(
                 APP_NAME,
                 "Removed Swarmplay's acestream:// protocol handler.",
@@ -338,22 +564,44 @@ fn handle_play(
     exe_dir: &Path,
     paths: &AppPaths,
     config: &AppConfig,
-    logger: &Logger,
+    logger: &Arc<Logger>,
+    debug_mode: bool,
 ) -> Result<(), String> {
     let target = input::parse_playback_input(raw_input)
         .map_err(|err| format!("Invalid stream link: {err}"))?;
     logger.info(&format!("Play request received: {}", target.raw_masked));
+    logger.debug(&format!(
+        "Parsed target id={} (route={})",
+        mask_sensitive(target.display_id()),
+        match &target.route {
+            PlaybackRoute::Native { .. } => "native",
+            PlaybackRoute::Compat { .. } => "compat",
+        }
+    ));
 
     let mpv_bin = ensure_mpv_ready(exe_dir, paths, logger)?;
     let mpv_config_dir = player::resolve_mpv_config_dir(exe_dir).ok_or_else(|| {
         "Swarmplay mpv-config directory could not be located next to the executable.".to_owned()
     })?;
+    logger.debug(&format!(
+        "Resolved mpv-config directory: {}",
+        mpv_config_dir.display()
+    ));
 
     paths
         .ensure_dirs()
         .map_err(|e| format!("Failed to prepare Swarmplay directories: {e}"))?;
     let _session_guard = SessionGuard::acquire(&paths.sessions_dir)
         .map_err(|e| format!("Failed to acquire playback session lock: {e}"))?;
+
+    let engine_tailer = if debug_mode {
+        Some(LogTailer::start(
+            paths.logs_dir.join("outpace.log"),
+            "[engine]",
+        ))
+    } else {
+        None
+    };
 
     let engine_handle = engine::ensure_engine_running(paths, config, logger)
         .map_err(|e| format!("Failed to start local Outpace engine: {e}"))?;
@@ -374,27 +622,77 @@ fn handle_play(
         prebuffer_ms,
     );
 
+    logger.debug(&format!("mpv args: {}", args.join(" ")));
     logger.info(&format!(
         "Launching mpv ({}) for {}",
         mpv_bin.display(),
         mask_sensitive(target.display_id())
     ));
 
+    let mpv_logger = Arc::new(
+        Logger::new_named(&paths.logs_dir, "mpv.log")
+            .map_err(|e| format!("Failed opening mpv.log: {e}"))?
+            .with_optional_console_echo(debug_mode.then_some("[mpv]")),
+    );
+
     let mut child = Command::new(&mpv_bin)
         .args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("Failed to launch mpv ({}): {e}", mpv_bin.display()))?;
+
+    let mut mpv_readers = Vec::new();
+    if let Some(stdout) = child.stdout.take() {
+        mpv_readers.push(pipe_stream_to_logger(
+            stdout,
+            Arc::clone(&mpv_logger),
+            "stdout",
+        ));
+    }
+    if let Some(stderr) = child.stderr.take() {
+        mpv_readers.push(pipe_stream_to_logger(stderr, mpv_logger, "stderr"));
+    }
+
+    let _status_monitor = if debug_mode && !endpoints.status_url.is_empty() {
+        Some(StatusMonitorGuard::start(
+            endpoints.status_url.clone(),
+            Arc::clone(logger),
+        ))
+    } else {
+        None
+    };
 
     let status = child
         .wait()
         .map_err(|e| format!("Failed waiting for mpv exit: {e}"))?;
-    logger.info(&format!("mpv exited with status {status}"));
+    drop(_status_monitor);
+
+    for reader in mpv_readers {
+        let _ = reader.join();
+    }
+
+    logger.info(&format!(
+        "mpv exited with status {status} (code={:?})",
+        status.code()
+    ));
+
+    if let Some(tailer) = engine_tailer {
+        tailer.stop();
+    }
     Ok(())
 }
 
-fn run() -> Result<(), String> {
-    let action = parse_cli_args(env::args().skip(1))?;
-    if matches!(action, CliAction::Version) {
+fn create_launcher_logger(paths: &AppPaths, debug_mode: bool) -> Result<Arc<Logger>, String> {
+    let logger = Logger::new(&paths.logs_dir)
+        .map_err(|e| format!("Logger error: {e}"))?
+        .with_optional_console_echo(debug_mode.then_some("[launcher]"));
+    Ok(Arc::new(logger))
+}
+
+fn run(opts: &CliOptions, debug_mode: bool) -> Result<(), String> {
+    if matches!(opts.action, CliAction::Version) {
         println!("{APP_NAME} {APP_VERSION}");
         return Ok(());
     }
@@ -403,16 +701,47 @@ fn run() -> Result<(), String> {
         archive,
         expected_sha256,
         dest,
-    } = action
+    } = &opts.action
     {
-        mpv_download::extract_verified_archive(&archive, &expected_sha256, &dest)
+        mpv_download::extract_verified_archive(archive, expected_sha256, dest)
             .map_err(|e| format!("Failed to extract verified mpv archive: {e}"))?;
         return Ok(());
     }
 
     let (exe_path, exe_dir) = current_exe_and_dir()?;
 
-    match action {
+    match &opts.action {
+        CliAction::Diagnose => {
+            let paths = AppPaths::resolve();
+            let config = AppConfig::load(&paths).map_err(|e| format!("Config error: {e}"))?;
+            let outpace_override = env::var_os("SWARMPLAY_OUTPACE_BIN")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from);
+            let mpv_override = env::var_os("SWARMPLAY_MPV_BIN")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from);
+            let ctx = DiagnoseContext {
+                exe_path: &exe_path,
+                exe_dir: &exe_dir,
+                paths: &paths,
+                config: &config,
+                outpace_bin_override: outpace_override.as_deref(),
+                mpv_bin_override: mpv_override.as_deref(),
+                #[cfg(windows)]
+                hkcu_subkey_override: None,
+            };
+            let report = diagnose::run_diagnostics(&ctx);
+            print!("{}", report.render());
+            let _ = io::stdout().flush();
+            if report.is_ok() {
+                Ok(())
+            } else {
+                Err(format!(
+                    "Diagnostics found {} issue(s)",
+                    report.issues.len()
+                ))
+            }
+        }
         CliAction::Register => {
             protocol::register(&exe_path).map_err(|e| format!("Failed to register: {e}"))
         }
@@ -423,43 +752,90 @@ fn run() -> Result<(), String> {
             let paths = AppPaths::resolve();
             let config = AppConfig::load(&paths).map_err(|e| format!("Config error: {e}"))?;
             let logger = Logger::new(&paths.logs_dir).map_err(|e| format!("Logger error: {e}"))?;
-            engine::run_supervisor(port, &paths, &config, &logger)
+            engine::run_supervisor(*port, &paths, &config, &logger)
                 .map_err(|e| format!("Engine supervisor error: {e}"))
         }
         CliAction::FirstRun => {
             let paths = AppPaths::resolve();
             let config = AppConfig::load(&paths).map_err(|e| format!("Config error: {e}"))?;
-            let logger = Logger::new(&paths.logs_dir).map_err(|e| format!("Logger error: {e}"))?;
+            let logger = create_launcher_logger(&paths, debug_mode)?;
             handle_first_run(&exe_path, &exe_dir, &paths, &config, &logger)
         }
         CliAction::Play { raw_input } => {
             let paths = AppPaths::resolve();
             let config = AppConfig::load(&paths).map_err(|e| format!("Config error: {e}"))?;
-            let logger = Logger::new(&paths.logs_dir).map_err(|e| format!("Logger error: {e}"))?;
-            handle_play(&raw_input, &exe_dir, &paths, &config, &logger)
+            let logger = create_launcher_logger(&paths, debug_mode)?;
+            handle_play(raw_input, &exe_dir, &paths, &config, &logger, debug_mode)
         }
         CliAction::Version | CliAction::ExtractMpvArchive { .. } => unreachable!(),
     }
 }
 
 fn main() -> ExitCode {
-    match run() {
+    let debug_env = env_is_truthy("SWARMPLAY_DEBUG");
+    let opts = match parse_cli_args(env::args().skip(1)) {
+        Ok(opts) => opts,
+        Err(err) => {
+            if debug_env {
+                console::prepare_console(true, false);
+            }
+            let masked = mask_sensitive(&err);
+            eprintln!("{APP_NAME} error: {masked}");
+            if !dialogs::dialogs_suppressed() {
+                dialogs::show_error(&format!("{APP_NAME} Error"), &masked);
+            }
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let debug_mode = opts.debug || debug_env;
+    let is_foreground_interactive =
+        matches!(opts.action, CliAction::FirstRun | CliAction::Play { .. });
+    let needs_console_attach =
+        debug_mode || matches!(opts.action, CliAction::Version | CliAction::Diagnose);
+    let alloc_console = debug_env && is_foreground_interactive && !dialogs::dialogs_suppressed();
+
+    let wait_for_enter =
+        if needs_console_attach && !matches!(opts.action, CliAction::SuperviseEngine { .. }) {
+            console::prepare_console(true, alloc_console)
+        } else {
+            false
+        };
+
+    if debug_mode && is_foreground_interactive {
+        println!(
+            "[launcher] {APP_NAME} {APP_VERSION} debug session started (pid={})",
+            std::process::id()
+        );
+        let _ = io::stdout().flush();
+    }
+
+    let exit_code = match run(&opts, debug_mode) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             let masked = mask_sensitive(&err);
             eprintln!("{APP_NAME} error: {masked}");
             let is_headless = matches!(
-                env::args().nth(1).as_deref(),
-                Some(
-                    "--supervise-engine" | "--extract-mpv-archive" | "--register" | "--unregister"
-                )
+                opts.action,
+                CliAction::Version
+                    | CliAction::Diagnose
+                    | CliAction::SuperviseEngine { .. }
+                    | CliAction::ExtractMpvArchive { .. }
+                    | CliAction::Register
+                    | CliAction::Unregister
             );
             if !is_headless {
                 dialogs::show_error(&format!("{APP_NAME} Error"), &masked);
             }
             ExitCode::FAILURE
         }
+    };
+
+    if wait_for_enter {
+        wait_for_enter_before_close();
     }
+
+    exit_code
 }
 
 #[cfg(test)]
@@ -470,18 +846,59 @@ mod tests {
     fn cli_parses_all_supported_modes() {
         assert_eq!(
             parse_cli_args(Vec::<&str>::new()).unwrap(),
-            CliAction::FirstRun
+            CliOptions {
+                debug: false,
+                action: CliAction::FirstRun
+            }
         );
-        assert_eq!(parse_cli_args(["--version"]).unwrap(), CliAction::Version);
-        assert_eq!(parse_cli_args(["-V"]).unwrap(), CliAction::Version);
-        assert_eq!(parse_cli_args(["--register"]).unwrap(), CliAction::Register);
+        assert_eq!(
+            parse_cli_args(["--debug"]).unwrap(),
+            CliOptions {
+                debug: true,
+                action: CliAction::FirstRun
+            }
+        );
+        assert_eq!(
+            parse_cli_args(["--version"]).unwrap(),
+            CliOptions {
+                debug: false,
+                action: CliAction::Version
+            }
+        );
+        assert_eq!(
+            parse_cli_args(["--diagnose"]).unwrap(),
+            CliOptions {
+                debug: false,
+                action: CliAction::Diagnose
+            }
+        );
+        assert_eq!(
+            parse_cli_args(["-V"]).unwrap(),
+            CliOptions {
+                debug: false,
+                action: CliAction::Version
+            }
+        );
+        assert_eq!(
+            parse_cli_args(["--register"]).unwrap(),
+            CliOptions {
+                debug: false,
+                action: CliAction::Register
+            }
+        );
         assert_eq!(
             parse_cli_args(["--unregister"]).unwrap(),
-            CliAction::Unregister
+            CliOptions {
+                debug: false,
+                action: CliAction::Unregister
+            }
         );
         assert_eq!(
             parse_cli_args(["--supervise-engine", "--port", "16878"]).unwrap(),
-            CliAction::SuperviseEngine { port: 16878 }
+            CliOptions {
+                debug: false,
+                action: CliAction::SuperviseEngine { port: 16878 }
+            }
         );
         assert_eq!(
             parse_cli_args([
@@ -493,16 +910,26 @@ mod tests {
                 "out"
             ])
             .unwrap(),
-            CliAction::ExtractMpvArchive {
-                archive: PathBuf::from("mpv.7z"),
-                expected_sha256: "abcd".to_owned(),
-                dest: PathBuf::from("out"),
+            CliOptions {
+                debug: false,
+                action: CliAction::ExtractMpvArchive {
+                    archive: PathBuf::from("mpv.7z"),
+                    expected_sha256: "abcd".to_owned(),
+                    dest: PathBuf::from("out"),
+                }
             }
         );
         assert_eq!(
-            parse_cli_args(["acestream://0123456789abcdef0123456789abcdef01234567"]).unwrap(),
-            CliAction::Play {
-                raw_input: "acestream://0123456789abcdef0123456789abcdef01234567".to_owned(),
+            parse_cli_args([
+                "--debug",
+                "acestream://0123456789abcdef0123456789abcdef01234567"
+            ])
+            .unwrap(),
+            CliOptions {
+                debug: true,
+                action: CliAction::Play {
+                    raw_input: "acestream://0123456789abcdef0123456789abcdef01234567".to_owned(),
+                }
             }
         );
     }

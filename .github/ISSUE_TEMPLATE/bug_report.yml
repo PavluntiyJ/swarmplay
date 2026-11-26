@@ -36,8 +36,16 @@ body:
     validations:
       required: true
   - type: textarea
+    id: diagnose
+    attributes:
+      label: "`swarmplay --diagnose` output"
+      description: Run `swarmplay --diagnose` in a terminal and paste the full output here (`--diagnose` never prints stream IDs).
+      render: text
+    validations:
+      required: true
+  - type: textarea
     id: logs
     attributes:
       label: Masked log excerpt
-      description: Paste relevant lines from the Swarmplay log file (verify all content IDs and infohashes are masked).
+      description: Paste relevant lines from `swarmplay.log`, `outpace.log`, or `mpv.log` (verify all content IDs and infohashes are masked).
       render: text

@@ -174,22 +174,9 @@ $workDir = Join-Path ([System.IO.Path]::GetTempPath()) ("swarmplay-fetch-" + [Sy
 New-Item -ItemType Directory -Path $workDir -Force | Out-Null
 
 try {
-    # 1. Stage Outpace (Windows x64)
-    $outpaceCfg = $manifest["outpace"]
-    $outpaceZip = Join-Path $workDir "outpace.zip"
-    $outpaceExtract = Join-Path $workDir "outpace-extract"
-    Invoke-VerifiedDownload `
-        -Url $outpaceCfg["windows_x64_url"] `
-        -ExpectedSha256 $outpaceCfg["windows_x64_sha256"] `
-        -DestPath $outpaceZip
-
-    Expand-Archive -LiteralPath $outpaceZip -DestinationPath $outpaceExtract -Force
-    $outpaceExe = Get-ChildItem -LiteralPath $outpaceExtract -Filter "outpace.exe" -Recurse -File | Select-Object -First 1
-    if (-not $outpaceExe) {
-        throw "outpace.exe not found inside downloaded archive"
-    }
+    # 1. Stage unmodified Outpace v1.3.0 built with static CRT (+crt-static) via local cache
     $outpaceDest = Join-Path $OutDir "outpace.exe"
-    Copy-Item -LiteralPath $outpaceExe.FullName -Destination $outpaceDest -Force
+    & (Join-Path $ScriptDir "build-outpace-windows.ps1") -OutPath $outpaceDest -ManifestPath $ManifestPath
     Write-Host "Staged outpace.exe -> $outpaceDest"
 
     # 2. Stage uosc into <OutDir>\mpv-config\

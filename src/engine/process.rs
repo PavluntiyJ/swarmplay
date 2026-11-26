@@ -2,13 +2,15 @@
 
 use std::env;
 use std::ffi::OsString;
-use std::fs::{self, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::Arc;
+use std::thread;
 
 use crate::config::{AppConfig, AppPaths};
 use crate::engine::EngineError;
+use crate::logging::{Logger, pipe_stream_to_logger};
 
 #[cfg(windows)]
 const OUTPACE_BIN_NAME: &str = "outpace.exe";
@@ -103,7 +105,9 @@ pub fn build_outpace_command(
         cmd.env("OUTPACE_PREBUFFER_MS", ms.to_string());
     }
 
-    configure_child_stdio(&mut cmd, &paths.logs_dir);
+    // Default to null stdio; callers requiring masked rotating logs use `ManagedChild::spawn_logged`.
+    cmd.stdout(Stdio::null());
+    cmd.stderr(Stdio::null());
 
     #[cfg(windows)]
     {
@@ -126,32 +130,6 @@ pub fn build_outpace_command(
     }
 
     cmd
-}
-
-fn configure_child_stdio(cmd: &mut Command, logs_dir: &Path) {
-    let log_result = fs::create_dir_all(logs_dir).and_then(|()| {
-        OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(logs_dir.join("outpace.log"))
-    });
-
-    match log_result {
-        Ok(stdout_file) => match stdout_file.try_clone() {
-            Ok(stderr_file) => {
-                cmd.stdout(Stdio::from(stdout_file));
-                cmd.stderr(Stdio::from(stderr_file));
-            }
-            Err(_) => {
-                cmd.stdout(Stdio::from(stdout_file));
-                cmd.stderr(Stdio::null());
-            }
-        },
-        Err(_) => {
-            cmd.stdout(Stdio::null());
-            cmd.stderr(Stdio::null());
-        }
-    }
 }
 
 #[cfg(windows)]
@@ -231,6 +209,7 @@ pub struct ManagedChild {
     child: Child,
     #[cfg(windows)]
     _job: Option<job::JobHandle>,
+    log_threads: Vec<thread::JoinHandle<()>>,
 }
 
 impl ManagedChild {
@@ -250,14 +229,37 @@ impl ManagedChild {
             Ok(Self {
                 child,
                 _job: Some(job),
+                log_threads: Vec::new(),
             })
         }
 
         #[cfg(not(windows))]
         {
             let child = cmd.spawn()?;
-            Ok(Self { child })
+            Ok(Self {
+                child,
+                log_threads: Vec::new(),
+            })
         }
+    }
+
+    /// Spawns `cmd`, piping stdout and stderr into the rotating masked `child_logger`.
+    pub fn spawn_logged(cmd: &mut Command, child_logger: Arc<Logger>) -> io::Result<Self> {
+        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut managed = Self::spawn(cmd)?;
+        if let Some(stdout) = managed.child.stdout.take() {
+            managed.log_threads.push(pipe_stream_to_logger(
+                stdout,
+                Arc::clone(&child_logger),
+                "stdout",
+            ));
+        }
+        if let Some(stderr) = managed.child.stderr.take() {
+            managed
+                .log_threads
+                .push(pipe_stream_to_logger(stderr, child_logger, "stderr"));
+        }
+        Ok(managed)
     }
 
     /// Returns the OS process identifier of the child process.
@@ -270,21 +272,23 @@ impl ManagedChild {
         self.child.try_wait()
     }
 
-    /// Waits for the child process to exit.
+    /// Waits for the child process to exit and joins any piped log threads.
     pub fn wait(&mut self) -> io::Result<ExitStatus> {
-        self.child.wait()
+        let status = self.child.wait()?;
+        self.join_log_threads();
+        Ok(status)
     }
 
     /// Stops the child process cleanly (`SIGTERM` then `SIGKILL` on Unix; `kill` + `wait` on Windows).
     pub fn stop_gracefully(&mut self) {
         if !matches!(self.child.try_wait(), Ok(None)) {
             let _ = self.child.wait();
+            self.join_log_threads();
             return;
         }
 
         #[cfg(unix)]
         {
-            use std::thread;
             use std::time::{Duration, Instant};
 
             let pid = self.child.id() as libc::pid_t;
@@ -297,6 +301,7 @@ impl ManagedChild {
             while Instant::now() < deadline {
                 if !matches!(self.child.try_wait(), Ok(None)) {
                     let _ = self.child.wait();
+                    self.join_log_threads();
                     return;
                 }
                 thread::sleep(Duration::from_millis(50));
@@ -305,6 +310,13 @@ impl ManagedChild {
 
         let _ = self.child.kill();
         let _ = self.child.wait();
+        self.join_log_threads();
+    }
+
+    fn join_log_threads(&mut self) {
+        for handle in self.log_threads.drain(..) {
+            let _ = handle.join();
+        }
     }
 }
 
@@ -319,6 +331,7 @@ impl Drop for ManagedChild {
             // Dropping `self._job` closes the Job Object handle, terminating any descendants.
             self._job.take();
         }
+        self.join_log_threads();
     }
 }
 
@@ -326,6 +339,7 @@ impl Drop for ManagedChild {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+    use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn unique_temp_dir(name: &str) -> PathBuf {

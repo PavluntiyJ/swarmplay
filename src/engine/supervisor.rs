@@ -3,13 +3,14 @@
 use std::env;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::APP_VERSION;
 use crate::config::{AppConfig, AppPaths};
 use crate::engine::EngineError;
-use crate::engine::port::{probe_healthz, select_loopback_port};
+use crate::engine::port::{probe_healthz, probe_healthz_detailed, select_loopback_port};
 use crate::engine::process::{ManagedChild, build_outpace_command, resolve_outpace_binary};
 use crate::engine::state::{
     EngineLock, EngineState, count_active_sessions, read_engine_state, remove_engine_state,
@@ -125,21 +126,25 @@ where
     })?;
 
     if let Ok(Some(state)) = read_engine_state(&paths.engine_state_file) {
-        if probe_healthz(state.port, REUSE_PROBE_TIMEOUT) {
-            logger.info(&format!(
-                "Reusing healthy Outpace engine on 127.0.0.1:{}",
-                state.port
-            ));
-            return Ok(EngineHandle {
-                port: state.port,
-                reused: true,
-            });
+        match probe_healthz_detailed(state.port, REUSE_PROBE_TIMEOUT) {
+            Ok(detail) => {
+                logger.info(&format!(
+                    "Reusing healthy Outpace engine on 127.0.0.1:{} ({detail})",
+                    state.port
+                ));
+                return Ok(EngineHandle {
+                    port: state.port,
+                    reused: true,
+                });
+            }
+            Err(err) => {
+                logger.warn(&format!(
+                    "Removing stale engine state for unresponsive port {} ({err})",
+                    state.port
+                ));
+                remove_engine_state(&paths.engine_state_file);
+            }
         }
-        logger.warn(&format!(
-            "Removing stale engine state for unresponsive port {}",
-            state.port
-        ));
-        remove_engine_state(&paths.engine_state_file);
     }
 
     let port = select_loopback_port(config.preferred_port).map_err(|source| EngineError::Io {
@@ -147,6 +152,10 @@ where
         source,
     })?;
 
+    logger.debug(&format!(
+        "Selected loopback port 127.0.0.1:{port} (preferred={})",
+        config.preferred_port
+    ));
     logger.info(&format!("Starting Outpace supervisor on 127.0.0.1:{port}"));
 
     let mut cmd = build_supervisor_cmd(port);
@@ -155,14 +164,23 @@ where
         source,
     })?;
 
-    let deadline = Instant::now() + DEFAULT_STARTUP_TIMEOUT;
+    let started = Instant::now();
+    let deadline = started + DEFAULT_STARTUP_TIMEOUT;
     loop {
-        if probe_healthz(port, Duration::from_millis(250)) {
-            logger.info(&format!("Outpace engine ready on 127.0.0.1:{port}"));
-            return Ok(EngineHandle {
-                port,
-                reused: false,
-            });
+        match probe_healthz_detailed(port, Duration::from_millis(250)) {
+            Ok(detail) => {
+                logger.info(&format!(
+                    "Outpace engine ready on 127.0.0.1:{port} in {}ms ({detail})",
+                    started.elapsed().as_millis()
+                ));
+                return Ok(EngineHandle {
+                    port,
+                    reused: false,
+                });
+            }
+            Err(err) => {
+                logger.debug(&format!("Waiting for 127.0.0.1:{port}/healthz: {err}"));
+            }
         }
 
         match supervisor_child.try_wait() {
@@ -232,9 +250,19 @@ pub fn run_supervisor_with_options(
         Some(path) => path,
         None => resolve_outpace_binary()?,
     };
+    logger.debug(&format!("Resolved Outpace binary: {}", bin.display()));
 
     let mut cmd = build_outpace_command(&bin, port, paths, config);
-    let mut child = ManagedChild::spawn(&mut cmd).map_err(|source| EngineError::Io {
+    let mut child = match Logger::new_named(&paths.logs_dir, "outpace.log") {
+        Ok(outpace_logger) => ManagedChild::spawn_logged(&mut cmd, Arc::new(outpace_logger)),
+        Err(err) => {
+            logger.warn(&format!(
+                "Could not open outpace.log ({err}); spawning without child pipe logging"
+            ));
+            ManagedChild::spawn(&mut cmd)
+        }
+    }
+    .map_err(|source| EngineError::Io {
         context: "failed to spawn Outpace engine",
         source,
     })?;
@@ -244,9 +272,14 @@ pub fn run_supervisor_with_options(
         child.id()
     ));
 
-    let startup_deadline = Instant::now() + options.startup_timeout;
+    let started = Instant::now();
+    let startup_deadline = started + options.startup_timeout;
     loop {
-        if probe_healthz(port, Duration::from_millis(250)) {
+        if let Ok(detail) = probe_healthz_detailed(port, Duration::from_millis(250)) {
+            logger.debug(&format!(
+                "Outpace /healthz passed in {}ms ({detail})",
+                started.elapsed().as_millis()
+            ));
             break;
         }
 

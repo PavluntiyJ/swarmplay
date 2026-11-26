@@ -26,9 +26,9 @@ pub fn select_loopback_port(preferred: u16) -> io::Result<u16> {
     Ok(listener.local_addr()?.port())
 }
 
-/// Probes `http://127.0.0.1:<port>/healthz` and returns `true` only when Outpace
-/// replies with HTTP `200` and a trimmed body of `"ok"`.
-pub fn probe_healthz(port: u16, timeout: Duration) -> bool {
+/// Probes `http://127.0.0.1:<port>/healthz` and returns the formatted response status/body on
+/// success (`HTTP 200 ok`) or a descriptive error reason on failure.
+pub fn probe_healthz_detailed(port: u16, timeout: Duration) -> Result<String, String> {
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(timeout)
         .timeout_read(timeout)
@@ -37,21 +37,30 @@ pub fn probe_healthz(port: u16, timeout: Duration) -> bool {
         .build();
 
     let url = format!("http://127.0.0.1:{port}/healthz");
-    let Ok(response) = agent.get(&url).call() else {
-        return false;
-    };
+    let response = agent.get(&url).call().map_err(|err| match err {
+        ureq::Error::Status(code, _) => format!("HTTP {code}"),
+        ureq::Error::Transport(t) => format!("transport error: {t}"),
+    })?;
 
-    if response.status() != 200 {
-        return false;
-    }
-
+    let status = response.status();
     let mut body = String::new();
     let mut reader = response.into_reader().take(MAX_HEALTHZ_BODY_BYTES);
-    if reader.read_to_string(&mut body).is_err() {
-        return false;
+    if let Err(err) = reader.read_to_string(&mut body) {
+        return Err(format!("HTTP {status} read error: {err}"));
     }
 
-    body.trim() == "ok"
+    let trimmed = body.trim();
+    if status == 200 && trimmed == "ok" {
+        Ok(format!("HTTP {status} {trimmed}"))
+    } else {
+        Err(format!("HTTP {status} unexpected body: {trimmed}"))
+    }
+}
+
+/// Probes `http://127.0.0.1:<port>/healthz` and returns `true` only when Outpace
+/// replies with HTTP `200` and a trimmed body of `"ok"`.
+pub fn probe_healthz(port: u16, timeout: Duration) -> bool {
+    probe_healthz_detailed(port, timeout).is_ok()
 }
 
 #[cfg(test)]

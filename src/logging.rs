@@ -1,10 +1,12 @@
-//! Thread-safe rotating UTF-8 file logger with automatic secret masking.
+//! Thread-safe rotating UTF-8 file logger with automatic secret masking and debug console echo.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufWriter, Write};
+use std::io::{self, BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::input::mask_sensitive;
 
@@ -41,13 +43,19 @@ pub struct Logger {
     path: PathBuf,
     max_bytes: u64,
     max_rotations: usize,
+    console_prefix: Option<&'static str>,
     state: Mutex<LogState>,
 }
 
 impl Logger {
     /// Opens or creates `<logs_dir>/swarmplay.log` with a 1 MiB cap and up to 3 rotated files.
     pub fn new(logs_dir: impl AsRef<Path>) -> io::Result<Self> {
-        let log_path = logs_dir.as_ref().join("swarmplay.log");
+        Self::new_named(logs_dir, "swarmplay.log")
+    }
+
+    /// Opens or creates `<logs_dir>/<file_name>` with a 1 MiB cap and up to 3 rotated files.
+    pub fn new_named(logs_dir: impl AsRef<Path>, file_name: &str) -> io::Result<Self> {
+        let log_path = logs_dir.as_ref().join(file_name);
         Self::with_limits(log_path, DEFAULT_MAX_BYTES, DEFAULT_MAX_ROTATIONS)
     }
 
@@ -57,7 +65,9 @@ impl Logger {
         max_bytes: u64,
         max_rotations: usize,
     ) -> io::Result<Self> {
-        if let Some(parent) = log_path.parent() {
+        if let Some(parent) = log_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
             fs::create_dir_all(parent)?;
         }
         let (writer, current_bytes) = open_append(&log_path)?;
@@ -65,6 +75,7 @@ impl Logger {
             path: log_path,
             max_bytes: max_bytes.max(1),
             max_rotations,
+            console_prefix: None,
             state: Mutex::new(LogState {
                 writer,
                 current_bytes,
@@ -72,13 +83,71 @@ impl Logger {
         })
     }
 
+    /// Enables live console output for logged lines with `prefix` (e.g. `"[launcher]"` or `"[mpv]"`).
+    pub fn with_console_echo(mut self, prefix: &'static str) -> Self {
+        self.console_prefix = Some(prefix);
+        self
+    }
+
+    /// Optionally sets or clears live console echo prefix.
+    pub fn with_optional_console_echo(mut self, prefix: Option<&'static str>) -> Self {
+        self.console_prefix = prefix;
+        self
+    }
+
+    /// Returns the active log file path.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
     /// Writes a masked, timestamped entry at the given severity level.
     pub fn log(&self, level: LogLevel, message: &str) {
         let masked = mask_sensitive(message);
         let timestamp = format_utc_now();
         let line = format!("[{timestamp}] [{}] {masked}\n", level.as_str());
-        let line_bytes = line.as_bytes();
+        self.write_raw_line(&line);
 
+        if let Some(prefix) = self.console_prefix {
+            println!("{prefix} [{}] {masked}", level.as_str());
+            let _ = io::stdout().flush();
+        }
+    }
+
+    /// Writes a masked line emitted by a child process (`stdout` or `stderr`).
+    pub fn log_child_line(&self, stream_tag: &str, raw_line: &str) {
+        let trimmed = raw_line.trim_end_matches(&['\r', '\n'][..]);
+        if trimmed.trim().is_empty() {
+            return;
+        }
+        let masked = mask_sensitive(trimmed);
+        let timestamp = format_utc_now();
+        let line = format!("[{timestamp}] [{stream_tag}] {masked}\n");
+        self.write_raw_line(&line);
+
+        if let Some(prefix) = self.console_prefix {
+            println!("{prefix} {masked}");
+            let _ = io::stdout().flush();
+        }
+    }
+
+    pub fn debug(&self, message: &str) {
+        self.log(LogLevel::Debug, message);
+    }
+
+    pub fn info(&self, message: &str) {
+        self.log(LogLevel::Info, message);
+    }
+
+    pub fn warn(&self, message: &str) {
+        self.log(LogLevel::Warn, message);
+    }
+
+    pub fn error(&self, message: &str) {
+        self.log(LogLevel::Error, message);
+    }
+
+    fn write_raw_line(&self, line: &str) {
+        let line_bytes = line.as_bytes();
         let Ok(mut guard) = self.state.lock() else {
             return;
         };
@@ -99,29 +168,7 @@ impl Logger {
         }
     }
 
-    pub fn debug(&self, message: &str) {
-        self.log(LogLevel::Debug, message);
-    }
-
-    pub fn info(&self, message: &str) {
-        self.log(LogLevel::Info, message);
-    }
-
-    pub fn warn(&self, message: &str) {
-        self.log(LogLevel::Warn, message);
-    }
-
-    pub fn error(&self, message: &str) {
-        self.log(LogLevel::Error, message);
-    }
-
     fn rotate_and_reopen(&self, state: &mut LogState) -> io::Result<(BufWriter<File>, u64)> {
-        // Replace writer with a temporary handle isn't needed on Unix, but on Windows
-        // renaming an open file fails unless the handle is dropped/replaced first.
-        // We close via reopening after moving or writing to NUL? On Windows `fs::rename`
-        // cannot overwrite or move an open handle, so drop via `Option` or dummy file?
-        // Instead, swap with a temp dummy or open after closing? Look: we can't move out
-        // of `&mut LogState`, unless `LogState` holds `Option<BufWriter<File>>`.
         let _ = state.writer.flush();
         if self.max_rotations > 0 {
             for idx in (1..self.max_rotations).rev() {
@@ -134,7 +181,7 @@ impl Logger {
             }
             let first_backup = rotated_path(&self.path, 1);
             let _ = fs::remove_file(&first_backup);
-            // Copy + truncate works even while a handle is open on Windows!
+            // Copy + truncate works even while another handle reads on Windows.
             if self.path.exists() {
                 fs::copy(&self.path, &first_backup)?;
             }
@@ -146,6 +193,118 @@ impl Logger {
             .open(&self.path)?;
         Ok((BufWriter::new(file), 0))
     }
+}
+
+/// Spawns a background reader thread that masks and logs each line from `reader` into `logger`.
+pub fn pipe_stream_to_logger<R: Read + Send + 'static>(
+    reader: R,
+    logger: Arc<Logger>,
+    stream_tag: &'static str,
+) -> thread::JoinHandle<()> {
+    thread::spawn(move || {
+        let mut buf_reader = BufReader::new(reader);
+        let mut raw = Vec::with_capacity(256);
+        loop {
+            raw.clear();
+            match buf_reader.read_until(b'\n', &mut raw) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    let text = String::from_utf8_lossy(&raw);
+                    for part in text.split('\r') {
+                        logger.log_child_line(stream_tag, part);
+                    }
+                }
+            }
+        }
+    })
+}
+
+/// Tails newly appended lines from a rotating log file and prints them with a console prefix.
+pub struct LogTailer {
+    stop_flag: Arc<AtomicBool>,
+    handle: Option<thread::JoinHandle<()>>,
+}
+
+impl LogTailer {
+    /// Starts tailing `path` from its current end-of-file position.
+    pub fn start(path: PathBuf, console_prefix: &'static str) -> Self {
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let thread_stop = Arc::clone(&stop_flag);
+        let initial_offset = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+
+        let handle = thread::spawn(move || {
+            let mut offset = initial_offset;
+            let mut partial = String::new();
+            while !thread_stop.load(Ordering::Relaxed) {
+                if let Ok(meta) = fs::metadata(&path) {
+                    if meta.len() < offset {
+                        // Log file rotated or truncated; resume from start of active file.
+                        offset = 0;
+                        partial.clear();
+                    }
+                    if meta.len() > offset
+                        && let Ok(mut file) = File::open(&path)
+                        && file.seek(SeekFrom::Start(offset)).is_ok()
+                    {
+                        let mut buf = Vec::new();
+                        if file.read_to_end(&mut buf).is_ok() && !buf.is_empty() {
+                            offset = offset.saturating_add(buf.len() as u64);
+                            partial.push_str(&String::from_utf8_lossy(&buf));
+                            while let Some(pos) = partial.find('\n') {
+                                let line: String = partial.drain(..=pos).collect();
+                                let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
+                                if !trimmed.trim().is_empty() {
+                                    let display = format_tail_line(trimmed);
+                                    println!("{console_prefix} {}", mask_sensitive(display));
+                                    let _ = io::stdout().flush();
+                                }
+                            }
+                        }
+                    }
+                }
+                thread::sleep(Duration::from_millis(75));
+            }
+        });
+
+        Self {
+            stop_flag,
+            handle: Some(handle),
+        }
+    }
+
+    /// Stops the tailer thread cleanly and waits for it to exit.
+    pub fn stop(mut self) {
+        self.shutdown_inner();
+    }
+
+    fn shutdown_inner(&mut self) {
+        self.stop_flag.store(true, Ordering::Relaxed);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for LogTailer {
+    fn drop(&mut self) {
+        self.shutdown_inner();
+    }
+}
+
+fn format_tail_line(line: &str) -> &str {
+    // Strip leading `[YYYY-MM-DDTHH:MM:SSZ] [stdout] ` or `[stderr] ` when echoing in console.
+    if let Some(rest) = line.strip_prefix('[')
+        && let Some((_, after_ts)) = rest.split_once("] ")
+    {
+        if let Some(after_tag) = after_ts.strip_prefix("[stdout] ") {
+            return after_tag;
+        }
+        if let Some(after_tag) = after_ts.strip_prefix("[stderr] ") {
+            return after_tag;
+        }
+        return after_ts;
+    }
+    line
 }
 
 fn open_append(path: &Path) -> io::Result<(BufWriter<File>, u64)> {
@@ -229,6 +388,32 @@ mod tests {
             assert!(content.contains("url=<redacted>"));
             assert!(!content.contains("example.com"));
         }
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn child_pipe_masks_ids_and_rotates() {
+        let dir = unique_temp_dir("child-pipe");
+        let log_path = dir.join("outpace.log");
+        let logger =
+            Arc::new(Logger::with_limits(log_path.clone(), 160, 3).expect("create logger"));
+
+        let sample = "0123456789abcdef0123456789abcdef01234567";
+        let payload = format!(
+            "starting stream {sample} with url=https%3A%2F%2Fexample.com%2Fa\rprogress 50%\nsecond line {sample}\nthird line {sample}\n"
+        );
+        let handle = pipe_stream_to_logger(io::Cursor::new(payload.into_bytes()), logger, "stdout");
+        handle.join().expect("reader finished");
+
+        let current = fs::read_to_string(&log_path).expect("read active child log");
+        let rotated_1 = fs::read_to_string(rotated_path(&log_path, 1)).expect("read rotated .1");
+
+        for content in [&current, &rotated_1] {
+            assert!(!content.contains(sample));
+            assert!(!content.contains("example.com"));
+        }
+        assert!(current.contains("0123...4567") || rotated_1.contains("0123...4567"));
 
         let _ = fs::remove_dir_all(dir);
     }
