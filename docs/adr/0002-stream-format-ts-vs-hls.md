@@ -32,6 +32,27 @@ Before finalizing this ADR to `Accepted`, run measurements on both:
 
 Change the default `prebuffer_ms` only if the empirical measurements show a clear net improvement; record all measured numbers directly in this ADR.
 
+## Initial Windows Sandbox Observations (2026-11-26)
+
+During initial Windows Sandbox testing against a public live stream with `OUTPACE_PREBUFFER_MS=30000` (default):
+- **Session 1 (cold start, empty peer cache)**: ~49 s from launch command to first video frame.
+- **Session 2 (warm peer cache)**: ~7 s from launch command to first video frame.
+
+The ~42 s gap between sessions is dominated by peer discovery (empty vs. warm peer cache), not by the prebuffer itself, so the prebuffer comparison must keep the peer-cache state equal across runs.
+
+Next host-system benchmark step: compare `OUTPACE_PREBUFFER_MS=30000` against `OUTPACE_PREBUFFER_MS=10000` on cold and warm starts, measuring both time-to-first-frame and mid-stream rebuffer count before finalizing this ADR.
+
+### Host Benchmark Procedure
+
+`SWARMPLAY_PREBUFFER_MS` overrides `prebuffer_ms` and is applied only when the engine starts, so every run must start a fresh engine (`SWARMPLAY_GRACE_SECS=0` and waiting until no `outpace` process remains). In `--debug` mode `swarmplay_status.lua` logs `[startup] first playback after N s` once and `[stats] ... rebuffers=N` every 10 s into `mpv.log`.
+
+For each value (`30000`, then `10000`), alternating several times on the same public stream:
+1. Start `swarmplay.exe --debug "<link>"` with `SWARMPLAY_PREBUFFER_MS` and `SWARMPLAY_GRACE_SECS=0` set.
+2. Watch for 10 minutes, then close `mpv`.
+3. Record the `[startup]` value and the last `rebuffers=` value from `mpv.log`.
+
+Record the measured numbers in a table here; change the default only on a clear net improvement.
+
 ## Alternatives Considered
 
 - **Live HLS (`.m3u8`)**: Tolerates short HTTP drops cleanly, but adds ~30s of segment buffering on top of prebuffer defaults and lacks `Icy-Name` and `clients` tracking.
