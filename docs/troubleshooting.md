@@ -42,20 +42,33 @@ To inspect a browser-triggered launch:
 1. Set `SWARMPLAY_DEBUG=1` (either in the current shell before opening the browser, or in User Environment Variables).
 2. Click the `acestream://` link in your browser.
 3. Swarmplay automatically opens a dedicated console window (`AllocConsole`) showing `[launcher]`, `[engine]`, and `[mpv]` logs in real time.
-4. After `mpv` closes, the console window stays open and waits for **Enter** so you can read or copy all output before it closes.
+4. During playback in `--debug` or `SWARMPLAY_DEBUG=1`, Swarmplay also logs `[stats]` snapshots every 10 seconds (`dropped_vo`, `dropped_dec`, `hwdec`, `avsync`, `cache_dur`, `paused_for_cache`, `rebuffers`) into `mpv.log` without spamming per-frame status lines.
+5. After `mpv` closes, the console window stays open and waits for **Enter** so you can read or copy all output before it closes.
 
-## 4. Log Files & Secret Masking
+## 4. Exporting Masked Logs & Windows Sandbox (`--collect-logs`)
+
+To export all masked logs (`swarmplay.log*`, `outpace.log*`, `mpv.log*`) together with `diagnose.txt` into a single `.zip` archive:
+
+```powershell
+.\swarmplay.exe --collect-logs C:\Users\WDAGUtilityAccount\Desktop\sandbox-out
+```
+
+Inside **Windows Sandbox** (launched via `dist\swarmplay-sandbox.wsb`), `Desktop\sandbox-out` is mounted read-write to `dist\sandbox-out\` on the host so the generated `swarmplay-logs-<YYYYMMDD-HHMMSS>.zip` archive is immediately accessible outside the Sandbox.
+
+## 5. Log Files, Stream-Drop Recovery & Secret Masking
 
 Swarmplay writes rotating UTF-8 logs (`1 MiB` max per file, up to 3 rotations: `.log.1`..`.log.3`) in the per-user logs directory:
-- Windows: `%LOCALAPPDATA%\Swarmplay\Swarmplay\data\logs\`
+- Windows: `%LOCALAPPDATA%\swarmplay\Swarmplay\data\logs\`
 - Files:
   - `swarmplay.log` — launcher and engine supervisor events
   - `outpace.log` — masked `outpace` stdout/stderr
-  - `mpv.log` — masked `mpv` stdout/stderr
+  - `mpv.log` — masked `mpv` logs (`AV:/V:/A:` status-line spam filtered from disk; 10 s `[stats]` snapshots in `--debug`)
 
-All three log files pass every line through `mask_sensitive`, redacting 40-character hex content IDs/infohashes (e.g. `0123...4567`) and `url=` / `magnet=` query secrets.
+All log files, `--collect-logs`, and `--debug` console output pass every line through `mask_sensitive`, redacting 40-character hex content IDs/infohashes (e.g. `0123...4567`), `url=` / `magnet=` / `dn=` parameters, and stream/channel titles (`title`, `icy-title`, `media-title`, `categories`).
 
-## 5. Common Issues
+If a live stream hits EOF or drops temporarily while peers are scarce, `mpv` stays open, displays an overlay (`Stream interrupted, waiting for data...`), and retries the engine URL for up to 3 minutes before prompting with an on-screen `[ Retry ]` button (or press `R`).
+
+## 6. Common Issues
 
 - **`mpv.exe SHA-256 mismatch` or missing `mpv`**: Delete the `mpv\` folder next to `swarmplay.exe` (or inside `%LOCALAPPDATA%\Swarmplay\Swarmplay\data\`) and run `swarmplay.exe` to re-download and verify the pinned archive.
 - **`acestream://` opens another player**: Run `swarmplay.exe --register` (or launch `swarmplay.exe` with no arguments and confirm registration).

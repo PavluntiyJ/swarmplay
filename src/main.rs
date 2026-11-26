@@ -11,13 +11,14 @@ use std::thread;
 use std::time::Duration;
 
 use serde::Deserialize;
+use swarmplay::collect_logs;
 use swarmplay::config::{AppConfig, AppPaths};
 use swarmplay::diagnose::{self, DiagnoseContext};
 use swarmplay::dialogs::{self, FirstRunAction};
 use swarmplay::engine::{self, SessionGuard};
 use swarmplay::http::{HttpTimeouts, build_http_agent};
 use swarmplay::input::{self, PlaybackRoute, PlaybackTarget, mask_sensitive};
-use swarmplay::logging::{LogTailer, Logger, pipe_stream_to_logger};
+use swarmplay::logging::{LogTailer, Logger, pipe_mpv_stream_to_logger};
 use swarmplay::mpv_download;
 use swarmplay::player;
 use swarmplay::protocol::{self, RegistrationStatus};
@@ -39,6 +40,9 @@ struct CliOptions {
 enum CliAction {
     Version,
     Diagnose,
+    CollectLogs {
+        dest_dir: PathBuf,
+    },
     SuperviseEngine {
         port: u16,
     },
@@ -77,6 +81,15 @@ where
         match rest[0].as_str() {
             "--version" | "-V" if rest.len() == 1 => CliAction::Version,
             "--diagnose" if rest.len() == 1 => CliAction::Diagnose,
+            "--collect-logs" => {
+                if rest.len() == 2 && !rest[1].trim().is_empty() {
+                    CliAction::CollectLogs {
+                        dest_dir: PathBuf::from(&rest[1]),
+                    }
+                } else {
+                    return Err("usage: swarmplay --collect-logs <DIR>".to_owned());
+                }
+            }
             "--register" if rest.len() == 1 => CliAction::Register,
             "--unregister" if rest.len() == 1 => CliAction::Unregister,
             "--supervise-engine" => {
@@ -610,14 +623,21 @@ fn handle_play(
 
     let endpoints = resolve_stream_endpoints(engine_handle.port, &target, logger)?;
     let health_url = format!("http://127.0.0.1:{}/healthz", engine_handle.port);
+    let reopen_url = format!(
+        "http://127.0.0.1:{}{}",
+        engine_handle.port,
+        target.playback_path()
+    );
     let prebuffer_ms = config.prebuffer_ms.unwrap_or(DEFAULT_PREBUFFER_MS);
-    let args = player::build_mpv_args(
+    let args = player::build_mpv_args_with_options(
         &mpv_config_dir,
         &endpoints.stream_url,
+        &reopen_url,
         &endpoints.status_url,
         &health_url,
         endpoints.api_mode,
         prebuffer_ms,
+        debug_mode,
     );
 
     logger.debug(&format!("mpv args: {}", args.join(" ")));
@@ -643,14 +663,17 @@ fn handle_play(
 
     let mut mpv_readers = Vec::new();
     if let Some(stdout) = child.stdout.take() {
-        mpv_readers.push(pipe_stream_to_logger(
+        mpv_readers.push(pipe_mpv_stream_to_logger(
             stdout,
             Arc::clone(&mpv_logger),
             "stdout",
+            debug_mode,
         ));
     }
     if let Some(stderr) = child.stderr.take() {
-        mpv_readers.push(pipe_stream_to_logger(stderr, mpv_logger, "stderr"));
+        mpv_readers.push(pipe_mpv_stream_to_logger(
+            stderr, mpv_logger, "stderr", debug_mode,
+        ));
     }
 
     let _status_monitor = if debug_mode && !endpoints.status_url.is_empty() {
@@ -742,6 +765,32 @@ fn run(opts: &CliOptions, debug_mode: bool) -> Result<(), String> {
                 ))
             }
         }
+        CliAction::CollectLogs { dest_dir } => {
+            let paths = AppPaths::resolve();
+            let config = AppConfig::load(&paths).map_err(|e| format!("Config error: {e}"))?;
+            let outpace_override = env::var_os("SWARMPLAY_OUTPACE_BIN")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from);
+            let mpv_override = env::var_os("SWARMPLAY_MPV_BIN")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from);
+            let ctx = DiagnoseContext {
+                exe_path: &exe_path,
+                exe_dir: &exe_dir,
+                paths: &paths,
+                config: &config,
+                outpace_bin_override: outpace_override.as_deref(),
+                mpv_bin_override: mpv_override.as_deref(),
+                https_probe_url_override: None,
+                https_agent_override: None,
+                #[cfg(windows)]
+                hkcu_subkey_override: None,
+            };
+            let zip_path = collect_logs::collect_logs_bundle(dest_dir, &ctx, &paths.logs_dir)?;
+            println!("Collected masked logs -> {}", zip_path.display());
+            let _ = io::stdout().flush();
+            Ok(())
+        }
         CliAction::Register => {
             protocol::register(&exe_path).map_err(|e| format!("Failed to register: {e}"))
         }
@@ -791,8 +840,11 @@ fn main() -> ExitCode {
     let debug_mode = opts.debug || debug_env;
     let is_foreground_interactive =
         matches!(opts.action, CliAction::FirstRun | CliAction::Play { .. });
-    let needs_console_attach =
-        debug_mode || matches!(opts.action, CliAction::Version | CliAction::Diagnose);
+    let needs_console_attach = debug_mode
+        || matches!(
+            opts.action,
+            CliAction::Version | CliAction::Diagnose | CliAction::CollectLogs { .. }
+        );
     let alloc_console = debug_env && is_foreground_interactive && !dialogs::dialogs_suppressed();
 
     let wait_for_enter =
@@ -819,6 +871,7 @@ fn main() -> ExitCode {
                 opts.action,
                 CliAction::Version
                     | CliAction::Diagnose
+                    | CliAction::CollectLogs { .. }
                     | CliAction::SuperviseEngine { .. }
                     | CliAction::ExtractMpvArchive { .. }
                     | CliAction::Register
@@ -870,6 +923,15 @@ mod tests {
             CliOptions {
                 debug: false,
                 action: CliAction::Diagnose
+            }
+        );
+        assert_eq!(
+            parse_cli_args(["--collect-logs", r"C:\sandbox-out"]).unwrap(),
+            CliOptions {
+                debug: false,
+                action: CliAction::CollectLogs {
+                    dest_dir: PathBuf::from(r"C:\sandbox-out")
+                }
             }
         );
         assert_eq!(

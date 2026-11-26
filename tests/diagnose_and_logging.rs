@@ -331,3 +331,133 @@ fn child_process_log_piping_masks_ids_in_outpace_and_mpv_logs() {
 
     let _ = fs::remove_dir_all(root);
 }
+
+#[test]
+fn collect_logs_exports_valid_zip_with_masked_logs_and_diagnose() {
+    let root = unique_temp_dir("collect-logs");
+    let data_dir = root.join("data");
+    let config_dir = root.join("config");
+    let logs_dir = data_dir.join("logs");
+    let export_dir = root.join("export");
+    fs::create_dir_all(&logs_dir).expect("mkdir logs");
+    fs::create_dir_all(&config_dir).expect("mkdir config");
+
+    let secret_id = "0123456789abcdef0123456789abcdef01234567";
+    let secret_title = "Synthetic Channel HD";
+    let secret_title_cyr = "Синтетический канал 🎥";
+    fs::write(
+        logs_dir.join("swarmplay.log"),
+        format!(
+            "[2026-11-26T00:00:00Z] [INFO] id={secret_id} \"title\":\"{secret_title}\" \"categories\":[\"sports\"]\n"
+        ),
+    )
+    .expect("write swarmplay.log");
+    fs::write(
+        logs_dir.join("outpace.log"),
+        format!("[2026-11-26T00:00:01Z] [stdout] stream={secret_id} title=\"{secret_title}\"\n"),
+    )
+    .expect("write outpace.log");
+    fs::write(
+        logs_dir.join("mpv.log"),
+        format!(
+            "[2026-11-26T00:00:02Z] [stdout] icy-title: {secret_title}\n\
+             [2026-11-26T00:00:03Z] [stdout]  File tags:\n\
+             [2026-11-26T00:00:03Z] [stdout]   Title: {secret_title_cyr}\n\
+             [2026-11-26T00:00:04Z] [stdout] mpv v0.40 Copyright © 2000-2026 mpv/MPlayer/mplayer2 projects\n"
+        ),
+    )
+    .expect("write mpv.log");
+
+    let outpace_bin = locate_outpace_for_test();
+    let vendor_mpv = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("vendor")
+        .join("mpv")
+        .join("mpv.exe");
+    let mpv_bin = if vendor_mpv.is_file() {
+        vendor_mpv
+    } else {
+        let fake_mpv = root.join("mpv.exe");
+        fs::write(&fake_mpv, b"fake").expect("write fake mpv");
+        fake_mpv
+    };
+
+    let output = Command::new(env!("CARGO_BIN_EXE_swarmplay"))
+        .arg("--collect-logs")
+        .arg(&export_dir)
+        .env("SWARMPLAY_NO_DIALOGS", "1")
+        .env("SWARMPLAY_DATA_DIR", &data_dir)
+        .env("SWARMPLAY_CONFIG_DIR", &config_dir)
+        .env("SWARMPLAY_OUTPACE_BIN", &outpace_bin)
+        .env("SWARMPLAY_MPV_BIN", &mpv_bin)
+        .output()
+        .expect("run swarmplay --collect-logs");
+
+    assert!(
+        output.status.success(),
+        "--collect-logs failed: stdout={}\nstderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let zips: Vec<PathBuf> = fs::read_dir(&export_dir)
+        .expect("read export dir")
+        .filter_map(|e| e.ok().map(|entry| entry.path()))
+        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("zip"))
+        .collect();
+    assert_eq!(zips.len(), 1, "expected 1 zip archive, got {zips:?}");
+
+    let zip_bytes = fs::read(&zips[0]).expect("read exported zip");
+    assert!(
+        zip_bytes.starts_with(b"PK\x03\x04"),
+        "invalid ZIP signature"
+    );
+
+    // Parse stored local file headers to verify entry names and masked contents.
+    let mut pos = 0usize;
+    let mut found_entries = Vec::new();
+    while pos + 30 <= zip_bytes.len() && &zip_bytes[pos..pos + 4] == b"PK\x03\x04" {
+        let comp_method = u16::from_le_bytes([zip_bytes[pos + 8], zip_bytes[pos + 9]]);
+        assert_eq!(comp_method, 0);
+        let data_len = u32::from_le_bytes([
+            zip_bytes[pos + 18],
+            zip_bytes[pos + 19],
+            zip_bytes[pos + 20],
+            zip_bytes[pos + 21],
+        ]) as usize;
+        let name_len = u16::from_le_bytes([zip_bytes[pos + 26], zip_bytes[pos + 27]]) as usize;
+        let extra_len = u16::from_le_bytes([zip_bytes[pos + 28], zip_bytes[pos + 29]]) as usize;
+        let name_start = pos + 30;
+        let data_start = name_start + name_len + extra_len;
+        let name =
+            String::from_utf8_lossy(&zip_bytes[name_start..name_start + name_len]).into_owned();
+        let content =
+            String::from_utf8_lossy(&zip_bytes[data_start..data_start + data_len]).into_owned();
+        assert!(
+            !content.contains(secret_id),
+            "{name} in zip leaked raw stream ID:\n{content}"
+        );
+        assert!(
+            !content.contains(secret_title),
+            "{name} in zip leaked stream title:\n{content}"
+        );
+        assert!(
+            !content.contains("Синтетический"),
+            "{name} in zip leaked Cyrillic stream title:\n{content}"
+        );
+        assert!(
+            !content.contains("sports"),
+            "{name} in zip leaked stream category:\n{content}"
+        );
+        found_entries.push(name);
+        pos = data_start + data_len;
+    }
+
+    for required in ["diagnose.txt", "swarmplay.log", "outpace.log", "mpv.log"] {
+        assert!(
+            found_entries.iter().any(|n| n == required),
+            "missing {required} in zip entries {found_entries:?}"
+        );
+    }
+
+    let _ = fs::remove_dir_all(root);
+}

@@ -1,5 +1,6 @@
 //! Swarmplay core crate.
 
+pub mod collect_logs;
 pub mod config;
 pub mod diagnose;
 pub mod dialogs;

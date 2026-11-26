@@ -12,5 +12,10 @@
       <SandboxFolder>C:\Users\WDAGUtilityAccount\Desktop\swarmplay-dist</SandboxFolder>
       <ReadOnly>true</ReadOnly>
     </MappedFolder>
+    <MappedFolder>
+      <HostFolder>__SANDBOX_OUT_DIR__</HostFolder>
+      <SandboxFolder>C:\Users\WDAGUtilityAccount\Desktop\sandbox-out</SandboxFolder>
+      <ReadOnly>false</ReadOnly>
+    </MappedFolder>
   </MappedFolders>
 </Configuration>
