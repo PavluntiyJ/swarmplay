@@ -1,0 +1,83 @@
+name: Check Windows mpv pin
+
+on:
+  schedule:
+    # Weekly on Monday at 06:00 UTC
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  verify-mpv-pin:
+    name: Verify pinned SourceForge mpv archive
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download and verify pinned mpv archive
+        id: verify
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          URL=$(python3 -c 'import tomllib; print(tomllib.load(open("third-party.toml","rb"))["mpv_windows"]["url"])')
+          EXPECTED_SHA=$(python3 -c 'import tomllib; print(tomllib.load(open("third-party.toml","rb"))["mpv_windows"]["sha256"])')
+          VERSION=$(python3 -c 'import tomllib; print(tomllib.load(open("third-party.toml","rb"))["mpv_windows"]["version"])')
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "url=$URL" >> "$GITHUB_OUTPUT"
+
+          TMP_FILE=$(mktemp)
+          trap 'rm -f "$TMP_FILE"' EXIT
+
+          curl -fsSL --retry 3 --max-time 180 "$URL" -o "$TMP_FILE"
+          ACTUAL_SHA=$(sha256sum "$TMP_FILE" | awk '{print $1}')
+
+          if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
+            echo "SHA-256 mismatch: expected $EXPECTED_SHA, got $ACTUAL_SHA" >&2
+            exit 1
+          fi
+          echo "Verified $VERSION ($ACTUAL_SHA)"
+
+      - name: Open issue on failure
+        if: steps.verify.outcome == 'failure'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const version = "${{ steps.verify.outputs.version }}";
+            const url = "${{ steps.verify.outputs.url }}";
+            const title = `Pinned Windows mpv archive check failed (${version})`;
+            const existing = await github.rest.issues.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: "open",
+              labels: "upstream-breakage"
+            });
+            const match = existing.data.find(i => i.title === title);
+            const body = [
+              `The weekly verification of the pinned Windows \`mpv\` archive in \`third-party.toml\` failed.`,
+              ``,
+              `- **Pinned version:** \`${version}\``,
+              `- **URL:** ${url}`,
+              `- **Workflow run:** ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
+              ``,
+              `See \`docs/releasing.md\` for the manual SourceForge re-pinning procedure.`
+            ].join("\n");
+            if (match) {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: match.number,
+                body
+              });
+            } else {
+              await github.rest.issues.create({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                title,
+                body,
+                labels: ["upstream-breakage", "windows"]
+              });
+            }
+            core.setFailed("Pinned Windows mpv verification failed.");

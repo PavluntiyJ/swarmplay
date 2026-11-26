@@ -1,0 +1,23 @@
+name: Feature request
+description: Suggest an improvement within Swarmplay's scope
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Note: Swarmplay is a lightweight launcher for public, unencrypted `acestream://` links using Outpace and mpv. Channel catalogs, playlists, EPG, accounts, and DRM/encrypted content are explicit non-goals.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: Describe the workflow gap or friction you encountered.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Describe how Swarmplay should behave.
+    validations:
+      required: true

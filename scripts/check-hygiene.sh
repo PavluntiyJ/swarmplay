@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Rejects any 40-character hexadecimal token in repository text files unless it is
+# the synthetic placeholder or explicitly listed in .hygiene-allowlist.
+# 64-char SHA-256 digests are unaffected because tokens are bounded by non-hex characters.
+
+PLACEHOLDER="0123456789abcdef0123456789abcdef01234567"
+ALLOWLIST_FILE=".hygiene-allowlist"
+
+declare -A ALLOWED=()
+ALLOWED["$PLACEHOLDER"]=1
+
+if [[ -f "$ALLOWLIST_FILE" ]]; then
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line%%#*}"
+    line="${line//[[:space:]]/}"
+    if [[ -n "$line" ]]; then
+      ALLOWED["${line,,}"]=1
+    fi
+  done < "$ALLOWLIST_FILE"
+fi
+
+if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  mapfile -d '' FILES < <(git ls-files -z --cached --others --exclude-standard)
+else
+  mapfile -d '' FILES < <(find . -type f -not -path './.git/*' -not -path './target/*' -print0)
+fi
+
+status=0
+REGEX='(^|[^0-9a-fA-F])([0-9a-fA-F]{40})([^0-9a-fA-F]|$)'
+
+for file in "${FILES[@]}"; do
+  [[ -f "$file" ]] || continue
+  [[ "$file" == "$ALLOWLIST_FILE" || "$file" == "./$ALLOWLIST_FILE" ]] && continue
+  # Skip binary files safely.
+  if ! grep -Iq . "$file" 2>/dev/null; then
+    continue
+  fi
+
+  lineno=0
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    ((lineno++)) || true
+    rest="$line"
+    while [[ "$rest" =~ $REGEX ]]; do
+      token="${BASH_REMATCH[2]}"
+      lower="${token,,}"
+      if [[ -z "${ALLOWED[$lower]:-}" ]]; then
+        echo "HYGIENE ERROR: disallowed 40-hex token in ${file}:${lineno}: ${token}" >&2
+        status=1
+      fi
+      # Advance past the matched 40-hex token to check any remaining tokens on the same line.
+      match_pos="${rest%%"$token"*}"
+      rest="${rest:${#match_pos}+40}"
+    done
+  done < "$file"
+done
+
+if [[ "$status" -ne 0 ]]; then
+  echo "Use placeholder $PLACEHOLDER for synthetic examples, or document non-stream checksums in $ALLOWLIST_FILE." >&2
+  exit 1
+fi
+
+echo "Identifier hygiene check passed."

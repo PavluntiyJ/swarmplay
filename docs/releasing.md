@@ -1,0 +1,55 @@
+# Releasing & Dependency Update Policy
+
+Swarmplay ships **no silent self-updates**. Users always run the exact, tested combination of `(Swarmplay, Outpace, mpv, uosc)` pinned in [`third-party.toml`](../third-party.toml) and verified together in CI and manual live testing.
+
+## 1. End-User Update Behavior
+
+- **In-app update check**: At most a non-blocking `"A new version is available"` notice linking to `https://github.com/PavluntiyJ/swarmplay/releases`. Nothing downloads or replaces binaries silently in the background.
+- **In-place upgrade**: Running a newer Windows installer upgrades over the existing installation in `{autopf}\Swarmplay` while preserving user configuration and data directories.
+
+## 2. Standard Update & Release Workflow
+
+1. **Pinned manifest**: All upstream versions, download URLs, and SHA-256 digests live in [`third-party.toml`](../third-party.toml).
+2. **Update PRs**:
+   - **Outpace & uosc** (plus Rust crates and GitHub Actions): Renovate (`renovate.json`) opens automated PRs updating version pins and digests. `automerge` is intentionally **disabled**.
+   - **Windows `mpv` (SourceForge)**: Updated via the manual procedure in Section 3 (Renovate does not support SourceForge RSS out of the box, and automated weekly checks alert us if the pinned URL ever breaks).
+3. **Automated CI verification**: Every PR runs the full Windows + Linux CI suite, including:
+   - Formatting, Clippy (`-D warnings`), unit tests, `cargo-deny`, and 40-hex identifier hygiene.
+   - Outpace contract tests (`outpace serve`, `/healthz`, `/streams/ace/.../status`, stream URL, error codes).
+   - `mpv` contract tests (CLI args, `--config-dir`, loading `uosc` + Swarmplay's Lua script headless without errors).
+   - Mock-server download + SHA-256 verification tests (success, bad checksum, network interruption).
+   - Installer & package smoke tests.
+4. **Manual live verification**: Before merging a dependency bump or cutting a release, the maintainer manually tests playback on one real public live stream end-to-end.
+5. **Merge & Tag**: Merge to `main`, create and push a `vX.Y.Z` tag.
+6. **Draft GitHub Release**: The release workflow builds all Windows/Linux artifacts, `SHA256SUMS`, `THIRD_PARTY_NOTICES.md`, and matching source archives for bundled copyleft binaries (`outpace` and `uosc`), creating a **draft** GitHub Release.
+7. **Publish**: Only publish the draft release after explicit maintainer review and approval.
+
+## 3. Manual Procedure for Updating the Windows `mpv` Pin
+
+SourceForge does not have a built-in Renovate datasource. Rather than maintaining a custom datasource server, `mpv` updates follow a simple manual checklist paired with the weekly `.github/workflows/check-mpv-pin.yml` monitor:
+
+1. Check the official `mpv-player-windows` 64-bit RSS feed:
+   `https://sourceforge.net/projects/mpv-player-windows/rss?path=/64bit`
+2. Pick a newer baseline `mpv-x86_64-<YYYYMMDD>-git-<hash>.7z` archive (avoid `x86_64-v3` so older CPUs remain supported).
+3. Download the archive locally and verify its SHA-256 checksum (and cross-check against `shinchiro/mpv-winbuild-cmake` release digests if still within the 30-build window).
+4. Update `[mpv_windows]` in `third-party.toml` (`version`, `archive`, `url`, `sha256`, `size_bytes`).
+5. Open a PR (`chore(deps): update windows mpv pin to <version>`), let CI pass (including headless `mpv` + `uosc` + Lua contract checks), perform a manual live check on Windows, and merge.
+
+## 4. Incident & Breakage Playbook
+
+| Scenario | How Detected | Action |
+| --- | --- | --- |
+| **Incompatible new Outpace release** | Weekly `.github/workflows/check-latest-outpace.yml` opens an `upstream-breakage` issue, or Renovate PR fails contract tests | **Do not merge** the bump. Keep `third-party.toml` on the working pin; fix Swarmplay's adapter/parser against the new Outpace contract in a dedicated PR before updating the pin. |
+| **Ace Stream network/protocol change** | Live stream playback fails across users | Wait for an upstream fix in `outpace-stream/outpace-engine`, then update the Outpace pin through the standard PR + CI + live verification flow. |
+| **Pinned SourceForge `mpv` URL disappears or checksum fails** | Weekly `.github/workflows/check-mpv-pin.yml` opens an `upstream-breakage` issue | Re-pin `[mpv_windows]` to the latest verified SourceForge archive using Section 3 (or switch to the deferred alternative in [ADR 0004](adr/0004-mpv-discovery-and-bundling.md)) and cut a patch release. |
+| **Bug in Swarmplay code** | Bug report or CI failure | Fix on a `fix/<topic>` branch with a regression test, verify CI on Windows + Linux, and cut a patch release. |
+
+## 5. Pre-Tag Release Checklist
+
+- [ ] `Cargo.toml` version matches the `vX.Y.Z` tag.
+- [ ] `third-party.toml` pins and SHA-256 digests are up to date and verified.
+- [ ] `THIRD_PARTY_NOTICES.md` and `licenses/` match the bundled components (`outpace`, `uosc`).
+- [ ] `README.md` download links/table and `docs/engine-notes.md` reflect the current release.
+- [ ] Full CI suite passes on `main` (Windows + Linux + Fedora RPM container + `cargo-deny` + hygiene).
+- [ ] Maintainer confirmed one live public stream manually.
+- [ ] Draft release inspected (`SHA256SUMS`, artifacts, `outpace` + `uosc` source archives attached) before explicit maintainer approval to publish.

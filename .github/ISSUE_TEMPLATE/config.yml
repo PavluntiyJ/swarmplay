@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability (Private)
+    url: https://github.com/PavluntiyJ/swarmplay/security/advisories/new
+    about: Report URI parsing, argument injection, or download verification vulnerabilities privately.

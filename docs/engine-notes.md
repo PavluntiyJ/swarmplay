@@ -1,0 +1,260 @@
+# Engine Notes (Outpace v1.3.0 & Player Dependencies)
+
+This document records the verified contracts, CLI behavior, environment variables, HTTP endpoints, pinned release assets, and licensing facts for the upstream components Swarmplay integrates with.
+
+All engine details below are verified directly against `outpace-stream/outpace-engine` tag `v1.3.0` (`README.md`, `docs/native-api.md`, `docs/configuration.md`, `docs/protocol/compat-matrix.md`, `docs/private-peer-mode.md`, `crates/ace-engine/src/cli.rs`, `crates/ace-engine/src/transport_url.rs`, wiki pages `Playing-Streams`, `Configuration`, `Environment-Variables`, `Command-Line`, `HLS-Output`, `Seeding-and-Peers`, and Release `v1.3.0` `SHA256SUMS`).
+
+> [!NOTE]
+> Examples in this document use the synthetic placeholder identifier `0123456789abcdef0123456789abcdef01234567`.
+
+## 1. Pinned Upstream Versions & Checksums
+
+### Outpace Engine (`outpace-stream/outpace-engine`, bundled)
+
+- **Version**: `v1.3.0` (published `2026-11-26`)
+- **License**: `AGPL-3.0-or-later`
+- **Source archive**: `https://github.com/outpace-stream/outpace-engine/archive/refs/tags/v1.3.0.tar.gz`
+
+| Platform | Asset | URL | SHA-256 |
+| --- | --- | --- | --- |
+| Windows x64 | `outpace-1.3.0-x86_64-pc-windows-msvc.zip` | `https://github.com/outpace-stream/outpace-engine/releases/download/v1.3.0/outpace-1.3.0-x86_64-pc-windows-msvc.zip` | `e8ca0d7931149bb4412fad5efc65decc81f46b31d030c85a222012068a4f5a4a` |
+| Linux x86_64 (musl) | `outpace-1.3.0-x86_64-unknown-linux-musl.tar.gz` | `https://github.com/outpace-stream/outpace-engine/releases/download/v1.3.0/outpace-1.3.0-x86_64-unknown-linux-musl.tar.gz` | `6c3fd3015e27c7adc4c3a50bd741e26d7999405ae4f07487989a0ca629af3c0b` |
+
+Future compatibility note: upstream also publishes `aarch64-apple-darwin`, `x86_64-apple-darwin`, `aarch64-pc-windows-msvc`, and `aarch64-unknown-linux-musl` archives for `v1.3.0`.
+
+### mpv Windows Portable Build (`shinchiro/mpv-winbuild-cmake`, NOT bundled)
+
+- **Version**: `20261108-git-55d3feb45c`
+- **Asset**: `mpv-x86_64-20261108-git-55d3feb45c.7z` (baseline `x86_64` build for full CPU compatibility)
+- **URL (SourceForge)**: `https://sourceforge.net/projects/mpv-player-windows/files/64bit/mpv-x86_64-20261108-git-55d3feb45c.7z/download`
+- **Size**: `34145102` bytes
+- **SHA-256**: `465faafbf90527421ccc304870f02e59f3f47d3361a6f526ef95f40f8f2c2459`
+- **Effective binary license**: **GPL-3.0-or-later** (`mpv` defaults to `GPL-2.0-or-later`; FFmpeg is built with `--enable-gpl --enable-version3` linking GPLv2+ libraries and Apache-2.0 OpenSSL 3).
+- **Why downloaded instead of bundled**: `shinchiro/mpv-winbuild-cmake` builds ~50 dependencies from rolling git `HEAD` without recording exact revisions for every library, and prunes GitHub Releases after 30 builds. SourceForge retains older archives long-term, and downloading `mpv` during installation (Inno Setup) or first run (portable) with strict SHA-256 verification avoids distributing a GPL binary whose ~50 transitive dependency revisions cannot be archived from upstream metadata.
+
+### uosc (`tomasklaen/uosc`, bundled)
+
+- **Version**: `5.13.0` (requires mpv >= `0.33`)
+- **License**: **LGPL-2.1-or-later** (`LICENSE.LGPL`)
+- **Source archive**: `https://github.com/tomasklaen/uosc/archive/refs/tags/5.13.0.tar.gz`
+
+| Asset | URL | SHA-256 |
+| --- | --- | --- |
+| `uosc.zip` | `https://github.com/tomasklaen/uosc/releases/download/5.13.0/uosc.zip` | `4be9da3289285300fa374496c3f1bfd7bb20ac08e890d25bd5a06b28eebe4882` |
+| `uosc.conf` | `https://github.com/tomasklaen/uosc/releases/download/5.13.0/uosc.conf` | `d956aea5d2e90f7690ede41c6a23f855d045f3aa9b05932df27d8045fa3b3396` |
+
+- **Note on `ziggy` binaries**: `uosc.zip` bundles Go helper binaries (`scripts/uosc/bin/ziggy-*`, source in `src/ziggy`). Swarmplay strips non-target-OS binaries when packaging.
+
+---
+
+## 2. Outpace CLI Contract
+
+`outpace` is a single executable configured via `OUTPACE_*` environment variables rather than daemon CLI flags.
+
+- `outpace serve` (default when invoked with no subcommand):
+  - Takes no flags.
+  - Starts the HTTP API on `OUTPACE_BIND`, RTMP ingest on `OUTPACE_RTMP_BIND`, and peer services if enabled.
+  - Validates all environment variables strictly at startup before opening any listener; invalid combinations or malformed values exit non-zero naming the offending variable.
+  - Stops cleanly on `SIGTERM` or `Ctrl+C`.
+- `outpace healthcheck [--addr IP:PORT] [--timeout SECONDS]`:
+  - Probes `GET /healthz` and exits `0` on success or `1` on failure.
+- `outpace --version` / `outpace --help`:
+  - Prints version string (e.g. `outpace 1.3.0`) or usage help.
+- `outpace service` (Windows-only):
+  - Not used by Swarmplay; Swarmplay runs `outpace serve` as a supervised child process so nothing stays running in the background after playback ends.
+
+---
+
+## 3. Environment Variables Used by Swarmplay
+
+All Outpace daemon settings are read once at startup:
+
+- **Booleans** strictly accept only `1`, `true`, `0`, or `false`. Empty or invalid values fail startup.
+- **Socket addresses** must be numeric (`IP:PORT`), not hostnames.
+
+| Variable | Upstream v1.3.0 Default | Swarmplay Default | Notes |
+| --- | --- | --- | --- |
+| `OUTPACE_BIND` | `127.0.0.1:6878` | `127.0.0.1:<port>` (preferred `16878`) | Loopback-only; avoids colliding with official Ace Stream on `6878`. |
+| `OUTPACE_RTMP_BIND` | `127.0.0.1:1935` | `127.0.0.1:0` | Ephemeral loopback port avoids conflicts on `1935`. |
+| `OUTPACE_DATA_DIR` | platform data dir + `outpace` | `<swarmplay_data_dir>/outpace` | Stores node identity and warm peer cache cleanly under Swarmplay's directory. |
+| `OUTPACE_ENABLE_INBOUND` | `true` | `0` | Outbound-only by default (no listening peer port, no Windows Firewall prompt). Configurable to `1` for full-participant mode. |
+| `OUTPACE_ENABLE_SEEDING` | `true` | `1` | Uploads to connected outbound peers (reciprocal seeding). |
+| `OUTPACE_PEER_LISTEN` | `0.0.0.0:8621` | `0.0.0.0:8621` (used only when inbound is enabled) | TCP-only listener when `OUTPACE_ENABLE_INBOUND=1` (no UDP listener; DHT/trackers use outbound ephemeral UDP). |
+| `OUTPACE_ACE_COMPAT` | `true` | `1` | Enabled on `127.0.0.1` so `acestream:?url=...`, `magnet=`, and query-string forms work seamlessly. |
+| `OUTPACE_COMPAT_ACESTREAM_SERVICES` | `false` | unset / `0` | Keeps external stream-name search disabled. |
+| `OUTPACE_ENABLE_CAST` | `false` | unset / `0` | Keeps LAN DLNA/UPnP `/cast/*` discovery routes disabled. |
+| `OUTPACE_MANAGED_HLS` | `false` | unset / `0` | Keeps direct `302` handoff for HLS-origin descriptors. |
+| `OUTPACE_METRICS` | `false` | unset / `0` | Keeps `/metrics` disabled. |
+| `OUTPACE_BEP9_CONTENT_ID_FALLBACK` | `false` | unset / `0` | Keeps raw BEP-9 content-id fallback disabled by default. |
+| `OUTPACE_CACHE_TYPE` | `memory` | `memory` | Keeps piece cache in RAM. |
+| `OUTPACE_SEED_RETENTION_SECS` | `45` | default (`45`) | Bounds live reseed RAM to ~45s of media. |
+| `OUTPACE_SEED_STORE_BYTES` | `134217728` (128 MiB) | default (`134217728`) | Per-stream hard safety cap on retained pieces. |
+| `OUTPACE_PREBUFFER_MS` | `30000` | default (`30000`, configurable) | Server-side startup reservoir target before releasing direct TS; exposed in Swarmplay config. |
+| `OUTPACE_PREBUFFER_BYTES` | `134217728` (128 MiB) | default | Ceiling on startup reservoir payload. |
+| `OUTPACE_PREBUFFER_TIMEOUT_MS` | `15000` | default | Max wait from first media byte before releasing queued bytes. |
+
+---
+
+## 4. HTTP API Endpoints & Status Contract
+
+Swarmplay talks to Outpace strictly over `http://127.0.0.1:<port>`.
+
+### Native and Compatibility Routes Used
+
+| Method & Path | Response | Operational Notes |
+| --- | --- | --- |
+| `GET /healthz` | `200 text/plain` (`ok`) | Process readiness probe. Does not prove swarm connectivity. |
+| `GET /streams` | `200 application/json` (`{"streams":[...]}`) | Lists active shared sessions (`network`, `id`, `clients`, `metadata`). |
+| `GET /streams/ace/<id>` | `200 video/mp2t` | Default live MPEG-TS playback for `<40-hex>`, `cid:<40-hex>`, `ih:<40-hex>`. Emits `Icy-Name` when descriptor supplies a title. |
+| `GET /streams/ace/<id>.m3u8` | `200 application/vnd.apple.mpegurl` | Live HLS sliding playlist (available for comparison/fallback). |
+| `GET /streams/ace/<id>/status` | `200 application/json` | Observes active stream or recent start attempt (`~60s` after failure). Never starts a stream; returns `404` when inactive or unknown. |
+| `DELETE /streams/ace/<id>` | `204` | Force-stops an active session (`404` if inactive). |
+| `GET /ace/getstream?<selector>&format=` | `200 video/mp2t` (or JSON error) | Compat direct MPEG-TS playback for `url=`, `magnet=`, and general query-string forms. |
+| `GET /ace/getstream?<selector>&format=json` | `200 application/json` | Compat JSON session lease returning `playback_url`, `stat_url`, `command_url`, `is_live`, `is_encrypted`, `metadata` (used when polling compat `stat_url` for `url=` / `magnet=` inputs). |
+
+> [!IMPORTANT]
+> Never poll a playback URL (`/streams/ace/<id>` or `/ace/getstream?...&format=`) as a health check — doing so starts or keeps alive a real swarm session. Always poll `/healthz`, `/streams/ace/<id>/status`, or a compat `stat_url`.
+
+### Native `/status` JSON Contract
+
+1. **Startup / Failure shape** (returned while `phase` is `resolving` or `connecting`, and for ~60s after `phase` becomes `failed`):
+
+```json
+{
+  "network": "ace",
+  "id": "cid:0123456789abcdef0123456789abcdef01234567",
+  "phase": "failed",
+  "error": {
+    "code": "no_peers",
+    "message": "no peer is sharing this stream"
+  },
+  "clients": 0,
+  "peers": 0
+}
+```
+
+2. **Active shape** (once buffering/playing):
+
+```json
+{
+  "network": "ace",
+  "id": "cid:0123456789abcdef0123456789abcdef01234567",
+  "phase": "playing",
+  "error": null,
+  "clients": 1,
+  "peers": 4,
+  "bitrate": 2450000,
+  "buffer_ms": 6200,
+  "uploaded": 1048576,
+  "peers_served": 2,
+  "normalization": null,
+  "livepos": {
+    "pos": 1200,
+    "last": 1210,
+    "live_first": null,
+    "live_last": null,
+    "buffer_pieces": 4,
+    "buffer_complete": true,
+    "is_live": 1,
+    "first_ts": null,
+    "last_ts": null
+  },
+  "recovery": {
+    "upstream_reconnects": 0,
+    "stale_teardowns": 0,
+    "skipped_evicted_gaps": 0,
+    "signature_rejects": 0,
+    "active_upstreams": 4
+  },
+  "metadata": {
+    "title": "Example Stream",
+    "bitrate": 2450000,
+    "categories": ["other"]
+  }
+}
+```
+
+### Compat `/ace/stat/<id>/<token>` Contract
+
+Used when a stream is opened via the compat API (`acestream:?url=...`, `magnet:`, etc.):
+
+```json
+{
+  "response": {
+    "status": "dl",
+    "peers": 4,
+    "speed_down": 320,
+    "speed_up": 64,
+    "downloaded": 1048576,
+    "uploaded": 262144,
+    "livepos": {
+      "pos": 1200,
+      "last": 1210,
+      "buffer_pieces": 4,
+      "is_live": 1
+    },
+    "metadata": {
+      "title": "Example Stream",
+      "bitrate": 2450000,
+      "categories": ["other"]
+    }
+  },
+  "error": null
+}
+```
+
+Note that `format=json` on `/ace/getstream` often returns HTTP `200` with `{"response": null, "error": "..."}` on selector/resolution errors — clients must always check **both** HTTP status and the JSON `error` field.
+
+### Native Error Codes (`error.code`)
+
+| Code | HTTP Status (start routes) | Meaning | User-Facing Lua Status Message |
+| --- | --- | --- | --- |
+| `no_peers` | `404` | No peer is sharing this stream | `No peers found for this stream.` |
+| `network` | `404` (or `422` for `ih:`) | Catalog/network unreachable | `Could not reach stream catalog. Check your internet connection.` |
+| `unresolvable` | `422` | Content id or infohash lacks a verified descriptor | `Stream not found or cannot be resolved.` |
+| `protected` | `422` | Encrypted or restricted content (unsupported) | `Encrypted or restricted streams are not supported.` |
+| `not_found` | `404` | Unknown network or refused start | `Stream not found.` |
+| `capacity` | `503` + `Retry-After: 1` | Session or resolver limit reached | `Engine is busy; please retry in a moment.` |
+| `no_space` | `507` | Disk cache out of space (VOD) | `Not enough free disk space.` |
+| `internal` | `404` | Other engine failure | `Engine failed to start the stream.` |
+
+### Important Status Semantics
+
+- **`buffer_ms`**: Measures **server-side** queued media at the reassembler/prebuffer cursor, **not** mpv's client playback buffer. It can legitimately drop near `0` once bytes drain to mpv.
+- **`livepos.buffer_complete`**: Distinguishes completed zero readings (`true` with `buffer_pieces: 0`) from an unavailable scan (`false`).
+- **Origin HLS (`302` redirect)**: Descriptors pointing directly at an HTTP(S) HLS origin return `302` with `Location: <origin_url>` without opening a swarm session, so `/status` returns `404`. Swarmplay's Lua overlay treats `/status` `404` as non-fatal once mpv starts playback.
+
+---
+
+## 5. Input-to-API Route Mapping & Safety Policy
+
+Swarmplay follows an **omnivorous input policy**: the launcher validates untrusted input strictly for **safety** (bounded length, no control characters / NUL bytes / embedded newlines / whitespace injection, permitted scheme, never passed through a shell, all URLs/args constructed programmatically), and delegates protocol-level playability decisions to Outpace `v1.3.0`. If Outpace rejects a selector, Swarmplay surfaces a clear error message.
+
+| Input Form | Safety Check in Launcher | Mapped Outpace API Playback URL | Status Endpoint for Lua Overlay |
+| --- | --- | --- | --- |
+| `acestream://<id>` (optional `?index=0` or query) | Scheme `acestream://`, safe path/query chars, max length | Native `GET /streams/ace/<id>` (if 40-hex + optional `index=0`), else Compat `GET /ace/getstream?id=<id>&format=` | Native `GET /streams/ace/<id>/status` (or compat `stat_url`) |
+| `<40-hex>` (bare CLI arg) | Exact 40 ASCII hex digits | Native `GET /streams/ace/<id>` | Native `GET /streams/ace/<id>/status` |
+| `acestream:?content_id=<id>` | Safe query encoding, no duplicate/forbidden keys | Native `GET /streams/ace/cid:<id>` (when 40-hex) | Native `GET /streams/ace/cid:<id>/status` |
+| `acestream:?infohash=<hash>` | Safe query encoding | Native `GET /streams/ace/ih:<hash>` (when 40-hex) | Native `GET /streams/ace/ih:<hash>/status` |
+| `acestream:?magnet=<encoded>` | Safe query encoding | Compat `GET /ace/getstream?magnet=<url-encoded>&format=` (or `format=json` lease -> `playback_url`) | Compat `stat_url` (or `ih:<hex>/status` when decoded) |
+| `magnet:?xt=urn:btih:...` | `magnet:` scheme, safe ASCII chars | Compat `GET /ace/getstream?magnet=<url-encoded>&format=` | Compat `stat_url` |
+| `acestream:?url=<encoded HTTP(S)>` | Safe query encoding, `http://` or `https://` target | Compat `GET /ace/getstream?url=<url-encoded>&format=` | Compat `stat_url` (or `GET /streams/ace/turl-.../status` once active) |
+| `http://...` or `https://...` (transport-file URL on CLI) | `http://` or `https://` scheme, safe URL chars | Compat `GET /ace/getstream?url=<url-encoded>&format=` | Compat `stat_url` |
+| Any other `acestream:?<params>` | Safe scheme & bounded printable ASCII | Forwarded safely URL-encoded to Compat `GET /ace/getstream?<params>&format=` | Compat `stat_url` / `/streams` |
+
+### Local Transport Files (`.acelive` / `.torrent`) — Not Registered in v0.1
+
+Verified directly in `outpace-stream/outpace-engine` `v1.3.0` (`crates/ace-engine/src/cli.rs`, `transport_url.rs`, `docs/private-peer-mode.md`):
+- In public mode, `transport_url.rs` strictly accepts `http://` and `https://` URLs and explicitly rejects `file://` and local filesystem paths.
+- Local descriptor files (`local:<alias>`) work **only** in static `private-peer-mode` (`OUTPACE_PRIVATE_PEERS` + `OUTPACE_PRIVATE_DESCRIPTORS`) configured at daemon startup, and currently require Unix file semantics.
+- Therefore, Swarmplay `v0.1` does **not** register `.acelive` or `.torrent` file associations. Future support via an ephemeral loopback HTTP file server is recorded in [roadmap.md](roadmap.md).
+
+---
+
+## 6. Doc vs. Binary Discrepancies & Verification Log
+
+1. **`docs/native-api.md` vs `wiki/Playing-Streams.md` (`phase` and `error` fields on `/status`)**:
+   - In Outpace `v1.3.0`, the "Stream status" example JSON in `docs/native-api.md` omits `phase` and `error`, whereas `wiki/Playing-Streams.md` explicitly documents `phase` (`resolving`, `connecting`, `buffering`, `playing`, `failed`) and `error` (`{"code": ..., "message": ...}` or `null`) on `/streams/ace/<id>/status`.
+   - Swarmplay's status parser and Lua script treat `phase` and `error` as optional fields while using them when present.
+2. **Binary verification (Phase 2)**:
+   - When the pinned `outpace` `v1.3.0` binary is downloaded in Phase 2, contract tests will verify `outpace serve` startup, `/healthz`, `/streams/ace/<id>/status`, `/ace/getstream`, and error responses directly against the real binary, and any discrepancies will be recorded here.

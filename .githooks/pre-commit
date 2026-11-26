@@ -1,0 +1,3 @@
+#!/bin/sh
+set -eu
+exec bash scripts/check-hygiene.sh

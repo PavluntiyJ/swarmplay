@@ -1,0 +1,45 @@
+# Swarmplay Architecture
+
+Swarmplay is a thin, native Rust launcher (`swarmplay` / `swarmplay.exe`) with no embedded browser, webview, or custom video renderer. It connects `acestream://` links from a browser or command line to two external processes:
+
+1. **Outpace engine (`outpace serve`)**: unmodified official release binary handling Ace Stream P2P swarm discovery, piece verification, and local loopback HTTP delivery.
+2. **mpv + uosc + Lua status overlay**: handles the entire video window, playback controls, and live connection/buffering status OSD.
+
+## End-to-End User Journey
+
+```mermaid
+flowchart TD
+    A["User clicks acestream:// link in browser"] --> B["OS invokes swarmplay <link>"]
+    B --> C["Launcher validates input safety (length, chars, scheme; no shell)"]
+    C -->|Invalid| C1["Native error dialog (rfd) and exit"]
+    C -->|Valid| D{"mpv available?"}
+    D -->|"Windows missing"| D1["Download pinned SourceForge mpv + verify SHA-256 (temp -> atomic move)"]
+    D1 -->|Error / Mismatch| D2["Error dialog with Retry button"]
+    D -->|"Linux missing"| D3["Detect distro & show exact install command dialog"]
+    D -->|Ready| E["Acquire engine.lock; check engine.json + GET /healthz"]
+    E -->|Running| F["Reuse existing engine port"]
+    E -->|Not running| G["Probe port (16878..16898 -> ephemeral); spawn hidden supervisor"]
+    G --> H["Supervisor spawns outpace serve in Job Object / PR_SET_PDEATHSIG"]
+    F --> I["Hold OS session lock; launch mpv immediately with stream URL + --config-dir"]
+    H --> I
+    I --> J["Lua script polls /status (or compat stat_url) -> shows peers & buffer on OSD"]
+    J --> K["Stream plays via uosc UI"]
+    K --> L["User closes mpv -> launcher releases session lock"]
+    L --> M["Supervisor sees 0 locks -> 15s grace period -> stops outpace cleanly"]
+```
+
+## Minimal Contract Surface
+
+To keep Swarmplay resilient across upstream updates, interactions with Outpace and `mpv` are restricted to a minimal, explicitly tested contract surface:
+
+### Outpace Contract Points
+1. **Startup & environment**: `outpace serve` starts with `OUTPACE_BIND=127.0.0.1:<port>`, `OUTPACE_RTMP_BIND=127.0.0.1:0`, `OUTPACE_DATA_DIR`, `OUTPACE_ENABLE_INBOUND=0`, `OUTPACE_ENABLE_SEEDING=1`, `OUTPACE_ACE_COMPAT=1`, and optional `OUTPACE_PREBUFFER_MS`.
+2. **Readiness probe**: `GET /healthz` returns HTTP `200` (`ok`).
+3. **Playback URLs**:
+   - Native Direct MPEG-TS: `GET /streams/ace/<selector>` (`<40-hex>`, `cid:<40-hex>`, `ih:<40-hex>`).
+   - Compat Direct MPEG-TS / JSON lease: `GET /ace/getstream?...` (for `url=`, `magnet=`, and general query-string forms).
+4. **Status & error reporting**: `GET /streams/ace/<selector>/status` (and compat `stat_url`) JSON fields (`phase`, `error.code`, `peers`, `buffer_ms`, `bitrate`, `metadata.title`) and HTTP error responses (`404`, `422`, `503`).
+
+### mpv Contract Points
+1. **Invocation arguments**: `--config-dir=<swarmplay_mpv_config_dir>` (isolated from user config), `--force-window=immediate`, `--title=Swarmplay`, and `--script-opts=...` passing the status URL to `swarmplay_status.lua`.
+2. **Headless / UI verification**: `mpv` parses `mpv.conf` + `input.conf`, loads `uosc` and `scripts/swarmplay_status.lua` without Lua runtime errors, and plays MPEG-TS served by the local engine.

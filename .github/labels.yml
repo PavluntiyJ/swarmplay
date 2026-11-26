@@ -1,0 +1,30 @@
+- name: bug
+  color: d73a4a
+  description: Something is not working
+- name: enhancement
+  color: a2eeef
+  description: New feature or improvement
+- name: documentation
+  color: 0075ca
+  description: Improvements or additions to documentation
+- name: good first issue
+  color: 7057ff
+  description: Good for newcomers
+- name: help wanted
+  color: 008672
+  description: Extra attention is needed
+- name: security
+  color: b60205
+  description: Security or input-validation issue
+- name: windows
+  color: 1d76db
+  description: Windows-specific issue or change
+- name: linux
+  color: e99695
+  description: Linux-specific issue or change
+- name: dependencies
+  color: 0366d6
+  description: Pull requests that update a dependency file
+- name: upstream-breakage
+  color: d93f0b
+  description: Automated monitor detected an upstream Outpace or mpv pin issue

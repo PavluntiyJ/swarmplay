@@ -1,0 +1,83 @@
+# Swarmplay
+
+A lightweight, ad-free, open-source **"click a link and watch"** player launcher for public, unencrypted Ace Stream (`acestream://`) links — powered by the [Outpace](https://github.com/outpace-stream/outpace-engine) engine and [mpv](https://mpv.io) with [uosc](https://github.com/tomasklaen/uosc).
+
+> [!NOTE]
+> Swarmplay is an independent project and is **not** affiliated with, sponsored by, or endorsed by Ace Stream or the Outpace project. "Ace Stream" is used solely to describe link protocol compatibility.
+
+---
+
+## Downloads
+
+Download the latest release for your platform from **[GitHub Releases](https://github.com/PavluntiyJ/swarmplay/releases)**:
+
+| Platform | Package | Notes |
+| --- | --- | --- |
+| **Windows x64** | `swarmplay-<version>-windows-x64-setup.exe` | Recommended per-user installer (no administrator rights required). Requires internet access during installation to download and verify `mpv`. |
+| **Windows x64 (Portable)** | `swarmplay-<version>-windows-x64-portable.zip` | No installer. Downloads and verifies `mpv` on first run. |
+| **Linux x86_64** | `swarmplay-<version>-x86_64.AppImage` | Single-file executable; uses system `mpv` or Flatpak `io.mpv.Mpv`. |
+| **Debian / Ubuntu** | `swarmplay_<version>_amd64.deb` | Depends on the system `mpv` package. |
+| **Fedora** | `swarmplay-<version>-1.x86_64.rpm` | Requires the system `mpv` package. |
+| **Arch Linux** | `packaging/aur/swarmplay-bin/PKGBUILD` | AUR `swarmplay-bin` package (`depends=('mpv')`). |
+
+> [!IMPORTANT]
+> **Windows internet requirement**: To keep Swarmplay's own release archives minimal and fully compliant with open-source source distribution obligations, `mpv` is **not** bundled inside the Windows installer or portable `.zip`. Both download the pinned `mpv` archive from SourceForge and verify its SHA-256 checksum automatically. **Offline installation on Windows is not supported.**
+
+---
+
+## How It Works (3 Steps)
+
+1. **Install**: Run the installer (or extract the portable `.zip` / AppImage). When asked *"Open Ace Stream links (`acestream://`) with Swarmplay?"*, confirm **Yes** (enabled by default).
+2. **Click a link**: Click any `acestream://` link in your browser and confirm opening Swarmplay.
+3. **Watch**: `mpv` opens **immediately** and displays connection progress on screen (`Connecting... peers: N, buffer: X%`) during the 20–60 s cold start, then plays the stream. When you close `mpv`, the background engine shuts down shortly after — nothing lingers in the background.
+
+---
+
+## Important Notes
+
+### Windows SmartScreen Warning
+Early releases of Swarmplay are **unsigned**. When running the installer or portable executable for the first time, Windows SmartScreen may show *"Windows protected your PC"*. Click **More info** -> **Run anyway** (only if downloaded directly from `https://github.com/PavluntiyJ/swarmplay/releases` and verified against `SHA256SUMS`). Open-source code signing (such as SignPath Foundation) is planned for future releases.
+
+### Network, Firewall, and Seeding
+- By default, Swarmplay runs Outpace with **outbound-only reciprocal seeding** (`OUTPACE_ENABLE_INBOUND=0`, `OUTPACE_ENABLE_SEEDING=1`). It uploads pieces over connections it opens itself and does **not** open a listening port (`8621`), so Windows Firewall will not prompt you and no admin privileges are needed.
+- Advanced users can opt into full-participant inbound seeding (TCP `8621`) in Swarmplay's configuration file if desired.
+- Swarmplay binds the local HTTP API strictly to `127.0.0.1` on a non-colliding port (preferring `16878`) so it never conflicts with an existing official Ace Stream installation on `6878`.
+- **Browser JavaScript port `6878` note**: Websites that talk directly to `http://127.0.0.1:6878` via browser JavaScript instead of using `acestream://` links are **not** supported unless you deliberately configure Swarmplay to bind to port `6878`.
+
+### Scope & Privacy
+- Supports **public, unencrypted** streams only (live streams, `acestream://`, `acestream:?content_id=`, `acestream:?infohash=`, `acestream:?magnet=`, `acestream:?url=`).
+- No ads, no accounts, no telemetry, no analytics, and no built-in channel catalogs or EPG.
+- Logs automatically mask content identifiers and infohashes.
+
+---
+
+## Troubleshooting
+
+- **"Connecting..." takes 20–60 s or shows "No peers found"**: Public P2P swarms need time to locate peers via DHT/trackers. If zero peers respond, the stream may currently have no active seeders.
+- **Linux says `mpv` is missing**: Install `mpv` using the command shown in the dialog (e.g., `sudo apt install mpv`, `sudo dnf install mpv`, `flatpak install flathub io.mpv.Mpv` on Fedora Atomic / Bazzite, or `sudo pacman -S mpv`).
+- **Logs**: Rotating logs are stored in your per-user Swarmplay data directory (with content IDs masked). Check them before opening a bug report.
+
+---
+
+## Developer Guide
+
+### Prerequisites
+- Rust toolchain pinned in [`rust-toolchain.toml`](rust-toolchain.toml) (`1.99.1`)
+- `cargo-deny` (optional locally, enforced in CI)
+
+### Build & Local Checks
+
+```bash
+git config core.hooksPath .githooks
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+bash scripts/check-hygiene.sh
+```
+
+See [docs/architecture.md](docs/architecture.md), [docs/engine-notes.md](docs/engine-notes.md), [docs/packaging.md](docs/packaging.md), [docs/releasing.md](docs/releasing.md), and [CONTRIBUTING.md](CONTRIBUTING.md) for architecture details, ADRs, and contribution rules.
+
+## License
+
+- Swarmplay's own code: [MIT](LICENSE)
+- Bundled third-party components (`Outpace` `AGPL-3.0-or-later`, `uosc` `LGPL-2.1-or-later`): see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

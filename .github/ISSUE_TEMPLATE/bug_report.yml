@@ -1,0 +1,43 @@
+name: Bug report
+description: Report a problem running Swarmplay
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Privacy & content rule:** Do **not** include real content IDs, infohashes, stream or channel names, or links to stream-hosting sites. Use `0123456789abcdef0123456789abcdef01234567` as a placeholder if needed.
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System
+      options:
+        - Windows 11 (x64)
+        - Windows 10 (x64)
+        - Ubuntu / Debian
+        - Fedora
+        - Fedora Atomic / Bazzite
+        - Arch / CachyOS
+        - Other Linux
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Swarmplay Version
+      placeholder: "e.g. 0.1.0 (installer / portable / AppImage / deb / rpm)"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe what you did and what went wrong.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Masked log excerpt
+      description: Paste relevant lines from the Swarmplay log file (verify all content IDs and infohashes are masked).
+      render: text
