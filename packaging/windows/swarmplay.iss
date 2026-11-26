@@ -1,5 +1,23 @@
-; Swarmplay Windows x64 Per-User Installer (Inno Setup 6)
-; Requires Inno Setup 6.1+ for CreateDownloadPage with SHA-256 verification.
+; Swarmplay Windows x64 per-user installer (Inno Setup 7.1.x).
+;
+; Built by scripts/build-windows-installer.ps1, which passes the version, staging directory,
+; and the pinned mpv URL / SHA-256 values from third-party.toml. Directives and Pascal Script
+; follow the Inno Setup 7.1.1 help (SetupArchitecture, LanguageDetectionMethod,
+; TDownloadWizardPage, GetSHA256OfFile, UninstallSilent, AppMutex).
+;
+; Behavior matches the portable build:
+;   - per-user install, no UAC (PrivilegesRequired=lowest);
+;   - mpv is downloaded with progress, verified by SHA-256, and offered for Retry on failure;
+;     an existing {app}\mpv\mpv.exe whose SHA-256 matches the pin is kept (no re-download);
+;   - optional stream-link registration through `swarmplay.exe --register` (same code path
+;     as the portable first run); unchecking it on upgrade runs `--unregister`;
+;   - upgrade in place keeps settings (%APPDATA%) and the verified mpv folder;
+;   - uninstall runs `swarmplay.exe --unregister` (removes the link handler only if it still
+;     launches Swarmplay), removes program files and mpv, and asks before deleting user data.
+
+#if Ver < EncodeVer(7, 1, 0)
+  #error Inno Setup 7.1.0 or newer is required (scripts/build-windows-installer.ps1 installs 7.1.1 via winget).
+#endif
 
 #ifndef AppVersion
   #define AppVersion "0.1.0"
@@ -10,27 +28,39 @@
 #ifndef OutputDirPath
   #define OutputDirPath "..\..\dist"
 #endif
-#ifndef DefaultMpvUrl
-  #define DefaultMpvUrl "https://downloads.sourceforge.net/project/mpv-player-windows/64bit/mpv-x86_64-20261108-git-55d3feb45c.7z"
+#ifndef MpvUrl
+  #error MpvUrl must be passed by scripts/build-windows-installer.ps1 (from third-party.toml)
 #endif
-#ifndef DefaultMpvSha256
-  #define DefaultMpvSha256 "465faafbf90527421ccc304870f02e59f3f47d3361a6f526ef95f40f8f2c2459"
+#ifndef MpvSha256
+  #error MpvSha256 must be passed by scripts/build-windows-installer.ps1 (from third-party.toml)
+#endif
+#ifndef MpvExeSha256
+  #error MpvExeSha256 must be passed by scripts/build-windows-installer.ps1 (from third-party.toml)
 #endif
 
 [Setup]
-AppId={{8F6C6C3A-9D5B-4B7A-9F2E-7C1D4B8E9A12}}
+AppId={{8F6C6C3A-9D5B-4B7A-9F2E-7C1D4B8E9A12}
 AppName=Swarmplay
 AppVersion={#AppVersion}
 AppPublisher=Swarmplay Contributors
 AppPublisherURL=https://github.com/PavluntiyJ/swarmplay
 AppSupportURL=https://github.com/PavluntiyJ/swarmplay/issues
 AppUpdatesURL=https://github.com/PavluntiyJ/swarmplay/releases
+; Must match app_mutex::NAME in src/main.rs: Setup/Uninstall ask the user to close a running
+; player or engine instead of failing on locked files.
+AppMutex=SwarmplayRunningMutex
+SetupArchitecture=x64
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+PrivilegesRequired=lowest
+; {autopf} resolves to the per-user Programs folder (%LOCALAPPDATA%\Programs) in this mode.
 DefaultDirName={autopf}\Swarmplay
 DefaultGroupName=Swarmplay
 DisableProgramGroupPage=yes
-PrivilegesRequired=lowest
-ArchitecturesAllowed=x64compatible
-ArchitecturesInstallIn64BitMode=x64compatible
+UsePreviousAppDir=yes
+UsePreviousTasks=yes
+LanguageDetectionMethod=uilanguage
+ShowLanguageDialog=no
 OutputDir={#OutputDirPath}
 OutputBaseFilename=swarmplay-{#AppVersion}-windows-x64-setup
 Compression=lzma2
@@ -38,14 +68,34 @@ SolidCompression=yes
 WizardStyle=modern
 ChangesAssociations=yes
 CloseApplications=yes
+UninstallDisplayName=Swarmplay
 UninstallDisplayIcon={app}\swarmplay.exe
 
 [Languages]
+; The first entry is the fallback when the Windows UI language has no match.
 Name: "english"; MessagesFile: "compiler:Default.isl"
+Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
+
+[CustomMessages]
+english.LinkGroup=Link handling:
+english.RegisterLinks=Open acestream:// links in Swarmplay
+english.DownloadingMpv=Downloading and verifying the mpv media player...
+english.MpvDownloadFailed=Failed to download or verify mpv (SHA-256 check).%n%n%1%n%nCheck your internet connection and click Retry, or Cancel to stop the installation.
+english.MpvExtractFailed=Failed to verify and unpack mpv (exit code %1).
+english.MpvArchiveMissing=The downloaded mpv archive is missing.
+english.RemoveUserData=Also delete your Swarmplay settings, logs, and engine cache?%n%nChoose No to keep them for a later reinstall.
+russian.LinkGroup=Обработка ссылок:
+russian.RegisterLinks=Открывать ссылки acestream:// в Swarmplay
+russian.DownloadingMpv=Загрузка и проверка медиаплеера mpv...
+russian.MpvDownloadFailed=Не удалось загрузить или проверить mpv (проверка SHA-256).%n%n%1%n%nПроверьте подключение к интернету и нажмите «Повторить» или «Отмена», чтобы прервать установку.
+russian.MpvExtractFailed=Не удалось проверить и распаковать mpv (код завершения %1).
+russian.MpvArchiveMissing=Загруженный архив mpv не найден.
+russian.RemoveUserData=Удалить также настройки, журналы и кэш движка Swarmplay?%n%nВыберите «Нет», чтобы сохранить их для повторной установки.
 
 [Tasks]
-Name: "registerprotocol"; Description: "Open Ace Stream links (acestream://) with Swarmplay"; GroupDescription: "Protocol integration:"; Flags: checkedonce
-Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription: "Additional shortcuts:"; Flags: unchecked
+; No `checkedonce`: on upgrade UsePreviousTasks restores the user's previous choice.
+Name: "registerlinks"; Description: "{cm:RegisterLinks}"; GroupDescription: "{cm:LinkGroup}"
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
 Source: "{#StageDir}\swarmplay.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -59,23 +109,52 @@ Source: "{#StageDir}\mpv-config\*"; DestDir: "{app}\mpv-config"; Flags: ignoreve
 Name: "{autoprograms}\Swarmplay"; Filename: "{app}\swarmplay.exe"
 Name: "{autodesktop}\Swarmplay"; Filename: "{app}\swarmplay.exe"; Tasks: desktopicon
 
-[Registry]
-Root: HKCU; Subkey: "Software\Classes\acestream"; ValueType: string; ValueName: ""; ValueData: "URL:Ace Stream Protocol"; Tasks: registerprotocol; Flags: uninsdeletekey
-Root: HKCU; Subkey: "Software\Classes\acestream"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""; Tasks: registerprotocol
-Root: HKCU; Subkey: "Software\Classes\acestream"; ValueType: dword; ValueName: "SwarmplayManaged"; ValueData: "1"; Tasks: registerprotocol
-Root: HKCU; Subkey: "Software\Classes\acestream\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\swarmplay.exe"",0"; Tasks: registerprotocol
-Root: HKCU; Subkey: "Software\Classes\acestream\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\swarmplay.exe"" ""%1"""; Tasks: registerprotocol
+[Run]
+; Same registration code as the portable build (HKCU\Software\Classes, ownership marker).
+; Unregistering (task unchecked on upgrade, or uninstall) happens in [Code] and only when the
+; handler points at THIS install, so a portable copy's registration is never touched.
+Filename: "{app}\swarmplay.exe"; Parameters: "--register"; Flags: runhidden waituntilterminated; Tasks: registerlinks
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\mpv"
+Type: filesandordirs; Name: "{app}\mpv.staging"
+Type: filesandordirs; Name: "{app}\mpv.old"
+Type: dirifempty; Name: "{app}"
 
 [Code]
 var
   DownloadPage: TDownloadWizardPage;
-  MpvUrl: string;
-  MpvSha256: string;
+  MpvUrl: String;
+  MpvSha256: String;
+  MpvExeSha256: String;
+  NeedMpvExtract: Boolean;
 
-function OnDownloadProgress(const Url, FileName: string; const Progress, ProgressMax: Int64): Boolean;
+{ True when the per-user link handler launches this install's swarmplay.exe. }
+function LinkHandlerPointsToThisInstall: Boolean;
+var
+  Command: String;
+begin
+  Result := RegQueryStringValue(HKCU, 'Software\Classes\acestream\shell\open\command', '', Command)
+    and (Pos(Lowercase(ExpandConstant('"{app}\swarmplay.exe"')), Lowercase(Command)) = 1);
+end;
+
+{ Runs `swarmplay.exe --unregister` (which re-checks ownership) for this install only. }
+procedure UnregisterLinksOfThisInstall;
+var
+  ResultCode: Integer;
+begin
+  if not LinkHandlerPointsToThisInstall then
+  begin
+    Log('Link handler does not point to this install; leaving it untouched.');
+    Exit;
+  end;
+  if not Exec(ExpandConstant('{app}\swarmplay.exe'), '--unregister', '', SW_HIDE, ewWaitUntilTerminated, ResultCode)
+      or (ResultCode <> 0) then
+    Log(Format('swarmplay.exe --unregister failed (exit code %d)', [ResultCode]));
+end;
+
+
+function OnDownloadProgress(const Url, FileName: String; const Progress, ProgressMax: Int64): Boolean;
 begin
   if ProgressMax <> 0 then
     Log(Format('Downloading mpv: %d of %d bytes', [Progress, ProgressMax]))
@@ -86,88 +165,126 @@ end;
 
 procedure InitializeWizard;
 begin
-  MpvUrl := ExpandConstant('{param:MPVURL|{#DefaultMpvUrl}}');
-  MpvSha256 := Lowercase(ExpandConstant('{param:MPVSHA256|{#DefaultMpvSha256}}'));
-  DownloadPage := CreateDownloadPage(
-    SetupMessage(msgWizardPreparing),
-    'Downloading verified mpv media player...',
-    @OnDownloadProgress
-  );
+  // /MPVURL= and /MPVSHA256= exist only for CI/offline mirrors; defaults are the pins.
+  MpvUrl := ExpandConstant('{param:MPVURL|{#MpvUrl}}');
+  MpvSha256 := Lowercase(ExpandConstant('{param:MPVSHA256|{#MpvSha256}}'));
+  MpvExeSha256 := Lowercase('{#MpvExeSha256}');
+  NeedMpvExtract := False;
+  DownloadPage := CreateDownloadPage(SetupMessage(msgWizardPreparing), CustomMessage('DownloadingMpv'), @OnDownloadProgress);
+  DownloadPage.ShowBaseNameInsteadOfUrl := True;
+end;
+
+{ True when an earlier install already left the pinned, verified mpv.exe in place. }
+function PinnedMpvAlreadyInstalled: Boolean;
+var
+  ExePath: String;
+begin
+  Result := False;
+  ExePath := ExpandConstant('{app}\mpv\mpv.exe');
+  if not FileExists(ExePath) then
+    Exit;
+  try
+    Result := Lowercase(GetSHA256OfFile(ExePath)) = MpvExeSha256;
+  except
+    Result := False;
+  end;
+  if Result then
+    Log('Keeping existing mpv: SHA-256 matches the pinned build.')
+  else
+    Log('Existing mpv does not match the pinned SHA-256; downloading again.');
+end;
+
+function DownloadMpvWithRetry: Boolean;
+begin
+  Result := False;
+  while True do
+  begin
+    DownloadPage.Clear;
+    DownloadPage.Add(MpvUrl, 'mpv.7z', MpvSha256);
+    DownloadPage.Show;
+    try
+      try
+        DownloadPage.Download;
+        Result := True;
+        Exit;
+      except
+        if DownloadPage.AbortedByUser then
+        begin
+          Log('mpv download aborted by user.');
+          Exit;
+        end;
+        if SuppressibleMsgBox(FmtMessage(CustomMessage('MpvDownloadFailed'), [GetExceptionMessage]),
+            mbError, MB_RETRYCANCEL, IDCANCEL) <> IDRETRY then
+          Exit;
+      end;
+    finally
+      DownloadPage.Hide;
+    end;
+  end;
 end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;
-var
-  RetryChoice: Integer;
 begin
   Result := True;
   if CurPageID = wpReady then
   begin
-    while True do
+    if PinnedMpvAlreadyInstalled then
+      NeedMpvExtract := False
+    else
     begin
-      DownloadPage.Clear;
-      DownloadPage.Add(MpvUrl, 'mpv.7z', MpvSha256);
-      DownloadPage.Show;
-      try
-        DownloadPage.Download;
-        Result := True;
-        Break;
-      except
-        if DownloadPage.AbortedByUser then
-        begin
-          Result := False;
-          Break;
-        end;
-        RetryChoice := SuppressibleMsgBox(
-          'Failed to download or verify mpv (SHA-256 check required).' + #13#10#13#10 +
-          GetExceptionMessage + #13#10#13#10 +
-          'Check your internet connection and click Retry, or Cancel to abort installation.',
-          mbError, MB_RETRYCANCEL, IDCANCEL
-        );
-        if RetryChoice <> IDRETRY then
-        begin
-          Result := False;
-          Break;
-        end;
-      finally
-        DownloadPage.Hide;
-      end;
+      Result := DownloadMpvWithRetry;
+      NeedMpvExtract := Result;
     end;
   end;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 var
-  ArchivePath: string;
-  ExtractArgs: string;
+  ArchivePath: String;
+  Params: String;
   ResultCode: Integer;
 begin
-  if CurStep = ssPostInstall then
+  // Upgrade with the link task now unchecked: drop only our own previous registration.
+  if (CurStep = ssPostInstall) and not WizardIsTaskSelected('registerlinks') then
+    UnregisterLinksOfThisInstall;
+
+  if (CurStep = ssPostInstall) and NeedMpvExtract then
   begin
     ArchivePath := ExpandConstant('{tmp}\mpv.7z');
     if not FileExists(ArchivePath) then
-      RaiseException('Downloaded mpv archive is missing from temporary directory.');
-
-    ExtractArgs := Format(
-      '--extract-mpv-archive "%s" --expected-sha256 "%s" --dest "%s"',
-      [ArchivePath, MpvSha256, ExpandConstant('{app}\mpv')]
-    );
-    if not Exec(ExpandConstant('{app}\swarmplay.exe'), ExtractArgs, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) or (ResultCode <> 0) then
-      RaiseException(Format('Failed to verify and extract mpv archive (exit code %d).', [ResultCode]));
-
+      RaiseException(CustomMessage('MpvArchiveMissing'));
+    // swarmplay.exe re-verifies the SHA-256, unpacks into mpv.staging, and swaps it in atomically.
+    // Keep the argument array on this line: a [Code] line starting with "[" is read as a section tag.
+    Params := Format('--extract-mpv-archive "%s" --expected-sha256 "%s" --dest "%s"', [ArchivePath, MpvSha256, ExpandConstant('{app}\mpv')]);
+    if not Exec(ExpandConstant('{app}\swarmplay.exe'), Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode)
+        or (ResultCode <> 0) then
+      RaiseException(FmtMessage(CustomMessage('MpvExtractFailed'), [IntToStr(ResultCode)]));
     DeleteFile(ArchivePath);
   end;
 end;
 
-procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+{ Per-user data written by Swarmplay (directories crate: org "swarmplay", app "Swarmplay"). }
+procedure DeleteUserData;
 var
-  ManagedFlag: Cardinal;
+  LocalRoot, RoamingRoot: String;
 begin
+  LocalRoot := ExpandConstant('{localappdata}\swarmplay');
+  RoamingRoot := ExpandConstant('{userappdata}\swarmplay');
+  DelTree(LocalRoot + '\Swarmplay', True, True, True);
+  DelTree(RoamingRoot + '\Swarmplay', True, True, True);
+  RemoveDir(LocalRoot);
+  RemoveDir(RoamingRoot);
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  // usUninstall runs before any file is removed, so swarmplay.exe is still available.
   if CurUninstallStep = usUninstall then
+    UnregisterLinksOfThisInstall;
+  // Silent uninstall never deletes user data; interactive uninstall asks (default: keep).
+  if (CurUninstallStep = usPostUninstall) and not UninstallSilent then
   begin
-    if RegQueryDWordValue(HKCU, 'Software\Classes\acestream', 'SwarmplayManaged', ManagedFlag) then
-    begin
-      if ManagedFlag = 1 then
-        RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Classes\acestream');
-    end;
+    if MsgBox(CustomMessage('RemoveUserData'), mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
+      DeleteUserData;
   end;
 end;

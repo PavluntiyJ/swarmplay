@@ -202,6 +202,44 @@ mod console {
     }
 }
 
+/// Named mutex checked by the Windows installer's `AppMutex` directive.
+#[cfg(windows)]
+mod app_mutex {
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::Threading::CreateMutexW;
+
+    /// Must match `AppMutex` in packaging/windows/swarmplay.iss.
+    pub const NAME: &str = "SwarmplayRunningMutex";
+
+    pub struct Marker(HANDLE);
+
+    impl Drop for Marker {
+        fn drop(&mut self) {
+            // Safety: `self.0` is a valid handle returned by CreateMutexW and closed only here.
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+
+    pub fn hold() -> Option<Marker> {
+        let wide: Vec<u16> = NAME.encode_utf16().chain(std::iter::once(0)).collect();
+        // Safety: `wide` is a NUL-terminated UTF-16 string that outlives the call; no security
+        // attributes and no initial ownership are requested (the mutex is only a presence flag).
+        let handle = unsafe { CreateMutexW(std::ptr::null(), 0, wide.as_ptr()) };
+        (!handle.is_null()).then_some(Marker(handle))
+    }
+}
+
+#[cfg(not(windows))]
+mod app_mutex {
+    pub struct Marker;
+
+    pub fn hold() -> Option<Marker> {
+        None
+    }
+}
+
 fn wait_for_enter_before_close() {
     println!("\n[swarmplay] Press Enter to close this window...");
     let _ = io::stdout().flush();
@@ -524,10 +562,8 @@ fn handle_first_run(
 
     let registered = protocol::is_registered().unwrap_or(false);
     if !registered {
-        let should_register = dialogs::confirm_yes_no(
-            APP_NAME,
-            "Open Ace Stream links (acestream://) with Swarmplay?",
-        );
+        let should_register =
+            dialogs::confirm_yes_no(APP_NAME, "Open acestream:// links in Swarmplay?");
         logger.debug(&format!(
             "User confirmation for acestream:// registration: {should_register}"
         ));
@@ -918,6 +954,18 @@ fn main() -> ExitCode {
         );
         let _ = io::stdout().flush();
     }
+
+    // Held for the whole lifetime of playback launchers and the engine supervisor so the
+    // installer/uninstaller (`AppMutex` in swarmplay.iss) can ask the user to close Swarmplay
+    // instead of failing on files locked by a running player or engine.
+    let _running_marker = if matches!(
+        opts.action,
+        CliAction::Play { .. } | CliAction::SuperviseEngine { .. }
+    ) {
+        app_mutex::hold()
+    } else {
+        None
+    };
 
     let exit_code = match run(&opts, debug_mode) {
         Ok(()) => ExitCode::SUCCESS,

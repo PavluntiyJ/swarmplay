@@ -112,9 +112,22 @@ jobs:
         with:
           path: build/outpace-cache
           key: outpace-win-${{ runner.os }}-${{ hashFiles('third-party.toml') }}
-      - name: Install Inno Setup 6
+      - name: Install Inno Setup 7.1.1 (pinned, SHA-256 verified)
         shell: pwsh
-        run: choco install innosetup -y
+        env:
+          # Same asset and digest as the winget manifest JRSoftware.InnoSetup.7 7.1.1.
+          INNO_URL: https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe
+          INNO_SHA256: 8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tmp = Join-Path $Env:RUNNER_TEMP "innosetup-7.1.1-x64.exe.part"
+          Invoke-WebRequest -Uri $Env:INNO_URL -OutFile $tmp
+          $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $tmp).Hash.ToLowerInvariant()
+          if ($actual -ne $Env:INNO_SHA256) { throw "Inno Setup SHA-256 mismatch: $actual" }
+          $exe = Join-Path $Env:RUNNER_TEMP "innosetup-7.1.1-x64.exe"
+          Move-Item -LiteralPath $tmp -Destination $exe -Force
+          $p = Start-Process -FilePath $exe -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Inno Setup install failed with $($p.ExitCode)" }
       - name: Build portable ZIP and Inno Setup installer
         shell: pwsh
         run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows-installer.ps1
@@ -145,8 +158,22 @@ jobs:
 
           $cmdVal = (Get-ItemProperty -Path "HKCU:\Software\Classes\acestream\shell\open\command")."(default)"
           if ($cmdVal -notlike "*swarmplay.exe*") { throw "Unexpected protocol command: $cmdVal" }
+          $desc = (Get-ItemProperty -Path "HKCU:\Software\Classes\acestream")."(default)"
+          if ($desc -ne "URL:Swarmplay link") { throw "Unexpected protocol description: $desc" }
 
           & (Join-Path $installDir "swarmplay.exe") --version
+
+          # Upgrade in place: verified mpv is kept (no re-download) and user settings survive.
+          $configDir = Join-Path $Env:APPDATA "swarmplay\Swarmplay\config"
+          New-Item -ItemType Directory -Force -Path $configDir | Out-Null
+          Set-Content -LiteralPath (Join-Path $configDir "config.toml") -Value "multi_window = true"
+          $mpvBefore = (Get-Item -LiteralPath (Join-Path $installDir "mpv\mpv.exe")).LastWriteTimeUtc
+          $proc = Start-Process -FilePath $installer.FullName -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/LOG=$Env:RUNNER_TEMP\upgrade.log" -Wait -PassThru
+          if ($proc.ExitCode -ne 0) { throw "Upgrade install failed with $($proc.ExitCode)" }
+          if (-not (Select-String -LiteralPath "$Env:RUNNER_TEMP\upgrade.log" -Pattern "Keeping existing mpv" -Quiet)) { throw "Upgrade re-downloaded mpv" }
+          $mpvAfter = (Get-Item -LiteralPath (Join-Path $installDir "mpv\mpv.exe")).LastWriteTimeUtc
+          if ($mpvAfter -ne $mpvBefore) { throw "mpv.exe was replaced during upgrade" }
+          if ((Get-Content -LiteralPath (Join-Path $configDir "config.toml") -Raw).Trim() -ne "multi_window = true") { throw "Settings lost during upgrade" }
 
           $uninstaller = Join-Path $installDir "unins000.exe"
           $uproc = Start-Process -FilePath $uninstaller -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -Wait -PassThru
@@ -154,7 +181,10 @@ jobs:
 
           Start-Sleep -Seconds 2
           if (Test-Path -LiteralPath (Join-Path $installDir "mpv\mpv.exe")) { throw "mpv.exe left behind after uninstall" }
-          if (Test-Path -LiteralPath "HKCU:\Software\Classes\acestream") { throw "HKCU acestream key left behind after uninstall" }
+          if (Test-Path -LiteralPath "HKCU:\Software\Classes\acestream") { throw "HKCU protocol key left behind after uninstall" }
+          if (Test-Path -LiteralPath (Join-Path $installDir "swarmplay.exe")) { throw "Program files left behind after uninstall" }
+          # Silent uninstall must keep user data (interactive uninstall asks first).
+          if (-not (Test-Path -LiteralPath (Join-Path $configDir "config.toml"))) { throw "Silent uninstall deleted user settings" }
 
   fedora-container-smoke:
     name: Fedora container baseline

@@ -49,7 +49,7 @@ mod windows_tests {
             root_key
                 .get_value::<String, _>("")
                 .expect("default protocol name"),
-            "URL:Ace Stream Protocol"
+            "URL:Swarmplay link"
         );
         assert_eq!(
             root_key
@@ -132,6 +132,36 @@ mod windows_tests {
     }
 
     #[test]
+    fn unregister_keeps_key_taken_over_by_another_program_despite_our_marker() {
+        let subkey = format!(r"Software\SwarmplayTest\{}-takeover", std::process::id());
+        let _cleanup = RegistryCleanup::new(subkey.clone());
+        register_under(
+            &subkey,
+            std::path::Path::new(r"C:\Apps\Swarmplay\swarmplay.exe"),
+        )
+        .expect("register");
+
+        // Another program rewrites the command but leaves `SwarmplayManaged = 1` behind.
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        let (cmd_key, _) = hkcu
+            .create_subkey(format!(r"{subkey}\shell\open\command"))
+            .expect("open command key");
+        let other_cmd = r#""C:\Program Files\OtherPlayer\player.exe" "%1""#;
+        cmd_key
+            .set_value("", &other_cmd)
+            .expect("overwrite command");
+        drop(cmd_key);
+
+        unregister_under(&subkey).expect("unregister_under");
+        let kept = hkcu
+            .open_subkey_with_flags(format!(r"{subkey}\shell\open\command"), KEY_READ)
+            .expect("taken-over key must remain")
+            .get_value::<String, _>("")
+            .expect("command value");
+        assert_eq!(kept, other_cmd);
+    }
+
+    #[test]
     fn real_acestream_key_roundtrip_when_explicitly_enabled() {
         if std::env::var("SWARMPLAY_RUN_REAL_ACESTREAM_REG_TEST")
             .ok()
@@ -140,6 +170,18 @@ mod windows_tests {
         {
             eprintln!(
                 "skipping real HKCU\\Software\\Classes\\acestream test (set SWARMPLAY_RUN_REAL_ACESTREAM_REG_TEST=1 to enable)"
+            );
+            return;
+        }
+
+        // Never clobber a developer's existing link registration (a portable or installed
+        // Swarmplay, or another program): only run on a clean profile such as a CI runner.
+        if RegKey::predef(HKEY_CURRENT_USER)
+            .open_subkey_with_flags(r"Software\Classes\acestream", KEY_READ)
+            .is_ok()
+        {
+            eprintln!(
+                "skipping real HKCU link-handler test: a registration already exists on this profile"
             );
             return;
         }

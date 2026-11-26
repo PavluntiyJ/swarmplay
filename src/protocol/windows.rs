@@ -11,7 +11,7 @@ use super::{ProtocolError, RegistrationStatus};
 /// Default HKCU subkey for the per-user `acestream://` protocol class.
 pub const ACESTREAM_CLASS_SUBKEY: &str = r"Software\Classes\acestream";
 
-const PROTOCOL_DESCRIPTION: &str = "URL:Ace Stream Protocol";
+const PROTOCOL_DESCRIPTION: &str = "URL:Swarmplay link";
 const URL_PROTOCOL_VALUE: &str = "URL Protocol";
 const MANAGED_VALUE_NAME: &str = "SwarmplayManaged";
 const DEFAULT_ICON_SUBKEY: &str = "DefaultIcon";
@@ -118,8 +118,9 @@ pub fn register_under(base_subkey: &str, exe_path: &Path) -> Result<(), Protocol
     Ok(())
 }
 
-/// Deletes `HKCU\<base_subkey>` only when owned by Swarmplay (`SwarmplayManaged == 1`
-/// or `shell\open\command` invokes `swarmplay.exe`). Third-party keys are left untouched.
+/// Deletes `HKCU\<base_subkey>` only when its `shell\open\command` still launches
+/// `swarmplay.exe`. The `SwarmplayManaged` marker alone is not enough: another program may
+/// have taken the scheme over and left our marker behind. Third-party keys are left untouched.
 pub fn unregister_under(base_subkey: &str) -> Result<(), ProtocolError> {
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
     let key = match hkcu.open_subkey_with_flags(base_subkey, KEY_READ) {
@@ -128,7 +129,6 @@ pub fn unregister_under(base_subkey: &str) -> Result<(), ProtocolError> {
         Err(err) => return Err(ProtocolError::Io(err)),
     };
 
-    let managed = key.get_value::<u32, _>(MANAGED_VALUE_NAME).ok() == Some(1u32);
     let points_to_swarmplay = match key.open_subkey_with_flags(SHELL_OPEN_COMMAND_SUBKEY, KEY_READ)
     {
         Ok(cmd_key) => cmd_key
@@ -140,7 +140,7 @@ pub fn unregister_under(base_subkey: &str) -> Result<(), ProtocolError> {
 
     drop(key);
 
-    if !managed && !points_to_swarmplay {
+    if !points_to_swarmplay {
         return Ok(());
     }
 

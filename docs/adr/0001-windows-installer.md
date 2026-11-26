@@ -1,6 +1,6 @@
 # ADR 0001: Windows Installer Technology (Inno Setup 7.1.1 vs Velopack 1.2.161)
 
-- **Status**: Proposed (awaiting Windows Sandbox portable test feedback and maintainer confirmation)
+- **Status**: Accepted (maintainer decision after host and Windows Sandbox portable testing; implemented with Inno Setup 7.1.1)
 - **Date**: 2026-11-26
 
 ## Context
@@ -9,7 +9,7 @@ Swarmplay ships two Windows x64 distribution artifacts:
 1. A portable `.zip` archive (`swarmplay-<version>-windows-x64-portable.zip`) with no installation step, first-run `mpv` verification/download, and optional `acestream://` registration dialog.
 2. A Windows installer (`swarmplay-<version>-windows-x64-setup.exe`) that:
    - Installs **per-user without administrator rights or UAC prompts**.
-   - Lets the user opt into registering `acestream://` under `HKCU\Software\Classes\acestream` (taking precedence over any machine-wide official Ace Stream handler) and removes only Swarmplay-managed keys on uninstall.
+   - Lets the user opt into registering `acestream://` under `HKCU\Software\Classes\acestream` (taking precedence over any machine-wide handler installed by other software) and removes only Swarmplay-managed keys on uninstall.
    - Upgrades cleanly in place over a previous installation while preserving user configuration under the per-user config directory.
    - Downloads the pinned SourceForge `mpv` portable `.7z` archive with a progress indicator and strict SHA-256 verification (writing to a temporary file first and unpacking only after verification succeeds), offering a clear error and **Retry** action without launching unverified binaries.
    - Removes all installed files, including the downloaded `mpv` runtime and `HKCU` registration, on uninstall.
@@ -61,5 +61,5 @@ This firewall logic remains omitted from MVP while inbound listening is off by d
 
 ## Consequences
 
-- Final confirmation of **Inno Setup 7.1.1** vs **Velopack 1.2.161** happens after the portable build is verified in Windows Sandbox.
+- Inno Setup 7.1.1 is confirmed. Implementation: `packaging/windows/swarmplay.iss` (64-bit Setup via `SetupArchitecture=x64`, English + Russian with `LanguageDetectionMethod=uilanguage`, pinned mpv download with SHA-256 and Retry, upgrade keeps a matching `mpv` and user settings, `AppMutex` prevents installing over or uninstalling a running player) built by `scripts/build-windows-installer.ps1`, which reads the mpv pins from `third-party.toml`. Install the compiler with `winget install --id JRSoftware.InnoSetup.7 --exact --version 7.1.1`; CI installs the same pinned, SHA-256-verified release asset.
 - No installer code changes are made until the choice is confirmed; once confirmed, pre-release installer work (building, Russian localization, and Windows Sandbox verification) proceeds per [roadmap.md](roadmap.md).

@@ -6,7 +6,7 @@ Items below track pre-release Windows installer verification before `v0.1.0` and
 
 - Finalize the Windows installer decision in [ADR 0001](adr/0001-windows-installer.md) after portable testing in Windows Sandbox.
 - Build the Windows installer (`swarmplay-<version>-windows-x64-setup.exe`) and verify install, `mpv` download/SHA-256 check, `acestream://` browser launch, upgrade-in-place, and full uninstall cleanup inside **Windows Sandbox**.
-- Add **Russian localization** to the Windows installer (using Inno Setup 7's built-in `Russian.isl` plus localized `[CustomMessages]` for the `acestream://` task and `mpv` download/retry UI, if Inno Setup 7 is selected).
+- ~~Add Russian localization to the Windows installer~~ (done: `Russian.isl` + localized `[CustomMessages]`, selected automatically from the Windows UI language).
 
 ## 1. Local `.acelive` / `.torrent` Transport File Double-Click Support (Deferred)
 

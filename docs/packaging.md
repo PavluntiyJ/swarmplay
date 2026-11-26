@@ -4,7 +4,7 @@ Swarmplay produces the following release artifacts per tagged version (`vX.Y.Z`)
 
 | Platform | Artifact | Bundled Components | `mpv` Handling |
 | --- | --- | --- | --- |
-| Windows x64 | `swarmplay-<ver>-windows-x64-setup.exe` (Inno Setup 6, per-user) | `swarmplay.exe`, `outpace.exe`, `uosc`, `mpv-config/`, notices & licenses | Downloaded from pinned SourceForge URL during install, SHA-256 verified before extraction; removed on uninstall |
+| Windows x64 | `swarmplay-<ver>-windows-x64-setup.exe` (Inno Setup 7.1.1, per-user, English + Russian) | `swarmplay.exe`, `outpace.exe`, `uosc`, `mpv-config/`, notices & licenses | Downloaded from pinned SourceForge URL during install, SHA-256 verified before extraction; removed on uninstall |
 | Windows x64 | `swarmplay-<ver>-windows-x64-portable.zip` | `swarmplay.exe`, `outpace.exe`, `uosc`, `mpv-config/`, notices & licenses | Downloaded on first run into `./mpv/` with progress dialog & SHA-256 verification |
 | Linux x86_64 | `swarmplay-<ver>-x86_64.AppImage` | `swarmplay`, `outpace`, `uosc`, `mpv-config/`, `.desktop`, notices & licenses | Uses system `mpv` on `PATH` or Flatpak `io.mpv.Mpv`; prompts with distro install command if missing |
 | Linux x86_64 | `swarmplay_<ver>_amd64.deb` | `swarmplay`, `outpace`, `uosc`, `mpv-config/`, `.desktop`, notices & licenses | `Depends: mpv` |
