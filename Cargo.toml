@@ -11,3 +11,20 @@ keywords = ["acestream", "mpv", "outpace", "streaming", "launcher"]
 categories = ["multimedia::video"]
 
 [dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+directories = "6"
+url = "2"
+sha2 = "0.10"
+hex = "0.4"
+ureq = { version = "2", default-features = false, features = ["native-tls"] }
+sevenz-rust2 = { version = "0.17", default-features = false, features = ["util"] }
+rfd = "0.15"
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.55"
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_System_Threading"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
