@@ -15,6 +15,7 @@ use swarmplay::config::{AppConfig, AppPaths};
 use swarmplay::diagnose::{self, DiagnoseContext};
 use swarmplay::dialogs::{self, FirstRunAction};
 use swarmplay::engine::{self, SessionGuard};
+use swarmplay::http::{HttpTimeouts, build_http_agent};
 use swarmplay::input::{self, PlaybackRoute, PlaybackTarget, mask_sensitive};
 use swarmplay::logging::{LogTailer, Logger, pipe_stream_to_logger};
 use swarmplay::mpv_download;
@@ -254,9 +255,7 @@ fn resolve_stream_endpoints(
         } => {
             let lease_url = format!("{base}{compat_json_path}");
             logger.debug(&format!("Requesting compat lease: {lease_url}"));
-            let agent = ureq::AgentBuilder::new()
-                .timeout(COMPAT_LEASE_TIMEOUT)
-                .build();
+            let agent = build_http_agent(HttpTimeouts::total(COMPAT_LEASE_TIMEOUT));
             match agent.get(&lease_url).call() {
                 Ok(resp) => {
                     let status = resp.status();
@@ -325,11 +324,10 @@ impl StatusMonitorGuard {
         let stop_flag = Arc::new(AtomicBool::new(false));
         let thread_stop = Arc::clone(&stop_flag);
         let handle = thread::spawn(move || {
-            let agent = ureq::AgentBuilder::new()
-                .timeout_connect(STATUS_POLL_TIMEOUT)
-                .timeout_read(STATUS_POLL_TIMEOUT)
-                .timeout(STATUS_POLL_TIMEOUT)
-                .build();
+            let agent = build_http_agent(HttpTimeouts::download(
+                STATUS_POLL_TIMEOUT,
+                STATUS_POLL_TIMEOUT,
+            ));
             let mut last_snapshot = String::new();
 
             // Allow mpv a moment to open the stream socket before probing /status.
@@ -727,6 +725,8 @@ fn run(opts: &CliOptions, debug_mode: bool) -> Result<(), String> {
                 config: &config,
                 outpace_bin_override: outpace_override.as_deref(),
                 mpv_bin_override: mpv_override.as_deref(),
+                https_probe_url_override: None,
+                https_agent_override: None,
                 #[cfg(windows)]
                 hkcu_subkey_override: None,
             };

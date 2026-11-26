@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
+use crate::http::{HttpTimeouts, build_http_agent};
 use crate::{APP_NAME, APP_VERSION, RELEASES_URL};
 
 const LATEST_RELEASE_API_URL: &str =
@@ -83,9 +84,7 @@ fn parse_semver(raw: &str) -> Option<ParsedSemver> {
 /// Queries the GitHub Releases API with a 3-second timeout and returns `Some(UpdateNotice)`
 /// only when a newer release exists. Returns `None` silently on any network or parse failure.
 pub fn check_for_update_non_blocking(current_version: &str) -> Option<UpdateNotice> {
-    let agent = ureq::AgentBuilder::new()
-        .timeout(UPDATE_CHECK_TIMEOUT)
-        .build();
+    let agent = build_http_agent(HttpTimeouts::total(UPDATE_CHECK_TIMEOUT));
     let user_agent = format!("{APP_NAME}/{APP_VERSION}");
 
     let response = agent

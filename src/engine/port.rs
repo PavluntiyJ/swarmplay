@@ -4,6 +4,8 @@ use std::io::{self, Read};
 use std::net::{Ipv4Addr, TcpListener};
 use std::time::Duration;
 
+use crate::http::{HttpTimeouts, build_http_agent};
+
 const PREFERRED_PORT_PROBE_SPAN: u16 = 20;
 const MAX_HEALTHZ_BODY_BYTES: u64 = 64;
 
@@ -29,12 +31,7 @@ pub fn select_loopback_port(preferred: u16) -> io::Result<u16> {
 /// Probes `http://127.0.0.1:<port>/healthz` and returns the formatted response status/body on
 /// success (`HTTP 200 ok`) or a descriptive error reason on failure.
 pub fn probe_healthz_detailed(port: u16, timeout: Duration) -> Result<String, String> {
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(timeout)
-        .timeout_read(timeout)
-        .timeout_write(timeout)
-        .timeout(timeout)
-        .build();
+    let agent = build_http_agent(HttpTimeouts::all(timeout));
 
     let url = format!("http://127.0.0.1:{port}/healthz");
     let response = agent.get(&url).call().map_err(|err| match err {

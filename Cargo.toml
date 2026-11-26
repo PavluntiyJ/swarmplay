@@ -18,9 +18,14 @@ directories = "6"
 url = "2"
 sha2 = "0.10"
 hex = "0.4"
-ureq = { version = "2", default-features = false, features = ["native-tls"] }
+ureq = { version = "2", default-features = false, features = ["tls"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-platform-verifier = "0.7"
 sevenz-rust2 = { version = "0.17", default-features = false, features = ["util"] }
 rfd = "0.15"
+
+[dev-dependencies]
+rcgen = "0.13"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.55"

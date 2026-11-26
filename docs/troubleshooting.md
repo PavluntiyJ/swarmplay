@@ -14,6 +14,7 @@ Run Swarmplay from a terminal with `--diagnose` to check your environment withou
 - Swarmplay version, platform, and pinned component versions (`outpace`, `uosc`, `mpv`)
 - Resolved `mpv` executable path and SHA-256 verification against `third-party.toml` (Windows)
 - Current per-user `acestream://` handler registration (`Swarmplay`, another application, or not registered)
+- Live HTTPS/TLS check against the pinned `mpv` download URL (`HEAD` / small byte-range request)
 - Whether the default preferred loopback port (`127.0.0.1:16878`) is free
 - A trial `outpace` launch on an ephemeral loopback port, `/healthz` response check, and clean shutdown
 - Windows PE import-table check verifying neither `swarmplay.exe` nor `outpace.exe` depends on `VCRUNTIME*.dll` or `MSVCP*.dll`

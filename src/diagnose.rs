@@ -2,6 +2,7 @@
 
 use std::env;
 use std::fs;
+use std::io::Read;
 use std::net::{Ipv4Addr, TcpListener};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -12,6 +13,7 @@ use crate::config::{AppConfig, AppPaths};
 use crate::engine::port::{probe_healthz_detailed, select_loopback_port};
 use crate::engine::process::{ManagedChild, build_outpace_command, resolve_outpace_binary};
 use crate::engine::wait_for_healthz;
+use crate::http::{HttpTimeouts, build_http_agent};
 use crate::input::mask_sensitive;
 use crate::logging::Logger;
 use crate::mpv_download::{pinned_versions, sha256_file};
@@ -31,6 +33,8 @@ pub struct DiagnoseContext<'a> {
     pub config: &'a AppConfig,
     pub outpace_bin_override: Option<&'a Path>,
     pub mpv_bin_override: Option<&'a Path>,
+    pub https_probe_url_override: Option<&'a str>,
+    pub https_agent_override: Option<&'a ureq::Agent>,
     #[cfg(windows)]
     pub hkcu_subkey_override: Option<&'a str>,
 }
@@ -248,7 +252,36 @@ pub fn run_diagnostics(ctx: &DiagnoseContext<'_>) -> DiagnoseReport {
         }
     };
 
-    // 5. Inspect Windows PE dependencies
+    // 5. Verify HTTPS TLS client connectivity against pinned mpv download URL
+    let probe_url = ctx
+        .https_probe_url_override
+        .unwrap_or(&pinned.mpv_windows.url);
+    let default_agent;
+    let probe_agent = match ctx.https_agent_override {
+        Some(agent) => agent,
+        None => {
+            default_agent = build_http_agent(HttpTimeouts::download(
+                Duration::from_secs(10),
+                Duration::from_secs(10),
+            ));
+            &default_agent
+        }
+    };
+    match probe_https_endpoint(probe_agent, probe_url) {
+        Ok((status, elapsed_ms)) => {
+            lines.push(format!(
+                "  HTTPS check ({probe_url}): OK (HTTP {status} in {elapsed_ms}ms)"
+            ));
+        }
+        Err(err) => {
+            lines.push(format!("  HTTPS check ({probe_url}): FAILED ({err})"));
+            issues.push(format!(
+                "HTTPS connectivity check failed for {probe_url}: {err}"
+            ));
+        }
+    }
+
+    // 6. Inspect Windows PE dependencies
     if cfg!(windows) {
         check_pe_entry("swarmplay.exe", ctx.exe_path, &mut lines, &mut issues);
         if let Some(outpace_path) = &outpace_bin_for_pe {
@@ -363,4 +396,44 @@ fn trial_run_outpace(
 
     let _ = fs::remove_dir_all(&temp_root);
     result
+}
+
+fn probe_https_endpoint(agent: &ureq::Agent, url: &str) -> Result<(u16, u128), String> {
+    let user_agent = format!("{APP_NAME}/{APP_VERSION} (curl-compatible)");
+    let started = Instant::now();
+
+    let response = match agent.head(url).set("User-Agent", &user_agent).call() {
+        Ok(resp) => resp,
+        Err(ureq::Error::Status(405 | 501, _)) => {
+            // Fall back to a tiny byte-range GET when HEAD is disabled by an upstream mirror.
+            let resp = agent
+                .get(url)
+                .set("User-Agent", &user_agent)
+                .set("Range", "bytes=0-63")
+                .call()
+                .map_err(|err| format_ureq_error(err, url))?;
+            let status = resp.status();
+            let mut buf = [0u8; 64];
+            let _ = resp.into_reader().take(64).read(&mut buf);
+            return validate_https_status(status, started.elapsed().as_millis());
+        }
+        Err(err) => return Err(format_ureq_error(err, url)),
+    };
+
+    validate_https_status(response.status(), started.elapsed().as_millis())
+}
+
+fn validate_https_status(status: u16, elapsed_ms: u128) -> Result<(u16, u128), String> {
+    if (200..300).contains(&status) {
+        Ok((status, elapsed_ms))
+    } else {
+        Err(format!("unexpected HTTP status {status}"))
+    }
+}
+
+fn format_ureq_error(err: ureq::Error, url: &str) -> String {
+    match err {
+        ureq::Error::Status(code, _) => format!("HTTP {code} from {url}"),
+        ureq::Error::Transport(transport) => transport.to_string(),
+    }
 }

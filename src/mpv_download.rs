@@ -11,6 +11,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use crate::dialogs::ask_retry;
+use crate::http::{HttpTimeouts, build_http_agent};
 use crate::logging::Logger;
 use crate::{APP_NAME, APP_VERSION};
 
@@ -141,6 +142,22 @@ pub fn download_and_install_mpv<F>(
     url: &str,
     expected_sha256: &str,
     dest_dir: &Path,
+    on_progress: F,
+) -> Result<PathBuf, DownloadError>
+where
+    F: FnMut(u64, Option<u64>),
+{
+    let agent = build_http_agent(HttpTimeouts::download(CONNECT_TIMEOUT, READ_TIMEOUT));
+    download_and_install_mpv_with_agent(&agent, url, expected_sha256, dest_dir, on_progress)
+}
+
+/// Downloads an `mpv` `.7z` archive using a caller-provided [`ureq::Agent`], verifies its SHA-256
+/// digest, and atomically extracts it into `dest_dir`.
+pub fn download_and_install_mpv_with_agent<F>(
+    agent: &ureq::Agent,
+    url: &str,
+    expected_sha256: &str,
+    dest_dir: &Path,
     mut on_progress: F,
 ) -> Result<PathBuf, DownloadError>
 where
@@ -156,10 +173,6 @@ where
     let _ = fs::remove_file(&part_path);
     let _part_guard = RemoveFileGuard(part_path.clone());
 
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(CONNECT_TIMEOUT)
-        .timeout_read(READ_TIMEOUT)
-        .build();
     let user_agent = format!("{APP_NAME}/{APP_VERSION} (curl-compatible)");
 
     let response = agent

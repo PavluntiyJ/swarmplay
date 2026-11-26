@@ -2,16 +2,20 @@ mod common;
 
 use std::env;
 use std::fs;
-use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpListener};
+use std::io::{ErrorKind, Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use swarmplay::config::{AppConfig, AppPaths};
 use swarmplay::diagnose::{DiagnoseContext, run_diagnostics};
 use swarmplay::engine::process::ManagedChild;
+use swarmplay::http::{HttpTimeouts, build_http_agent_with_roots};
 use swarmplay::logging::{Logger, pipe_stream_to_logger};
 
 /// Dual-purpose helper test acting as an in-repo fake `outpace serve` `/healthz` binary
@@ -117,6 +121,60 @@ fn diagnose_clean_environment_reports_ok_without_stream_ids() {
         }
     };
 
+    let certified =
+        rcgen::generate_simple_self_signed(vec!["localhost".into(), "127.0.0.1".into()])
+            .expect("generate self-signed cert");
+    let cert_der = CertificateDer::from(certified.cert.der().to_vec());
+    let key_der =
+        PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(certified.key_pair.serialize_der()));
+    let server_config = Arc::new(
+        rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .expect("tls versions")
+        .with_no_client_auth()
+        .with_single_cert(vec![cert_der.clone()], key_der)
+        .expect("server cert"),
+    );
+    let tls_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind https probe");
+    tls_listener
+        .set_nonblocking(true)
+        .expect("non-blocking https listener");
+    let https_port = tls_listener.local_addr().expect("https addr").port();
+    let https_stop = Arc::new(AtomicBool::new(false));
+    let https_stop_thread = Arc::clone(&https_stop);
+    let https_thread = thread::spawn(move || {
+        while !https_stop_thread.load(Ordering::Relaxed) {
+            match tls_listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    if let Ok(mut conn) = rustls::ServerConnection::new(Arc::clone(&server_config))
+                        && conn.complete_io(&mut stream).is_ok()
+                    {
+                        let mut tls = rustls::Stream::new(&mut conn, &mut stream);
+                        let mut buf = [0u8; 1024];
+                        let _ = tls.read(&mut buf);
+                        let _ = tls.write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        );
+                        let _ = tls.flush();
+                        conn.send_close_notify();
+                        let _ = conn.complete_io(&mut stream);
+                    }
+                }
+                Err(err) if err.kind() == ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    let https_url = format!("https://127.0.0.1:{https_port}/mpv.7z");
+    let https_agent =
+        build_http_agent_with_roots(HttpTimeouts::total(Duration::from_secs(5)), [cert_der])
+            .expect("build trusted https agent");
+
     let exe_path = Path::new(env!("CARGO_BIN_EXE_swarmplay"));
     let ctx = DiagnoseContext {
         exe_path,
@@ -125,13 +183,18 @@ fn diagnose_clean_environment_reports_ok_without_stream_ids() {
         config: &config,
         outpace_bin_override: Some(&outpace_bin),
         mpv_bin_override: Some(&mpv_bin),
+        https_probe_url_override: Some(&https_url),
+        https_agent_override: Some(&https_agent),
         #[cfg(windows)]
         hkcu_subkey_override: Some(r"Software\SwarmplayTest\DiagnoseNonExistent"),
     };
 
     let report = run_diagnostics(&ctx);
+    https_stop.store(true, Ordering::Relaxed);
+    let _ = https_thread.join();
     let rendered = report.render();
     assert!(report.is_ok(), "expected OK diagnostics, got:\n{rendered}");
+    assert!(rendered.contains("HTTPS check (") && rendered.contains("OK (HTTP 200"));
     assert!(rendered.contains("Summary: OK"), "got:\n{rendered}");
     assert!(
         !rendered.contains("0123456789abcdef0123456789abcdef01234567"),

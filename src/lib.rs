@@ -4,6 +4,7 @@ pub mod config;
 pub mod diagnose;
 pub mod dialogs;
 pub mod engine;
+pub mod http;
 pub mod input;
 pub mod logging;
 pub mod mpv_download;
