@@ -12,6 +12,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::config::{AppConfig, AppPaths};
 use crate::engine::port::{probe_healthz_detailed, select_loopback_port};
 use crate::engine::process::{ManagedChild, build_outpace_command, resolve_outpace_binary};
+use crate::engine::state::read_engine_state;
 use crate::engine::wait_for_healthz;
 use crate::http::{HttpTimeouts, build_http_agent};
 use crate::input::mask_sensitive;
@@ -24,6 +25,38 @@ use crate::{APP_NAME, APP_VERSION};
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Describes the preferred loopback port. A port held by our own healthy engine (recorded in
+/// `engine.json`) is reported as OK rather than as a possible conflict.
+fn describe_preferred_port(preferred_port: u16, engine_state_file: &Path) -> String {
+    match TcpListener::bind((Ipv4Addr::LOCALHOST, preferred_port)) {
+        Ok(listener) => {
+            drop(listener);
+            format!("  Default port (127.0.0.1:{preferred_port}): FREE")
+        }
+        Err(err) => {
+            let health = probe_healthz_detailed(preferred_port, Duration::from_millis(250));
+            let owned_by_swarmplay = health.is_ok()
+                && matches!(
+                    read_engine_state(engine_state_file),
+                    Ok(Some(state)) if state.port == preferred_port
+                );
+            if owned_by_swarmplay {
+                format!(
+                    "  Default port (127.0.0.1:{preferred_port}): IN USE by running Swarmplay engine (OK)"
+                )
+            } else {
+                let health_hint = match health {
+                    Ok(detail) => format!("responds to /healthz: {detail}"),
+                    Err(probe_err) => format!("no /healthz response: {probe_err}"),
+                };
+                format!(
+                    "  Default port (127.0.0.1:{preferred_port}): IN USE by another program ({err}; {health_hint}); Swarmplay will use the next free port"
+                )
+            }
+        }
+    }
+}
 
 /// Inputs and test overrides for [`run_diagnostics`].
 pub struct DiagnoseContext<'a> {
@@ -193,23 +226,10 @@ pub fn run_diagnostics(ctx: &DiagnoseContext<'_>) -> DiagnoseReport {
     }
 
     // 3. Check default preferred loopback port
-    let preferred_port = ctx.config.preferred_port;
-    match TcpListener::bind((Ipv4Addr::LOCALHOST, preferred_port)) {
-        Ok(listener) => {
-            drop(listener);
-            lines.push(format!("  Default port (127.0.0.1:{preferred_port}): FREE"));
-        }
-        Err(err) => {
-            let health_hint =
-                match probe_healthz_detailed(preferred_port, Duration::from_millis(250)) {
-                    Ok(detail) => format!("responds to /healthz: {detail}"),
-                    Err(probe_err) => format!("no /healthz response: {probe_err}"),
-                };
-            lines.push(format!(
-                "  Default port (127.0.0.1:{preferred_port}): IN USE ({err}; {health_hint})"
-            ));
-        }
-    }
+    lines.push(describe_preferred_port(
+        ctx.config.preferred_port,
+        &ctx.paths.engine_state_file,
+    ));
 
     // 4. Trial Outpace launch + /healthz + clean stop
     let resolved_outpace = match ctx.outpace_bin_override {
@@ -435,5 +455,79 @@ fn format_ureq_error(err: ureq::Error, url: &str) -> String {
     match err {
         ureq::Error::Status(code, _) => format!("HTTP {code} from {url}"),
         ureq::Error::Transport(transport) => transport.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::state::{EngineState, write_engine_state_atomic};
+    use std::io::Write;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::thread;
+
+    fn spawn_healthz_server() -> (u16, Arc<AtomicBool>, thread::JoinHandle<()>) {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+        listener.set_nonblocking(true).expect("nonblocking");
+        let port = listener.local_addr().expect("addr").port();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_thread = Arc::clone(&stop);
+        let handle = thread::spawn(move || {
+            while !stop_thread.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut s, _)) => {
+                        let _ = s.set_nonblocking(false);
+                        let mut buf = [0u8; 512];
+                        let _ = s.read(&mut buf);
+                        let _ = s.write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                        );
+                    }
+                    Err(_) => thread::sleep(Duration::from_millis(5)),
+                }
+            }
+        });
+        (port, stop, handle)
+    }
+
+    #[test]
+    fn preferred_port_held_by_own_engine_is_reported_ok() {
+        let dir = std::env::temp_dir().join(format!(
+            "swarmplay-diag-port-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        fs::create_dir_all(&dir).expect("mkdir");
+        let state_file = dir.join("engine.json");
+        let (port, stop, handle) = spawn_healthz_server();
+
+        // Busy port but no engine.json -> reported as another program.
+        let other = describe_preferred_port(port, &state_file);
+        assert!(other.contains("IN USE by another program"), "{other}");
+
+        write_engine_state_atomic(
+            &state_file,
+            &EngineState {
+                pid: std::process::id(),
+                port,
+                started_at_unix: 0,
+                version: "test".into(),
+            },
+        )
+        .expect("write engine.json");
+        let own = describe_preferred_port(port, &state_file);
+        assert!(
+            own.ends_with("IN USE by running Swarmplay engine (OK)"),
+            "{own}"
+        );
+
+        stop.store(true, Ordering::Relaxed);
+        let _ = handle.join();
+        let free = describe_preferred_port(port, &state_file);
+        assert!(free.ends_with("FREE"), "{free}");
+        let _ = fs::remove_dir_all(dir);
     }
 }
