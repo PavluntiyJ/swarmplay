@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::input::mask_sensitive;
 
@@ -195,6 +195,29 @@ impl Logger {
     }
 }
 
+/// Returns `true` for high-frequency `mpv` terminal playback progress lines
+/// (`AV: 00:01:23 ...`, `(Buffering) AV: ...`, `V: ...`, `A: ...`).
+pub fn is_mpv_status_line(raw_line: &str) -> bool {
+    let mut s = raw_line.trim();
+    while s.starts_with('(') {
+        let Some((_, rest)) = s.split_once(") ") else {
+            break;
+        };
+        s = rest.trim_start();
+    }
+
+    let after_kind = s
+        .strip_prefix("AV: ")
+        .or_else(|| s.strip_prefix("V: "))
+        .or_else(|| s.strip_prefix("A: "));
+    let Some(rest) = after_kind else {
+        return false;
+    };
+
+    let bytes = rest.trim_start().as_bytes();
+    bytes.len() >= 8 && bytes[0].is_ascii_digit() && bytes[1].is_ascii_digit() && bytes[2] == b':'
+}
+
 /// Spawns a background reader thread that masks and logs each line from `reader` into `logger`.
 pub fn pipe_stream_to_logger<R: Read + Send + 'static>(
     reader: R,
@@ -212,6 +235,49 @@ pub fn pipe_stream_to_logger<R: Read + Send + 'static>(
                     let text = String::from_utf8_lossy(&raw);
                     for part in text.split('\r') {
                         logger.log_child_line(stream_tag, part);
+                    }
+                }
+            }
+        }
+    })
+}
+
+/// Spawns a background reader thread for `mpv` stdout/stderr that filters noisy periodic
+/// `AV:/V:/A:` status lines out of `mpv.log` while throttling them cleanly in debug console output.
+pub fn pipe_mpv_stream_to_logger<R: Read + Send + 'static>(
+    reader: R,
+    logger: Arc<Logger>,
+    stream_tag: &'static str,
+    debug_console: bool,
+) -> thread::JoinHandle<()> {
+    thread::spawn(move || {
+        let mut buf_reader = BufReader::new(reader);
+        let mut raw = Vec::with_capacity(256);
+        let mut last_status_echo: Option<Instant> = None;
+        loop {
+            raw.clear();
+            match buf_reader.read_until(b'\n', &mut raw) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    let text = String::from_utf8_lossy(&raw);
+                    for part in text.split('\r') {
+                        let trimmed = part.trim_end_matches(&['\r', '\n'][..]);
+                        if trimmed.trim().is_empty() {
+                            continue;
+                        }
+                        if is_mpv_status_line(trimmed) {
+                            if debug_console {
+                                let due = last_status_echo
+                                    .is_none_or(|prev| prev.elapsed() >= Duration::from_secs(5));
+                                if due {
+                                    last_status_echo = Some(Instant::now());
+                                    println!("[mpv] {}", mask_sensitive(trimmed));
+                                    let _ = io::stdout().flush();
+                                }
+                            }
+                        } else {
+                            logger.log_child_line(stream_tag, trimmed);
+                        }
                     }
                 }
             }
@@ -327,6 +393,21 @@ fn format_utc_now() -> String {
     format_unix_secs_utc(secs)
 }
 
+/// Returns current UTC timestamp formatted cleanly for filenames (`YYYYMMDD-HHMMSS`).
+pub fn format_utc_filename_now() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let days = (secs / 86_400) as i64;
+    let sod = secs % 86_400;
+    let hour = sod / 3_600;
+    let min = (sod % 3_600) / 60;
+    let sec = sod % 60;
+    let (year, month, day) = civil_from_days(days);
+    format!("{year:04}{month:02}{day:02}-{hour:02}{min:02}{sec:02}")
+}
+
 fn format_unix_secs_utc(epoch_secs: u64) -> String {
     let days = (epoch_secs / 86_400) as i64;
     let sod = epoch_secs % 86_400;
@@ -414,6 +495,44 @@ mod tests {
             assert!(!content.contains("example.com"));
         }
         assert!(current.contains("0123...4567") || rotated_1.contains("0123...4567"));
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn mpv_stream_pipe_filters_status_lines_from_log_file() {
+        let dir = unique_temp_dir("mpv-filter");
+        let log_path = dir.join("mpv.log");
+        let logger =
+            Arc::new(Logger::with_limits(log_path.clone(), 1024 * 1024, 3).expect("logger"));
+
+        assert!(is_mpv_status_line(
+            "AV: 00:01:23 / 00:05:00 (28%) A-V:  0.002 Dropped: 0/0 Cache: 10s/15MB"
+        ));
+        assert!(is_mpv_status_line(
+            "(Buffering) AV: 00:00:02 A-V: 0.000 Cache: 1s"
+        ));
+        assert!(is_mpv_status_line("V: 00:00:10"));
+        assert!(!is_mpv_status_line(
+            "[swarmplay_status] [stats] dropped_vo=0 dropped_dec=0"
+        ));
+
+        let payload = concat!(
+            "AV: 00:00:01 A-V:  0.000 Dropped: 0 Cache: 5s\r",
+            "(Buffering) AV: 00:00:02 A-V:  0.010 Cache: 1s\r",
+            "[swarmplay_status] [stats] dropped_vo=0 dropped_dec=0 hwdec=d3d11va\n",
+            "icy-title: Synthetic Channel HD\n"
+        );
+        let handle =
+            pipe_mpv_stream_to_logger(io::Cursor::new(payload.as_bytes()), logger, "stdout", false);
+        handle.join().expect("reader finished");
+
+        let logged = fs::read_to_string(&log_path).expect("read mpv.log");
+        assert!(!logged.contains("AV: 00:00:01"));
+        assert!(!logged.contains("AV: 00:00:02"));
+        assert!(logged.contains("[stats] dropped_vo=0"));
+        assert!(logged.contains("icy-title: <redacted>"));
+        assert!(!logged.contains("Synthetic Channel HD"));
 
         let _ = fs::remove_dir_all(dir);
     }

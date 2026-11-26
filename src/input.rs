@@ -366,7 +366,9 @@ fn strip_fragment(s: &str) -> &str {
 }
 
 fn strip_prefix_ignore_ascii_case<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
-    if s.len() >= prefix.len() && s[..prefix.len()].eq_ignore_ascii_case(prefix) {
+    // Compare raw bytes so a non-ASCII `s` is never sliced inside a UTF-8 sequence.
+    // A successful match against an ASCII `prefix` always ends on a char boundary.
+    if starts_with_ignore_ascii_case(s, prefix) {
         Some(&s[prefix.len()..])
     } else {
         None
@@ -401,11 +403,13 @@ fn is_safe_uri_byte(b: u8) -> bool {
         )
 }
 
-/// Masks sensitive stream identifiers (40-hex tokens) and `url=` / `magnet=`
-/// query parameter values so they never leak verbatim into logs.
+/// Masks sensitive stream identifiers (40-hex tokens), `url=` / `magnet=` / `dn=` query
+/// parameter values, and stream/channel titles or categories so they never leak into logs.
 pub fn mask_sensitive(input: &str) -> String {
     let redacted_params = mask_sensitive_query_params(input);
-    mask_hex40_tokens(&redacted_params)
+    let redacted_json = mask_json_metadata(&redacted_params);
+    let redacted_lines = mask_plain_metadata(&redacted_json);
+    mask_hex40_tokens(&redacted_lines)
 }
 
 fn mask_sensitive_query_params(input: &str) -> String {
@@ -422,6 +426,8 @@ fn mask_sensitive_query_params(input: &str) -> String {
                 Some(4)
             } else if starts_with_ignore_ascii_case(&input[idx..], "magnet=") {
                 Some(7)
+            } else if starts_with_ignore_ascii_case(&input[idx..], "dn=") {
+                Some(3)
             } else {
                 None
             }
@@ -446,6 +452,266 @@ fn mask_sensitive_query_params(input: &str) -> String {
     }
 
     out
+}
+
+fn is_redacted_metadata_json_key(key: &str) -> bool {
+    matches!(
+        key.to_ascii_lowercase().as_str(),
+        "title"
+            | "icy_name"
+            | "icy-name"
+            | "icy_title"
+            | "icy-title"
+            | "media_title"
+            | "media-title"
+            | "channel"
+            | "channel_name"
+            | "stream_name"
+            | "stream_title"
+            | "categories"
+    )
+}
+
+fn parse_json_string_end(input: &str, open_quote_idx: usize) -> Option<usize> {
+    let mut i = open_quote_idx + 1;
+    let bytes = input.as_bytes();
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 2,
+            b'"' => return Some(i),
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+fn skip_ascii_ws(input: &str, mut idx: usize) -> usize {
+    let bytes = input.as_bytes();
+    while idx < bytes.len() && bytes[idx].is_ascii_whitespace() {
+        idx += 1;
+    }
+    idx
+}
+
+fn parse_json_array_end(input: &str, open_bracket_idx: usize) -> Option<usize> {
+    let mut i = open_bracket_idx + 1;
+    let bytes = input.as_bytes();
+    let mut depth = 1usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' => {
+                i = parse_json_string_end(input, i)? + 1;
+            }
+            b'[' => {
+                depth += 1;
+                i += 1;
+            }
+            b']' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+fn mask_json_metadata(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let bytes = input.as_bytes();
+    let mut idx = 0usize;
+
+    while idx < bytes.len() {
+        if bytes[idx] == b'"'
+            && let Some(key_close) = parse_json_string_end(input, idx)
+        {
+            let key = &input[idx + 1..key_close];
+            let after_key = skip_ascii_ws(input, key_close + 1);
+            if bytes.get(after_key) == Some(&b':') && is_redacted_metadata_json_key(key) {
+                let val_start = skip_ascii_ws(input, after_key + 1);
+                if key.eq_ignore_ascii_case("categories")
+                    && bytes.get(val_start) == Some(&b'[')
+                    && let Some(arr_end) = parse_json_array_end(input, val_start)
+                {
+                    out.push_str(&input[idx..val_start]);
+                    let inner = input[val_start + 1..arr_end].trim();
+                    if inner.is_empty() {
+                        out.push_str("[]");
+                    } else {
+                        out.push_str(r#"["<redacted>"]"#);
+                    }
+                    idx = arr_end + 1;
+                    continue;
+                }
+                if bytes.get(val_start) == Some(&b'"')
+                    && let Some(val_end) = parse_json_string_end(input, val_start)
+                {
+                    out.push_str(&input[idx..val_start]);
+                    out.push_str(r#""<redacted>""#);
+                    idx = val_end + 1;
+                    continue;
+                }
+            }
+            out.push_str(&input[idx..=key_close]);
+            idx = key_close + 1;
+            continue;
+        }
+        let ch = input[idx..].chars().next().expect("valid utf-8 boundary");
+        out.push(ch);
+        idx += ch.len_utf8();
+    }
+
+    out
+}
+
+fn mask_plain_metadata(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for chunk in input.split_inclusive('\n') {
+        let (line, newline) = match chunk.strip_suffix('\n') {
+            Some(stripped) => (stripped, "\n"),
+            None => (chunk, ""),
+        };
+        let (line_no_cr, cr) = match line.strip_suffix('\r') {
+            Some(stripped) => (stripped, "\r"),
+            None => (line, ""),
+        };
+        out.push_str(&mask_plain_line(line_no_cr));
+        out.push_str(cr);
+        out.push_str(newline);
+    }
+    out
+}
+
+fn mask_plain_line(line: &str) -> String {
+    let mut current = line.to_owned();
+
+    // Redact whole-line header/tag formats such as `icy-title: Name` or ` media-title: Name`.
+    for prefix in [
+        "icy-title:",
+        "icy_title:",
+        "icy-name:",
+        "icy_name:",
+        "media-title:",
+        "media_title:",
+        "stream-title:",
+        "stream_title:",
+        "stream-name:",
+        "stream_name:",
+        "channel-name:",
+        "channel_name:",
+    ] {
+        current = redact_rest_after_label(&current, prefix, |prev| {
+            prev.is_ascii_whitespace() || matches!(prev, b'[' | b']' | b':' | b',')
+        });
+    }
+
+    // mpv `File tags:` emits ` Title: Channel Name`; once written to a log file the line is
+    // prefixed (`[ts] [stdout]  Title: ...`), so match any whitespace-preceded `title:`.
+    // `-title:` / `_title:` forms were handled above (`-`/`_` are not whitespace).
+    current = redact_rest_after_label(&current, "title:", |prev| prev.is_ascii_whitespace());
+
+    // Redact inline `title=...`, `channel=...`, `categories=[...]` while preserving `--title=Swarmplay`.
+    let mut result = String::with_capacity(current.len());
+    let bytes = current.as_bytes();
+    let mut idx = 0usize;
+    while idx < bytes.len() {
+        let boundary_ok = idx == 0
+            || bytes[idx - 1].is_ascii_whitespace()
+            || matches!(bytes[idx - 1], b',' | b'(' | b'[' | b';');
+        if boundary_ok {
+            let mut replaced = false;
+            for key in [
+                "title=",
+                "media_title=",
+                "media-title=",
+                "channel_name=",
+                "stream_name=",
+            ] {
+                if starts_with_ignore_ascii_case(&current[idx..], key) {
+                    let val_start = idx + key.len();
+                    if key.eq_ignore_ascii_case("title=")
+                        && current[val_start..].starts_with("Swarmplay")
+                    {
+                        break;
+                    }
+                    result.push_str(&current[idx..val_start]);
+                    if bytes.get(val_start) == Some(&b'"')
+                        && let Some(val_end) = parse_json_string_end(&current, val_start)
+                    {
+                        result.push_str(r#""<redacted>""#);
+                        idx = val_end + 1;
+                    } else {
+                        result.push_str("<redacted>");
+                        idx = val_start;
+                        while idx < bytes.len() && !bytes[idx].is_ascii_whitespace() {
+                            idx += 1;
+                        }
+                    }
+                    replaced = true;
+                    break;
+                }
+            }
+            if replaced {
+                continue;
+            }
+            if starts_with_ignore_ascii_case(&current[idx..], "categories=") {
+                let val_start = idx + "categories=".len();
+                result.push_str(&current[idx..val_start]);
+                if bytes.get(val_start) == Some(&b'[')
+                    && let Some(arr_end) = parse_json_array_end(&current, val_start)
+                {
+                    result.push_str("[<redacted>]");
+                    idx = arr_end + 1;
+                } else {
+                    result.push_str("<redacted>");
+                    idx = val_start;
+                    while idx < bytes.len() && !bytes[idx].is_ascii_whitespace() {
+                        idx += 1;
+                    }
+                }
+                continue;
+            }
+        }
+        let ch = current[idx..].chars().next().expect("valid utf-8 boundary");
+        result.push(ch);
+        idx += ch.len_utf8();
+    }
+
+    result
+}
+
+/// Replaces everything after the first boundary-qualified occurrence of the ASCII `label`
+/// with ` <redacted>`. `boundary` receives the byte preceding the match (a match at index 0
+/// always qualifies). Values that start with `Swarmplay` (our own window title) are kept.
+fn redact_rest_after_label(line: &str, label: &str, boundary: impl Fn(u8) -> bool) -> String {
+    let bytes = line.as_bytes();
+    let mut search_from = 0usize;
+    while let Some(rel) = find_ascii_case_insensitive(&line[search_from..], label) {
+        let pos = search_from + rel;
+        let end = pos + label.len(); // ASCII match => char boundary
+        if pos == 0 || boundary(bytes[pos - 1]) {
+            if line[end..].trim_start().starts_with("Swarmplay") {
+                return line.to_owned();
+            }
+            return format!("{} <redacted>", &line[..end]);
+        }
+        search_from = end;
+    }
+    line.to_owned()
+}
+
+fn find_ascii_case_insensitive(haystack: &str, needle: &str) -> Option<usize> {
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return None;
+    }
+    // Byte-wise search: `needle` is ASCII, so a match starts and ends on char boundaries.
+    haystack
+        .as_bytes()
+        .windows(needle.len())
+        .position(|window| window.eq_ignore_ascii_case(needle.as_bytes()))
 }
 
 fn mask_hex40_tokens(input: &str) -> String {
@@ -477,8 +743,12 @@ fn mask_hex40_tokens(input: &str) -> String {
     out
 }
 
+/// ASCII case-insensitive prefix check that never slices `haystack` by a byte index,
+/// so it is safe on arbitrary UTF-8 (Cyrillic titles, `©` in `mpv --version`, emoji).
 fn starts_with_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
-    haystack.len() >= needle.len() && haystack[..needle.len()].eq_ignore_ascii_case(needle)
+    let hay = haystack.as_bytes();
+    let pat = needle.as_bytes();
+    hay.len() >= pat.len() && hay[..pat.len()].eq_ignore_ascii_case(pat)
 }
 
 #[cfg(test)]
@@ -651,5 +921,148 @@ mod tests {
         // 64-hex SHA-256 digests are not truncated as 40-hex stream IDs.
         let sha256 = "e8ca0d7931149bb4412fad5efc65decc81f46b31d030c85a222012068a4f5a4a";
         assert_eq!(mask_sensitive(sha256), sha256);
+    }
+
+    #[test]
+    fn ascii_case_helpers_are_safe_on_multibyte_text() {
+        // `©` is two bytes; byte index 11 falls inside it (the original panic).
+        let copyright = "mpv v0.40 ©2000-2026 mpv/MPlayer/mplayer2 projects";
+        assert!(!starts_with_ignore_ascii_case(copyright, "mpv v0.40 ©X"));
+        assert!(starts_with_ignore_ascii_case(copyright, "MPV V0.40 "));
+        assert!(!starts_with_ignore_ascii_case("©", "title:"));
+        assert!(!starts_with_ignore_ascii_case("Кан", "url="));
+        assert_eq!(
+            find_ascii_case_insensitive("Канал ICY-TITLE: x", "icy-title:"),
+            Some(11)
+        );
+        assert_eq!(find_ascii_case_insensitive("🎥🎥🎥", "title:"), None);
+        assert_eq!(find_ascii_case_insensitive("é", "title:"), None);
+        assert_eq!(
+            strip_prefix_ignore_ascii_case("ACESTREAM:Ж", "acestream:"),
+            Some("Ж")
+        );
+        assert_eq!(strip_prefix_ignore_ascii_case("Ж", "a"), None);
+        assert_eq!(
+            strip_prefix_ignore_ascii_case("аcestream:", "acestream:"),
+            None
+        );
+    }
+
+    #[test]
+    fn mask_sensitive_never_panics_on_non_ascii_text() {
+        let samples = [
+            "mpv v0.40.0-dev Copyright © 2000-2026 mpv/MPlayer/mplayer2 projects",
+            "©",
+            "a©",
+            "Синтетический канал — тест 🎥 ✓",
+            "🎥🎥 url=🎥 magnet=© dn=Ж title=Ж categories=[Ж]",
+            "\"title\":\"Ж\u{301}\\\"🎥\" \"categories\":[\"©\"]",
+            "\"title\": \"unterminated ©",
+            "icy-title:🎥",
+            " Title:©",
+            "ж\r\nicy-name: Канал\r\n©\n",
+        ];
+        for sample in samples {
+            let masked = mask_sensitive(sample);
+            assert!(!masked.is_empty() || sample.is_empty());
+        }
+        // Every possible prefix of a mixed string (cuts at every char boundary).
+        let mixed = "©Кан title=Ж 🎥 0123456789abcdef0123456789abcdef01234567é";
+        for (cut, _) in mixed.char_indices() {
+            let _ = mask_sensitive(&mixed[..cut]);
+            let _ = mask_sensitive(&mixed[cut..]);
+        }
+    }
+
+    #[test]
+    fn mask_sensitive_masks_hex40_adjacent_to_non_ascii() {
+        let cases = [
+            format!("Канал{SAMPLE_HEX_LOWER}Канал"),
+            format!("©{SAMPLE_HEX_LOWER}©"),
+            format!("🎥{SAMPLE_HEX_UPPER}🎥"),
+            format!("поток «{SAMPLE_HEX_LOWER}» ✓"),
+            format!("é/streams/ace/{SAMPLE_HEX_LOWER}/status"),
+        ];
+        for case in &cases {
+            let masked = mask_sensitive(case);
+            assert!(!masked.contains(SAMPLE_HEX_LOWER), "leaked: {masked}");
+            assert!(!masked.contains(SAMPLE_HEX_UPPER), "leaked: {masked}");
+            assert!(masked.contains("..."), "not masked: {masked}");
+        }
+        assert_eq!(
+            mask_sensitive(&format!("Канал {SAMPLE_HEX_LOWER} ©")),
+            "Канал 0123...4567 ©"
+        );
+    }
+
+    #[test]
+    fn mask_sensitive_redacts_cyrillic_and_emoji_titles() {
+        let json = r#"{"phase":"playing","metadata":{"title":"Синтетический канал 🎥","categories":["новости","©"]}}"#;
+        let masked = mask_sensitive(json);
+        assert!(!masked.contains("Синтетический"));
+        assert!(!masked.contains("новости"));
+        assert!(masked.contains(r#""title":"<redacted>""#));
+        assert!(masked.contains(r#""categories":["<redacted>"]"#));
+
+        let lines = "[ffmpeg] icy-title: Синтетический канал ©\n  Title: Канал 🎥\nmedia-title: Тест\nstarting title=\"Канал ✓\" categories=[\"спорт\"]";
+        let masked = mask_sensitive(lines);
+        for leaked in ["Синтетический", "Канал", "Тест", "спорт", "🎥", "✓"]
+        {
+            assert!(!masked.contains(leaked), "leaked {leaked}: {masked}");
+        }
+        assert!(masked.contains("icy-title: <redacted>"));
+    }
+
+    #[test]
+    fn parse_rejects_non_ascii_input_without_panicking() {
+        let inputs = [
+            "©".to_owned(),
+            "acestream://©".to_owned(),
+            "acestream://Канал".to_owned(),
+            format!("acestream://{SAMPLE_HEX_LOWER}©"),
+            format!("acestream://{SAMPLE_HEX_LOWER}?index=0&title=Канал"),
+            format!("acestream:?content_id={SAMPLE_HEX_LOWER}🎥"),
+            "acestream:?url=https://example.invalid/Канал.acelive".to_owned(),
+            "magnet:?xt=urn:btih:©".to_owned(),
+            "аcestream://x".to_owned(), // Cyrillic `а` in the scheme
+            format!("{SAMPLE_HEX_LOWER}é"),
+            "🎥".repeat(100),
+        ];
+        for input in &inputs {
+            assert!(
+                parse_playback_input(input).is_err(),
+                "non-ASCII input unexpectedly accepted: {}",
+                mask_sensitive(input)
+            );
+        }
+    }
+
+    #[test]
+    fn mask_sensitive_redacts_stream_titles_and_categories_everywhere() {
+        let json_status = r#"HTTP 200: {"network":"ace","id":"cid:0123456789abcdef0123456789abcdef01234567","phase":"playing","peers":4,"metadata":{"title":"Synthetic Channel HD","bitrate":2450000,"categories":["sports","live"]}}"#;
+        let masked_json = mask_sensitive(json_status);
+        assert!(!masked_json.contains("Synthetic Channel HD"));
+        assert!(!masked_json.contains("sports"));
+        assert!(!masked_json.contains("0123456789abcdef0123456789abcdef01234567"));
+        assert!(masked_json.contains(r#""title":"<redacted>""#));
+        assert!(masked_json.contains(r#""categories":["<redacted>"]"#));
+        assert!(masked_json.contains(r#""phase":"playing""#));
+        assert!(masked_json.contains(r#""peers":4"#));
+
+        let mpv_lines = "[ffmpeg] icy-title: Synthetic Channel HD\n File tags:\n  Title: Synthetic Channel HD\nmedia-title: Synthetic Channel HD\n--title=Swarmplay";
+        let masked_mpv = mask_sensitive(mpv_lines);
+        assert!(!masked_mpv.contains("Synthetic Channel HD"));
+        assert!(masked_mpv.contains("icy-title: <redacted>"));
+        assert!(masked_mpv.contains("Title: <redacted>"));
+        assert!(masked_mpv.contains("media-title: <redacted>"));
+        assert!(masked_mpv.contains("--title=Swarmplay"));
+
+        let outpace_line =
+            r#"starting stream title="Synthetic Channel HD" categories=["news","hd"]"#;
+        let masked_outpace = mask_sensitive(outpace_line);
+        assert!(!masked_outpace.contains("Synthetic Channel HD"));
+        assert!(!masked_outpace.contains("news"));
+        assert!(masked_outpace.contains(r#"title="<redacted>""#));
+        assert!(masked_outpace.contains("categories=[<redacted>]"));
     }
 }
