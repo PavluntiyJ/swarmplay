@@ -2,6 +2,7 @@
 
 pub mod config;
 pub mod dialogs;
+pub mod engine;
 pub mod input;
 pub mod logging;
 pub mod update_check;
