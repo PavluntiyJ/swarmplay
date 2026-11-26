@@ -615,6 +615,8 @@ fn run_player_window(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("Failed to launch mpv ({}): {e}", mpv_bin.display()))?;
+    // Swarmplay icon on mpv's window and taskbar button (Windows) while mpv runs.
+    let window_icon = player::window_icon::WindowIconGuard::start(child.id());
 
     let mut mpv_readers = Vec::new();
     if let Some(stdout) = child.stdout.take() {
@@ -642,6 +644,7 @@ fn run_player_window(
     let status = child
         .wait()
         .map_err(|e| format!("Failed waiting for mpv exit: {e}"))?;
+    drop(window_icon);
     drop(status_monitor);
     for reader in mpv_readers {
         let _ = reader.join();

@@ -276,10 +276,28 @@ pub fn try_handoff(
 /// the launcher qualifies because the browser starts it in response to the user's click.
 #[cfg(windows)]
 pub fn bring_window_to_front(pid: u32) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindow,
+    };
+
+    let Some(hwnd) = find_main_window(pid) else {
+        return false;
+    };
+    // Safety: `hwnd` is a live top-level window handle owned by `pid`.
+    unsafe {
+        if IsIconic(hwnd) != 0 {
+            ShowWindow(hwnd, SW_RESTORE);
+        }
+        SetForegroundWindow(hwnd) != 0
+    }
+}
+
+/// First visible, unowned top-level window of process `pid` (mpv's player window).
+#[cfg(windows)]
+pub(crate) fn find_main_window(pid: u32) -> Option<windows_sys::Win32::Foundation::HWND> {
     use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GW_OWNER, GetWindow, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
-        SW_RESTORE, SetForegroundWindow, ShowWindow,
+        EnumWindows, GW_OWNER, GetWindow, GetWindowThreadProcessId, IsWindowVisible,
     };
 
     struct Search {
@@ -309,16 +327,7 @@ pub fn bring_window_to_front(pid: u32) -> bool {
     };
     // Safety: `visit` only dereferences `lparam` as the `Search` that lives for this call.
     unsafe { EnumWindows(Some(visit), &mut search as *mut Search as LPARAM) };
-    if search.found.is_null() {
-        return false;
-    }
-    // Safety: `search.found` is a live top-level window handle owned by `pid`.
-    unsafe {
-        if IsIconic(search.found) != 0 {
-            ShowWindow(search.found, SW_RESTORE);
-        }
-        SetForegroundWindow(search.found) != 0
-    }
+    (!search.found.is_null()).then_some(search.found)
 }
 
 /// Window focusing is left to the window manager outside Windows.

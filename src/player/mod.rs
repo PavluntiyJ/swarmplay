@@ -6,6 +6,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 pub mod single_window;
+pub mod window_icon;
 
 /// Resolved `mpv` executable and programmatic argument vector ready for spawning.
 #[derive(Debug, Clone, PartialEq, Eq)]

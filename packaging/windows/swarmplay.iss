@@ -75,6 +75,9 @@ ChangesAssociations=yes
 CloseApplications=yes
 UninstallDisplayName=Swarmplay
 UninstallDisplayIcon={app}\swarmplay.exe
+; Icon of setup.exe and of the uninstaller it writes (unins000.exe). Generated, together with
+; the icon embedded in swarmplay.exe, by scripts/generate-icons.py.
+SetupIconFile=..\..\assets\icon\swarmplay.ico
 
 [Languages]
 ; The first entry is the fallback when the Windows UI language has no match.
@@ -114,8 +117,9 @@ Source: "{#StageDir}\mpv-config\*"; DestDir: "{app}\mpv-config"; Flags: ignoreve
 
 [Icons]
 ; No Parameters: swarmplay.exe without a link opens (or focuses) the player window.
-Name: "{autoprograms}\Swarmplay"; Filename: "{app}\swarmplay.exe"; WorkingDir: "{app}"; Comment: "Swarmplay player"
-Name: "{autodesktop}\Swarmplay"; Filename: "{app}\swarmplay.exe"; WorkingDir: "{app}"; Comment: "Swarmplay player"; Tasks: desktopicon
+; The icon is the one embedded in swarmplay.exe (first icon group, index 0).
+Name: "{autoprograms}\Swarmplay"; Filename: "{app}\swarmplay.exe"; WorkingDir: "{app}"; IconFilename: "{app}\swarmplay.exe"; IconIndex: 0; Comment: "Swarmplay player"
+Name: "{autodesktop}\Swarmplay"; Filename: "{app}\swarmplay.exe"; WorkingDir: "{app}"; IconFilename: "{app}\swarmplay.exe"; IconIndex: 0; Comment: "Swarmplay player"; Tasks: desktopicon
 
 [Run]
 ; Same registration code as the portable build (HKCU\Software\Classes, ownership marker).
