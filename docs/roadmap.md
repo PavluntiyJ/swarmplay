@@ -4,10 +4,9 @@ Items below track pre-release Windows installer verification before `v0.1.0` and
 
 ## 0. Pre-Release (Before v0.1.0 Release)
 
-- Finalize the Windows installer decision in [ADR 0001](adr/0001-windows-installer.md) after portable testing in Windows Sandbox.
-- Build the Windows installer (`swarmplay-<version>-windows-x64-setup.exe`) and verify install, `mpv` download/SHA-256 check, `acestream://` browser launch, upgrade-in-place, and full uninstall cleanup inside **Windows Sandbox**.
+- ~~Finalize the Windows installer decision in [ADR 0001](adr/0001-windows-installer.md) after portable testing in Windows Sandbox~~ (done: Accepted, implemented with Inno Setup 7.1.1).
+- ~~Build the Windows installer (`swarmplay-<version>-windows-x64-setup.exe`) and verify install, `mpv` download/SHA-256 check, `acestream://` browser launch, upgrade-in-place, and full uninstall cleanup inside **Windows Sandbox**~~ (done: verified install, `mpv` download/SHA-256, `acestream://` launch, upgrade, and uninstall; rebuilt with application icons for final visual check).
 - ~~Add Russian localization to the Windows installer~~ (done: `Russian.isl` + localized `[CustomMessages]`, selected automatically from the Windows UI language).
-- Russian translation of the remaining player texts: the waiting hint, paste errors, and the Swarmplay menu are translated (`TEXTS` in `swarmplay_status.lua`); the connection/reconnect status lines and engine error messages in the overlay, and the native dialogs of the launcher (first-run question, errors), are still English only.
 
 ## 1. Local `.acelive` / `.torrent` Transport File Double-Click Support (Deferred)
 
@@ -32,3 +31,7 @@ Items below track pre-release Windows installer verification before `v0.1.0` and
 
 - Apply for free open-source Windows code signing (e.g., SignPath Foundation) once releases stabilize.
 - Publish a `winget` community manifest for Windows after `v0.1.x` stabilizes.
+
+## 6. Remaining Localization (Deferred)
+
+- Russian translation of the remaining player texts is out of scope for `v0.1`: the waiting hint, paste errors, and the Swarmplay menu are already translated (`TEXTS` in `assets/mpv-config/scripts/swarmplay_status.lua`), while the connection/reconnect status lines and engine error messages in the overlay and the native launcher dialogs (`src/main.rs`, `src/dialogs.rs`, `src/mpv_download.rs`) remain English-only.
