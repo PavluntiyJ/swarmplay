@@ -32,6 +32,9 @@ pub struct AppConfig {
     pub grace_period_secs: u64,
     /// Whether to perform a non-blocking GitHub release check on startup.
     pub check_for_updates: bool,
+    /// Open every link in its own `mpv` window. `false` (default) reuses one window: a new
+    /// link replaces the current stream through mpv JSON IPC, like a classic single-window player.
+    pub multi_window: bool,
 }
 
 impl Default for AppConfig {
@@ -44,6 +47,7 @@ impl Default for AppConfig {
             preferred_port: DEFAULT_PREFERRED_PORT,
             grace_period_secs: DEFAULT_GRACE_PERIOD_SECS,
             check_for_updates: true,
+            multi_window: false,
         }
     }
 }
@@ -299,6 +303,7 @@ mod tests {
         assert_eq!(cfg.preferred_port, 16878);
         assert_eq!(cfg.grace_period_secs, 15);
         assert!(cfg.check_for_updates);
+        assert!(!cfg.multi_window);
     }
 
     #[test]
@@ -313,6 +318,7 @@ mod tests {
             preferred_port: 16880,
             grace_period_secs: 30,
             check_for_updates: false,
+            multi_window: true,
         };
 
         original.save(&paths).expect("save config");

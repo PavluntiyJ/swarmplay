@@ -21,9 +21,13 @@ local opts = {
 }
 options.read_options(opts, "swarmplay")
 
--- Exit cleanly when invoked without a Swarmplay status URL.
-if not opts.status_url or opts.status_url == "" then
+-- Not launched by Swarmplay (no engine URLs at all): stay out of the way.
+if (not opts.status_url or opts.status_url == "") and (not opts.reopen_url or opts.reopen_url == "") then
     return
+end
+
+local function has_status_url()
+    return opts.status_url ~= nil and opts.status_url ~= ""
 end
 
 local ERROR_MESSAGES = {
@@ -78,6 +82,23 @@ local initial_stream_url = nil
 local retry_bindings_active = false
 local stall_started = nil
 local stall_timer = nil
+-- Start of the current visible wait (stall or reconnect), shown as "... 45 s" in the overlay.
+local waiting_since = nil
+-- Bumped on every stream switch so late HTTP callbacks for the previous stream are ignored.
+local generation = 0
+
+local function waiting_seconds()
+    local since = waiting_since or reconnect_started or mp.get_time()
+    return math.max(0, math.floor(mp.get_time() - since))
+end
+
+local function waiting_text()
+    return string.format(
+        "Stream interrupted, waiting for data... %d s, peers: %d",
+        waiting_seconds(),
+        last_known_peers
+    )
+end
 
 local function get_reopen_url()
     if opts.reopen_url and opts.reopen_url ~= "" then
@@ -266,6 +287,8 @@ local function enter_reconnecting(reason, reopen_immediately)
     if first_transition then
         state = "reconnecting"
         reconnect_started = mp.get_time()
+        -- Keep counting from the start of a stall so the visible wait time never jumps back.
+        waiting_since = stall_started or waiting_since or reconnect_started
         stall_started = nil
         schedule_polling(POLL_INTERVAL_SECS)
         mp.msg.info(string.format("[reconnect] %s (peers=%d)", reason, last_known_peers))
@@ -273,7 +296,7 @@ local function enter_reconnecting(reason, reopen_immediately)
     -- Only the first drop reopens immediately; repeated end-file/eof events while already
     -- reconnecting (e.g. the engine refusing the URL instantly) honor RETRY_INTERVAL_SECS.
     reopen_immediately = reopen_immediately and first_transition
-    show_status(string.format("Stream interrupted, waiting for data... peers: %d", last_known_peers), false)
+    show_status(waiting_text(), false)
     if reconnect_started and (mp.get_time() - reconnect_started) >= RECONNECT_TIMEOUT_SECS then
         give_up("Stream timed out while waiting for data.")
         return
@@ -283,7 +306,7 @@ end
 
 local function waiting_label()
     if state == "reconnecting" then
-        return "Stream interrupted, waiting for data..."
+        return string.format("Stream interrupted, waiting for data... %d s,", waiting_seconds())
     end
     return "Connecting..."
 end
@@ -437,18 +460,29 @@ function poll_status()
     if state == "playing" and not saw_active_status then
         return
     end
+    if not has_status_url() then
+        -- Compat streams without a stat_url: no engine status to poll, but keep the overlay
+        -- clock ticking and keep retrying within the reconnect window.
+        if state == "reconnecting" then
+            show_status(waiting_text(), false)
+            check_startup_or_reconnect_timeout()
+            trigger_reopen("no status url", false)
+        end
+        return
+    end
 
     poll_in_flight = true
+    local poll_generation = generation
     run_curl_async(opts.status_url, function(success, result, _err)
         poll_in_flight = false
-        if shutting_down or state == "failed" then
+        if shutting_down or state == "failed" or poll_generation ~= generation then
             return
         end
 
         if not success or not result or result.status ~= 0 then
             if state == "connecting" and not engine_healthy and opts.health_url and opts.health_url ~= "" then
                 run_curl_async(opts.health_url, function(h_ok, h_res, _h_err)
-                    if shutting_down or state ~= "connecting" then
+                    if shutting_down or state ~= "connecting" or poll_generation ~= generation then
                         return
                     end
                     if h_ok and h_res and h_res.status == 0 then
@@ -483,7 +517,7 @@ function poll_status()
                 if reconnect_started and (mp.get_time() - reconnect_started) >= RECONNECT_TIMEOUT_SECS then
                     give_up("Stream session closed and did not recover.")
                 else
-                    show_status(string.format("Stream interrupted, waiting for data... peers: %d", last_known_peers), false)
+                    show_status(waiting_text(), false)
                     trigger_reopen("status 404", false)
                 end
             else
@@ -533,6 +567,7 @@ local function mark_playing()
     end
     state = "playing"
     reconnect_started = nil
+    waiting_since = nil
     remove_retry_bindings()
     clear_overlay()
     if was_reconnecting then
@@ -596,15 +631,19 @@ local function check_stall()
     end
     local stalled_for = mp.get_time() - stall_started
     if stalled_for >= STALL_REOPEN_SECS then
+        -- Carry the stall start over so the overlay keeps counting instead of resetting.
+        local stalled_since = stall_started
         stop_stall_timer()
+        waiting_since = stalled_since
         enter_reconnecting(string.format("stalled %.0fs in paused-for-cache", stalled_for), true)
         return
     end
     if stalled_for >= STALL_OVERLAY_SECS then
         -- Bypass show_status(): it intentionally clears non-error text while `playing`.
+        waiting_since = stall_started
         overlay.data = string.format(
             "{\\an7\\pos(32,28)\\fs24\\bord2\\shad1\\c&HFFFFFF&\\3c&H101010&}%s",
-            ass_escape(string.format("Stream interrupted, waiting for data... peers: %d", last_known_peers))
+            ass_escape(waiting_text())
         )
         overlay:update()
     end
@@ -621,6 +660,7 @@ local function on_paused_for_cache(_name, buffering)
     elseif not now_buffering and last_paused_for_cache then
         stop_stall_timer()
         if state == "playing" then
+            waiting_since = nil
             clear_overlay()
         end
     end
@@ -662,6 +702,50 @@ local function cleanup()
     clear_overlay()
 end
 
+-- Expose the engine URL being served so a later launcher can close the previous engine session
+-- even while mpv idles between reconnect attempts (`path` is unset then). Requires mpv >= 0.36.
+function publish_current_stream(url)
+    pcall(mp.set_property_native, "user-data/swarmplay/stream_url", url or "")
+end
+
+-- Single-window mode: a second `swarmplay <link>` launcher sends
+--   script-message-to swarmplay_status swarmplay-switch <stream> <status> <reopen> <health> <api_mode>
+-- over mpv's JSON IPC. Reset all per-stream state, then replace the playing file.
+local function on_switch(stream_url, status_url, reopen_url, health_url, api_mode)
+    if shutting_down or not stream_url or stream_url == "" then
+        return
+    end
+    generation = generation + 1
+    mp.msg.info("[switch] replacing stream in the existing window")
+    opts.status_url = status_url or ""
+    opts.reopen_url = reopen_url or ""
+    if health_url and health_url ~= "" then
+        opts.health_url = health_url
+    end
+    opts.api_mode = (api_mode == "compat") and "compat" or "native"
+
+    stop_stall_timer()
+    remove_retry_bindings()
+    state = "connecting"
+    start_time = mp.get_time()
+    reconnect_started = nil
+    waiting_since = nil
+    last_reopen_at = 0
+    engine_healthy = not has_status_url()
+    saw_active_status = false
+    poll_in_flight = false
+    last_known_peers = 0
+    last_paused_for_cache = false
+    initial_stream_url = stream_url
+    publish_current_stream(stream_url)
+
+    show_status("Connecting... peers: 0", false)
+    schedule_polling(POLL_INTERVAL_SECS)
+    mp.commandv("loadfile", stream_url, "replace")
+    mp.set_property_bool("pause", false)
+end
+
+mp.register_script_message("swarmplay-switch", on_switch)
 mp.register_event("file-loaded", on_file_loaded)
 mp.register_event("playback-restart", on_playback_restart)
 mp.register_event("end-file", on_end_file)
@@ -674,6 +758,10 @@ if DEBUG_ENABLED then
     stats_timer = mp.add_periodic_timer(STATS_INTERVAL_SECS, log_debug_stats)
 end
 
+-- The launcher verified /healthz before starting mpv; without a status URL there is nothing
+-- else to wait for, so never trip the "engine failed to start" startup timeout.
+engine_healthy = not has_status_url()
+publish_current_stream(opts.reopen_url)
 show_status("Connecting... peers: 0", false)
 schedule_polling(POLL_INTERVAL_SECS)
 poll_status()

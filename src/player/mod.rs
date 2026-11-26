@@ -5,6 +5,8 @@ use std::error::Error;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+pub mod single_window;
+
 /// Resolved `mpv` executable and programmatic argument vector ready for spawning.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MpvInvocation {

@@ -41,5 +41,6 @@ To keep Swarmplay resilient across upstream updates, interactions with Outpace a
 4. **Status & error reporting**: `GET /streams/ace/<selector>/status` (and compat `stat_url`) JSON fields (`phase`, `error.code`, `peers`, `buffer_ms`, `bitrate`, `metadata.title`) and HTTP error responses (`404`, `422`, `503`).
 
 ### mpv Contract Points
-1. **Invocation arguments**: `--config-dir=<swarmplay_mpv_config_dir>` (isolated from user config), `--force-window=immediate`, `--title=Swarmplay`, and `--script-opts=...` passing the status URL to `swarmplay_status.lua`.
-2. **Headless / UI verification**: `mpv` parses `mpv.conf` + `input.conf`, loads `uosc` and `scripts/swarmplay_status.lua` without Lua runtime errors, and plays MPEG-TS served by the local engine.
+1. **Invocation arguments**: `--config-dir=<swarmplay_mpv_config_dir>` (isolated from user config), `--force-window=immediate`, `--title=Swarmplay`, and `--script-opts=...` passing the status URL to `swarmplay_status.lua`. In single-window mode (default `multi_window = false`) also `--input-ipc-server=<per-user pipe/socket>`.
+2. **JSON IPC (single-window mode)**: a later launcher sends `get_property user-data/swarmplay/stream_url` / `path` / `pid` and `script-message-to swarmplay_status swarmplay-switch <stream> <status> <reopen> <health> <api_mode>`; the Lua script resets its state and runs `loadfile ... replace`. The launcher then `DELETE`s the previous native engine session and focuses the window.
+3. **Headless / UI verification**: `mpv` parses `mpv.conf` + `input.conf`, loads `uosc` and `scripts/swarmplay_status.lua` without Lua runtime errors, and plays MPEG-TS served by the local engine.

@@ -21,6 +21,7 @@ use swarmplay::input::{self, PlaybackRoute, PlaybackTarget, mask_sensitive};
 use swarmplay::logging::{LogTailer, Logger, pipe_mpv_stream_to_logger};
 use swarmplay::mpv_download;
 use swarmplay::player;
+use swarmplay::player::single_window::{self, HandoffOutcome, SwitchRequest};
 use swarmplay::protocol::{self, RegistrationStatus};
 use swarmplay::update_check;
 use swarmplay::{APP_NAME, APP_VERSION, RELEASES_URL};
@@ -29,6 +30,7 @@ const DOCS_URL: &str = "https://github.com/PavluntiyJ/swarmplay#readme";
 const DEFAULT_PREBUFFER_MS: u64 = 30_000;
 const COMPAT_LEASE_TIMEOUT: Duration = Duration::from_secs(5);
 const STATUS_POLL_TIMEOUT: Duration = Duration::from_millis(600);
+const IPC_HANDOFF_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct CliOptions {
@@ -628,8 +630,60 @@ fn handle_play(
         engine_handle.port,
         target.playback_path()
     );
+    let ipc_endpoint = (!config.multi_window).then(|| single_window::ipc_endpoint(&paths.data_dir));
+    if let Some(endpoint) = &ipc_endpoint {
+        let request = SwitchRequest {
+            stream_url: &endpoints.stream_url,
+            status_url: &endpoints.status_url,
+            reopen_url: &reopen_url,
+            health_url: &health_url,
+            api_mode: endpoints.api_mode,
+        };
+        match single_window::try_handoff(endpoint, &request, IPC_HANDOFF_TIMEOUT) {
+            Ok(HandoffOutcome::HandedOff {
+                previous_path,
+                mpv_pid,
+            }) => {
+                logger.info(&format!(
+                    "Replaced stream in existing Swarmplay window with {}",
+                    mask_sensitive(target.display_id())
+                ));
+                if let Some(old_url) = single_window::previous_native_session_url(
+                    previous_path.as_deref(),
+                    engine_handle.port,
+                    &endpoints.stream_url,
+                ) {
+                    match single_window::close_engine_session(&old_url) {
+                        Ok(code) => {
+                            logger.info(&format!("Closed previous engine session (HTTP {code})"))
+                        }
+                        Err(err) => {
+                            logger.warn(&format!("Failed to close previous engine session: {err}"))
+                        }
+                    }
+                }
+                if let Some(pid) = mpv_pid {
+                    let focused = single_window::bring_window_to_front(pid);
+                    logger.debug(&format!("Brought existing window to front: {focused}"));
+                }
+                if let Some(tailer) = engine_tailer {
+                    tailer.stop();
+                }
+                return Ok(());
+            }
+            Ok(HandoffOutcome::NoWindow) => {
+                logger.debug("No open Swarmplay window; starting a new player window");
+            }
+            Err(err) => {
+                logger.warn(&format!(
+                    "Could not reuse the open Swarmplay window ({err}); starting a new one"
+                ));
+            }
+        }
+    }
+
     let prebuffer_ms = config.prebuffer_ms.unwrap_or(DEFAULT_PREBUFFER_MS);
-    let args = player::build_mpv_args_with_options(
+    let mut args = player::build_mpv_args_with_options(
         &mpv_config_dir,
         &endpoints.stream_url,
         &reopen_url,
@@ -639,6 +693,9 @@ fn handle_play(
         prebuffer_ms,
         debug_mode,
     );
+    if let Some(endpoint) = &ipc_endpoint {
+        single_window::insert_before_separator(&mut args, single_window::ipc_server_arg(endpoint));
+    }
 
     logger.debug(&format!("mpv args: {}", args.join(" ")));
     logger.info(&format!(

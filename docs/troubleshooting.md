@@ -64,9 +64,21 @@ Swarmplay writes rotating UTF-8 logs (`1 MiB` max per file, up to 3 rotations: `
   - `outpace.log` — masked `outpace` stdout/stderr
   - `mpv.log` — masked `mpv` logs (`AV:/V:/A:` status-line spam filtered from disk; 10 s `[stats]` snapshots in `--debug`)
 
-All log files, `--collect-logs`, and `--debug` console output pass every line through `mask_sensitive`, redacting 40-character hex content IDs/infohashes (e.g. `0123...4567`), `url=` / `magnet=` / `dn=` parameters, and stream/channel titles (`title`, `icy-title`, `media-title`, `categories`).
+All log files, `--collect-logs`, `--diagnose`, and `--debug` console output pass every line through `mask_sensitive`, redacting:
+- 40-character hex content IDs/infohashes (e.g. `0123...4567`);
+- `url=` / `magnet=` / `dn=` parameters;
+- stream/channel titles (`title`, `icy-title`, `media-title`, `categories`);
+- IPv4 and IPv6 addresses (peers and your own external address reported by peers). Each address becomes a stable alias within one log file — `peer-1`, `peer-2`, … (`self-1` for an address reported as `yourip`) — so you can still follow one peer through the log; ports are kept (`peer-1:8621`). `127.0.0.1` / `::1` and `0.0.0.0` / `::` are not masked.
 
-If a live stream hits EOF or drops temporarily while peers are scarce, `mpv` stays open, displays an overlay (`Stream interrupted, waiting for data...`), and retries the engine URL for up to 3 minutes before prompting with an on-screen `[ Retry ]` button (or press `R`).
+If a live stream hits EOF or drops temporarily while peers are scarce, `mpv` stays open, displays an overlay with the elapsed wait (`Stream interrupted, waiting for data... 45 s, peers: N`), and retries the engine URL for up to 3 minutes before prompting with an on-screen `[ Retry ]` button (or press `R`). Persistent stalls with a frozen live window are upstream Outpace behavior (see `docs/engine-notes.md`, section 6).
+
+## 5a. One Window vs. Several Windows (`multi_window`)
+
+By default Swarmplay behaves like a classic single-window player: clicking another `acestream://` link while a Swarmplay window is open replaces the stream in that window (via mpv's JSON IPC), closes the previous engine session, and brings the window to the front. To open every link in its own window instead, set in `config.toml` (`%APPDATA%\swarmplay\Swarmplay\config\config.toml` on Windows):
+
+```toml
+multi_window = true
+```
 
 ## 6. Common Issues
 
