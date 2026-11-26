@@ -7,6 +7,7 @@ pub mod dialogs;
 pub mod engine;
 pub mod http;
 pub mod input;
+pub mod ip_mask;
 pub mod logging;
 pub mod mpv_download;
 pub mod pe;

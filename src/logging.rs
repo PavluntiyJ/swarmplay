@@ -8,7 +8,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::input::mask_sensitive;
+use crate::input::{mask_sensitive, mask_sensitive_with};
+use crate::ip_mask::IpAliases;
 
 const DEFAULT_MAX_BYTES: u64 = 1024 * 1024;
 const DEFAULT_MAX_ROTATIONS: usize = 3;
@@ -45,6 +46,8 @@ pub struct Logger {
     max_rotations: usize,
     console_prefix: Option<&'static str>,
     state: Mutex<LogState>,
+    /// IP pseudonyms (`peer-N`) kept stable across every line this logger writes.
+    ip_aliases: IpAliases,
 }
 
 impl Logger {
@@ -80,6 +83,7 @@ impl Logger {
                 writer,
                 current_bytes,
             }),
+            ip_aliases: IpAliases::new(),
         })
     }
 
@@ -100,9 +104,14 @@ impl Logger {
         &self.path
     }
 
+    /// Masks `text` with this logger's shared IP alias table (for console-only output).
+    pub fn mask(&self, text: &str) -> String {
+        mask_sensitive_with(text, &self.ip_aliases)
+    }
+
     /// Writes a masked, timestamped entry at the given severity level.
     pub fn log(&self, level: LogLevel, message: &str) {
-        let masked = mask_sensitive(message);
+        let masked = self.mask(message);
         let timestamp = format_utc_now();
         let line = format!("[{timestamp}] [{}] {masked}\n", level.as_str());
         self.write_raw_line(&line);
@@ -119,7 +128,7 @@ impl Logger {
         if trimmed.trim().is_empty() {
             return;
         }
-        let masked = mask_sensitive(trimmed);
+        let masked = self.mask(trimmed);
         let timestamp = format_utc_now();
         let line = format!("[{timestamp}] [{stream_tag}] {masked}\n");
         self.write_raw_line(&line);
@@ -271,7 +280,7 @@ pub fn pipe_mpv_stream_to_logger<R: Read + Send + 'static>(
                                     .is_none_or(|prev| prev.elapsed() >= Duration::from_secs(5));
                                 if due {
                                     last_status_echo = Some(Instant::now());
-                                    println!("[mpv] {}", mask_sensitive(trimmed));
+                                    println!("[mpv] {}", logger.mask(trimmed));
                                     let _ = io::stdout().flush();
                                 }
                             }
@@ -496,6 +505,32 @@ mod tests {
         }
         assert!(current.contains("0123...4567") || rotated_1.contains("0123...4567"));
 
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn logger_masks_ips_with_stable_aliases_across_lines() {
+        let dir = unique_temp_dir("ip-alias");
+        let log_path = dir.join("outpace.log");
+        let logger = Logger::with_limits(log_path.clone(), 1024 * 1024, 3).expect("logger");
+        logger.log_child_line(
+            "stdout",
+            "observed yourip 203.0.113.77 from 198.51.100.23:8621",
+        );
+        logger.log_child_line(
+            "stdout",
+            "upstream pool stale — no live progress for 12s; reconnect 198.51.100.23:8621",
+        );
+        logger.info("peer [2001:db8::42]:8621 Пир 192.0.2.9 bind 127.0.0.1:16878 0.0.0.0:8621");
+
+        let logged = fs::read_to_string(&log_path).expect("read log");
+        for leaked in ["203.0.113.77", "198.51.100.23", "2001:db8::42", "192.0.2.9"] {
+            assert!(!logged.contains(leaked), "leaked {leaked}:\n{logged}");
+        }
+        assert!(logged.contains("observed yourip self-1 from peer-1:8621"));
+        assert!(logged.contains("reconnect peer-1:8621"));
+        assert!(logged.contains("[peer-2]:8621 Пир peer-3"));
+        assert!(logged.contains("127.0.0.1:16878 0.0.0.0:8621"));
         let _ = fs::remove_dir_all(dir);
     }
 

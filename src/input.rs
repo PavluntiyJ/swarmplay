@@ -6,6 +6,8 @@ use std::fmt;
 
 use url::{Url, form_urlencoded};
 
+use crate::ip_mask::{IpAliases, mask_ip_addresses};
+
 /// Maximum accepted length of a raw playback input in bytes.
 pub const MAX_INPUT_LEN: usize = 4096;
 
@@ -405,11 +407,20 @@ fn is_safe_uri_byte(b: u8) -> bool {
 
 /// Masks sensitive stream identifiers (40-hex tokens), `url=` / `magnet=` / `dn=` query
 /// parameter values, and stream/channel titles or categories so they never leak into logs.
+///
+/// Non-loopback IPv4/IPv6 addresses are replaced with aliases (`peer-N`) that are stable only
+/// within this one call; use [`mask_sensitive_with`] to keep aliases stable across many lines.
 pub fn mask_sensitive(input: &str) -> String {
+    mask_sensitive_with(input, &IpAliases::new())
+}
+
+/// Like [`mask_sensitive`], but draws IP aliases from a shared table (one per log writer).
+pub fn mask_sensitive_with(input: &str, ip_aliases: &IpAliases) -> String {
     let redacted_params = mask_sensitive_query_params(input);
     let redacted_json = mask_json_metadata(&redacted_params);
     let redacted_lines = mask_plain_metadata(&redacted_json);
-    mask_hex40_tokens(&redacted_lines)
+    let redacted_ids = mask_hex40_tokens(&redacted_lines);
+    mask_ip_addresses(&redacted_ids, ip_aliases)
 }
 
 fn mask_sensitive_query_params(input: &str) -> String {
