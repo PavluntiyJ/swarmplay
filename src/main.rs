@@ -10,14 +10,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use serde::Deserialize;
 use swarmplay::collect_logs;
 use swarmplay::config::{AppConfig, AppPaths};
 use swarmplay::diagnose::{self, DiagnoseContext};
-use swarmplay::dialogs::{self, FirstRunAction};
+use swarmplay::dialogs;
 use swarmplay::engine::{self, SessionGuard};
+use swarmplay::engine::{EngineApi, OutpaceApi};
 use swarmplay::http::{HttpTimeouts, build_http_agent};
-use swarmplay::input::{self, PlaybackRoute, PlaybackTarget, mask_sensitive};
+use swarmplay::input::{self, mask_sensitive};
 use swarmplay::logging::{LogTailer, Logger, pipe_mpv_stream_to_logger};
 use swarmplay::mpv_download;
 use swarmplay::player;
@@ -26,9 +26,7 @@ use swarmplay::protocol::{self, RegistrationStatus};
 use swarmplay::update_check;
 use swarmplay::{APP_NAME, APP_VERSION, RELEASES_URL};
 
-const DOCS_URL: &str = "https://github.com/PavluntiyJ/swarmplay#readme";
 const DEFAULT_PREBUFFER_MS: u64 = 30_000;
-const COMPAT_LEASE_TIMEOUT: Duration = Duration::from_secs(5);
 const STATUS_POLL_TIMEOUT: Duration = Duration::from_millis(600);
 const IPC_HANDOFF_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -55,10 +53,21 @@ enum CliAction {
         expected_sha256: String,
         dest: PathBuf,
     },
-    FirstRun,
+    /// No link given (Start menu shortcut, double click): open or focus the player window.
+    OpenWindow,
     Play {
         raw_input: String,
     },
+    /// Validates a link exactly like `Play` without starting anything (used by the player's
+    /// paste / drag-and-drop handling to show errors in the overlay).
+    CheckLink {
+        raw_input: String,
+    },
+    /// Player menu helpers (headless; print one line for the overlay script).
+    LinkStatus,
+    CheckUpdates,
+    OpenLogs,
+    OpenReleases,
 }
 
 fn parse_cli_args<I, S>(args: I) -> Result<CliOptions, String>
@@ -78,7 +87,7 @@ where
     }
 
     let action = if rest.is_empty() {
-        CliAction::FirstRun
+        CliAction::OpenWindow
     } else {
         match rest[0].as_str() {
             "--version" | "-V" if rest.len() == 1 => CliAction::Version,
@@ -94,6 +103,19 @@ where
             }
             "--register" if rest.len() == 1 => CliAction::Register,
             "--unregister" if rest.len() == 1 => CliAction::Unregister,
+            "--link-status" if rest.len() == 1 => CliAction::LinkStatus,
+            "--check-updates" if rest.len() == 1 => CliAction::CheckUpdates,
+            "--open-logs" if rest.len() == 1 => CliAction::OpenLogs,
+            "--open-releases" if rest.len() == 1 => CliAction::OpenReleases,
+            "--check-link" => {
+                if rest.len() == 2 {
+                    CliAction::CheckLink {
+                        raw_input: rest[1].clone(),
+                    }
+                } else {
+                    return Err("usage: swarmplay --check-link <LINK>".to_owned());
+                }
+            }
             "--supervise-engine" => {
                 if rest.len() == 3 && rest[1] == "--port" {
                     let port: u16 = rest[2]
@@ -247,126 +269,6 @@ fn wait_for_enter_before_close() {
     let _ = io::stdin().read_line(&mut line);
 }
 
-#[derive(Debug, Deserialize)]
-struct CompatLeaseEnvelope {
-    response: Option<CompatLeaseResponse>,
-    error: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct CompatLeaseResponse {
-    playback_url: String,
-    stat_url: Option<String>,
-}
-
-struct StreamEndpoints {
-    stream_url: String,
-    status_url: String,
-    api_mode: &'static str,
-}
-
-fn parse_compat_lease_json(body: &str) -> Result<Option<(String, String)>, String> {
-    let envelope: CompatLeaseEnvelope =
-        serde_json::from_str(body).map_err(|err| format!("invalid compat JSON: {err}"))?;
-    if let Some(err) = envelope.error
-        && !err.trim().is_empty()
-    {
-        return Err(err);
-    }
-    Ok(envelope
-        .response
-        .map(|resp| (resp.playback_url, resp.stat_url.unwrap_or_default())))
-}
-
-fn resolve_stream_endpoints(
-    port: u16,
-    target: &PlaybackTarget,
-    logger: &Logger,
-) -> Result<StreamEndpoints, String> {
-    let base = format!("http://127.0.0.1:{port}");
-    match &target.route {
-        PlaybackRoute::Native {
-            playback_path,
-            status_path,
-            ..
-        } => {
-            let endpoints = StreamEndpoints {
-                stream_url: format!("{base}{playback_path}"),
-                status_url: format!("{base}{status_path}"),
-                api_mode: "native",
-            };
-            logger.debug(&format!(
-                "Resolved native endpoints: stream={}, status={}",
-                endpoints.stream_url, endpoints.status_url
-            ));
-            Ok(endpoints)
-        }
-        PlaybackRoute::Compat {
-            playback_path,
-            compat_json_path,
-            ..
-        } => {
-            let lease_url = format!("{base}{compat_json_path}");
-            logger.debug(&format!("Requesting compat lease: {lease_url}"));
-            let agent = build_http_agent(HttpTimeouts::total(COMPAT_LEASE_TIMEOUT));
-            match agent.get(&lease_url).call() {
-                Ok(resp) => {
-                    let status = resp.status();
-                    match resp.into_string() {
-                        Ok(body) => {
-                            logger.debug(&format!("Compat lease HTTP {status}: {body}"));
-                            match parse_compat_lease_json(&body) {
-                                Ok(Some((playback_url, stat_url))) => Ok(StreamEndpoints {
-                                    stream_url: playback_url,
-                                    status_url: stat_url,
-                                    api_mode: "compat",
-                                }),
-                                Ok(None) => Ok(StreamEndpoints {
-                                    stream_url: format!("{base}{playback_path}"),
-                                    status_url: String::new(),
-                                    api_mode: "compat",
-                                }),
-                                Err(err) => Err(err),
-                            }
-                        }
-                        Err(err) => {
-                            logger.warn(&format!("failed reading compat lease body: {err}"));
-                            Ok(StreamEndpoints {
-                                stream_url: format!("{base}{playback_path}"),
-                                status_url: String::new(),
-                                api_mode: "compat",
-                            })
-                        }
-                    }
-                }
-                Err(ureq::Error::Status(code, resp)) => {
-                    let body = resp.into_string().unwrap_or_default();
-                    logger.debug(&format!("Compat lease error HTTP {code}: {body}"));
-                    parse_compat_lease_json(&body)?;
-                    logger.warn(&format!(
-                        "compat lease returned HTTP {code}; falling back to direct compat URL"
-                    ));
-                    Ok(StreamEndpoints {
-                        stream_url: format!("{base}{playback_path}"),
-                        status_url: String::new(),
-                        api_mode: "compat",
-                    })
-                }
-                Err(ureq::Error::Transport(err)) => {
-                    logger.warn(&format!(
-                        "compat lease transport error ({err}); falling back to direct compat URL"
-                    ));
-                    Ok(StreamEndpoints {
-                        stream_url: format!("{base}{playback_path}"),
-                        status_url: String::new(),
-                        api_mode: "compat",
-                    })
-                }
-            }
-        }
-    }
-}
-
 struct StatusMonitorGuard {
     stop_flag: Arc<AtomicBool>,
     handle: Option<thread::JoinHandle<()>>,
@@ -510,106 +412,250 @@ fn open_url_in_browser(url: &str) {
     }
 }
 
-fn handle_first_run(
+/// `true` for the installer build: Inno Setup places `unins000.exe` next to `swarmplay.exe`.
+/// The installer's checkbox owns the first link-handling choice there, so the portable
+/// first-run question is skipped.
+fn is_installed_build(exe_dir: &Path) -> bool {
+    exe_dir.join("unins000.exe").is_file()
+}
+
+/// Labels for the first-run link question (button text says what it does).
+const REGISTER_LINKS_QUESTION: &str = "Open acestream:// links in Swarmplay?";
+const REGISTER_LINKS_ACCEPT: &str = "Yes, open links in Swarmplay";
+const REGISTER_LINKS_DECLINE: &str = "Not now";
+
+/// Portable first run: verified mpv download (Windows) and one clear link-handling question.
+/// Runs once per data directory; later changes go through the player menu ("Link handling").
+fn portable_first_run(
+    exe_path: &Path,
+    exe_dir: &Path,
+    paths: &AppPaths,
+    logger: &Logger,
+) -> Result<(), String> {
+    let marker = paths.data_dir.join("first-run-complete");
+    if is_installed_build(exe_dir) || marker.is_file() {
+        return Ok(());
+    }
+    logger.info("Portable first run: preparing mpv and asking about link handling");
+
+    #[cfg(windows)]
+    ensure_mpv_ready(exe_dir, paths, logger)?;
+
+    if matches!(
+        protocol::registration_status(),
+        Ok(RegistrationStatus::NotRegistered | RegistrationStatus::Other { .. })
+    ) {
+        let accepted = dialogs::ask(
+            APP_NAME,
+            REGISTER_LINKS_QUESTION,
+            REGISTER_LINKS_ACCEPT,
+            REGISTER_LINKS_DECLINE,
+        );
+        logger.info(&format!(
+            "First-run link handling choice: accepted={accepted}"
+        ));
+        if accepted {
+            protocol::register(exe_path)
+                .map_err(|e| format!("Failed to turn on link handling: {e}"))?;
+        }
+    }
+
+    paths
+        .ensure_dirs()
+        .map_err(|e| format!("Failed to prepare Swarmplay directories: {e}"))?;
+    fs::write(&marker, b"1\n").map_err(|e| format!("Failed to record first run: {e}"))?;
+    Ok(())
+}
+
+/// No link given: focus the open single-window player, or open a new player window that
+/// waits for a link (paste with Ctrl+V or drag-and-drop; see swarmplay_status.lua).
+fn handle_open_window(
     exe_path: &Path,
     exe_dir: &Path,
     paths: &AppPaths,
     config: &AppConfig,
-    logger: &Logger,
+    logger: &Arc<Logger>,
+    debug_mode: bool,
 ) -> Result<(), String> {
-    logger.debug(&format!(
-        "First-run workflow started (exe={})",
-        exe_path.display()
-    ));
-
-    #[cfg(windows)]
-    ensure_mpv_ready(exe_dir, paths, logger)?;
-    #[cfg(not(windows))]
-    let _ = (exe_dir, paths);
-
-    if config.check_for_updates
-        && let Some(notice) = update_check::check_for_update_non_blocking(APP_VERSION)
-    {
-        logger.info(&format!("New version available: {}", notice.latest_version));
-        if dialogs::confirm_yes_no(
-            &format!("{APP_NAME} Update Available"),
-            &format!(
-                "A new version of {APP_NAME} ({}) is available (you are running {APP_VERSION}).\n\nOpen the Releases page?",
-                notice.latest_version
-            ),
-        ) {
-            open_url_in_browser(&notice.release_url);
+    let ipc_endpoint = (!config.multi_window).then(|| single_window::ipc_endpoint(&paths.data_dir));
+    if let Some(endpoint) = &ipc_endpoint {
+        match single_window::existing_window_pid(endpoint, IPC_HANDOFF_TIMEOUT) {
+            Ok(Some(pid)) => {
+                let focused = single_window::bring_window_to_front(pid);
+                logger.info(&format!(
+                    "Swarmplay window already open; brought to front: {focused}"
+                ));
+                return Ok(());
+            }
+            Ok(None) => {}
+            Err(err) => logger.warn(&format!("Could not query the open window: {err}")),
         }
     }
 
+    portable_first_run(exe_path, exe_dir, paths, logger)?;
+
+    let mpv_bin = ensure_mpv_ready(exe_dir, paths, logger)?;
+    let mpv_config_dir = resolve_mpv_config_dir_or_err(exe_dir, logger)?;
+    paths
+        .ensure_dirs()
+        .map_err(|e| format!("Failed to prepare Swarmplay directories: {e}"))?;
+    // Counts as a viewer, so an engine started by a link handed to this window stays alive.
+    let _session_guard = SessionGuard::acquire(&paths.sessions_dir)
+        .map_err(|e| format!("Failed to acquire playback session lock: {e}"))?;
+
+    let mut args = player::build_idle_mpv_args(&mpv_config_dir, debug_mode);
+    if let Some(endpoint) = &ipc_endpoint {
+        single_window::insert_before_separator(&mut args, single_window::ipc_server_arg(endpoint));
+    }
+    logger.info("Opening the Swarmplay window (waiting for a link)");
+    run_player_window(&mpv_bin, &args, exe_path, paths, logger, debug_mode, None)
+}
+
+/// Link-handling state for the player menu: `on` (this copy), `off`, `other-copy` (another
+/// Swarmplay install), `other-app`, or `unsupported`.
+fn link_status(exe_path: &Path) -> &'static str {
     match protocol::registration_status() {
         Ok(RegistrationStatus::Swarmplay { command }) => {
-            logger.debug(&format!("acestream:// currently registered: {command}"));
+            let ours = format!("\"{}\"", exe_path.display()).to_ascii_lowercase();
+            if command.trim_start().to_ascii_lowercase().starts_with(&ours) {
+                "on"
+            } else {
+                "other-copy"
+            }
         }
-        Ok(RegistrationStatus::Other { command }) => {
-            logger.debug(&format!(
-                "acestream:// currently owned by another handler: {command}"
-            ));
+        Ok(RegistrationStatus::Other { .. }) => "other-app",
+        Ok(RegistrationStatus::NotRegistered) => "off",
+        Ok(RegistrationStatus::UnsupportedPlatform) | Err(_) => "unsupported",
+    }
+}
+
+fn open_folder(path: &Path) {
+    #[cfg(windows)]
+    {
+        let _ = Command::new("explorer.exe").arg(path).spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = Command::new("xdg-open").arg(path).spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = Command::new("open").arg(path).spawn();
+    }
+}
+
+/// UI language for the player overlay and menu: `ru` or `en` (default).
+/// `SWARMPLAY_UI_LANG` overrides the system language.
+fn ui_language() -> &'static str {
+    if let Ok(forced) = env::var("SWARMPLAY_UI_LANG") {
+        return if forced.trim().eq_ignore_ascii_case("ru") {
+            "ru"
+        } else {
+            "en"
+        };
+    }
+    #[cfg(windows)]
+    {
+        // Safety: no arguments; returns the user's UI LANGID.
+        let langid = unsafe { windows_sys::Win32::Globalization::GetUserDefaultUILanguage() };
+        const LANG_RUSSIAN: u16 = 0x19;
+        if langid & 0x3ff == LANG_RUSSIAN {
+            return "ru";
         }
-        Ok(RegistrationStatus::NotRegistered) => {
-            logger.debug("acestream:// is currently not registered for this user");
-        }
-        Ok(RegistrationStatus::UnsupportedPlatform) => {}
-        Err(err) => {
-            logger.warn(&format!("Failed checking acestream:// registration: {err}"));
+        "en"
+    }
+    #[cfg(not(windows))]
+    {
+        let locale = ["LC_ALL", "LC_MESSAGES", "LANG"]
+            .iter()
+            .find_map(|key| env::var(key).ok().filter(|v| !v.is_empty()))
+            .unwrap_or_default();
+        if locale.to_ascii_lowercase().starts_with("ru") {
+            "ru"
+        } else {
+            "en"
         }
     }
+}
 
-    let registered = protocol::is_registered().unwrap_or(false);
-    if !registered {
-        let should_register =
-            dialogs::confirm_yes_no(APP_NAME, "Open acestream:// links in Swarmplay?");
-        logger.debug(&format!(
-            "User confirmation for acestream:// registration: {should_register}"
+fn resolve_mpv_config_dir_or_err(exe_dir: &Path, logger: &Logger) -> Result<PathBuf, String> {
+    let dir = player::resolve_mpv_config_dir(exe_dir).ok_or_else(|| {
+        "Swarmplay mpv-config directory could not be located next to the executable.".to_owned()
+    })?;
+    logger.debug(&format!("Resolved mpv-config directory: {}", dir.display()));
+    Ok(dir)
+}
+
+/// Starts mpv with `args`, pipes its output into `mpv.log`, and waits for the window to close.
+/// The overlay script reaches the launcher (paste, drag-and-drop, menu) through the
+/// `SWARMPLAY_LAUNCHER` / `SWARMPLAY_UI_LANG` / `SWARMPLAY_VERSION` environment variables.
+fn run_player_window(
+    mpv_bin: &Path,
+    args: &[String],
+    exe_path: &Path,
+    paths: &AppPaths,
+    logger: &Arc<Logger>,
+    debug_mode: bool,
+    status_url: Option<&str>,
+) -> Result<(), String> {
+    logger.debug(&format!("mpv args: {}", args.join(" ")));
+    let mpv_logger = Arc::new(
+        Logger::new_named(&paths.logs_dir, "mpv.log")
+            .map_err(|e| format!("Failed opening mpv.log: {e}"))?
+            .with_optional_console_echo(debug_mode.then_some("[mpv]")),
+    );
+
+    let mut child = Command::new(mpv_bin)
+        .args(args)
+        .env("SWARMPLAY_LAUNCHER", exe_path)
+        .env("SWARMPLAY_UI_LANG", ui_language())
+        .env("SWARMPLAY_VERSION", APP_VERSION)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Failed to launch mpv ({}): {e}", mpv_bin.display()))?;
+
+    let mut mpv_readers = Vec::new();
+    if let Some(stdout) = child.stdout.take() {
+        mpv_readers.push(pipe_mpv_stream_to_logger(
+            stdout,
+            Arc::clone(&mpv_logger),
+            "stdout",
+            debug_mode,
         ));
-        if should_register {
-            protocol::register(exe_path).map_err(|e| format!("Failed to register handler: {e}"))?;
-            logger.info(&format!(
-                "Registered acestream:// protocol handler for {}",
-                exe_path.display()
-            ));
-            dialogs::show_info(
-                APP_NAME,
-                &format!(
-                    "{APP_NAME} ({APP_VERSION}) is now registered for acestream:// links.\n\nDocumentation: {DOCS_URL}"
-                ),
-            );
-            return Ok(());
-        }
+    }
+    if let Some(stderr) = child.stderr.take() {
+        mpv_readers.push(pipe_mpv_stream_to_logger(
+            stderr, mpv_logger, "stderr", debug_mode,
+        ));
     }
 
-    match dialogs::show_first_run_dialog(registered) {
-        FirstRunAction::Register => {
-            protocol::register(exe_path).map_err(|e| format!("Failed to register handler: {e}"))?;
-            logger.info(&format!(
-                "Registered acestream:// protocol handler for {}",
-                exe_path.display()
-            ));
-            dialogs::show_info(APP_NAME, "Registered acestream:// handler for this user.");
-        }
-        FirstRunAction::Unregister => {
-            protocol::unregister().map_err(|e| format!("Failed to unregister handler: {e}"))?;
-            logger.info("Unregistered Swarmplay's acestream:// protocol handler.");
-            dialogs::show_info(
-                APP_NAME,
-                "Removed Swarmplay's acestream:// protocol handler.",
-            );
-        }
-        FirstRunAction::OpenDocs => open_url_in_browser(DOCS_URL),
-        FirstRunAction::OpenReleases => open_url_in_browser(RELEASES_URL),
-        FirstRunAction::Close => {}
-    }
+    let status_monitor = match status_url {
+        Some(url) if debug_mode && !url.is_empty() => Some(StatusMonitorGuard::start(
+            url.to_owned(),
+            Arc::clone(logger),
+        )),
+        _ => None,
+    };
 
+    let status = child
+        .wait()
+        .map_err(|e| format!("Failed waiting for mpv exit: {e}"))?;
+    drop(status_monitor);
+    for reader in mpv_readers {
+        let _ = reader.join();
+    }
+    logger.info(&format!(
+        "mpv exited with status {status} (code={:?})",
+        status.code()
+    ));
     Ok(())
 }
 
 fn handle_play(
     raw_input: &str,
+    exe_path: &Path,
     exe_dir: &Path,
     paths: &AppPaths,
     config: &AppConfig,
@@ -620,22 +666,12 @@ fn handle_play(
         .map_err(|err| format!("Invalid stream link: {err}"))?;
     logger.info(&format!("Play request received: {}", target.raw_masked));
     logger.debug(&format!(
-        "Parsed target id={} (route={})",
-        mask_sensitive(target.display_id()),
-        match &target.route {
-            PlaybackRoute::Native { .. } => "native",
-            PlaybackRoute::Compat { .. } => "compat",
-        }
+        "Parsed target id={}",
+        mask_sensitive(target.display_id())
     ));
 
     let mpv_bin = ensure_mpv_ready(exe_dir, paths, logger)?;
-    let mpv_config_dir = player::resolve_mpv_config_dir(exe_dir).ok_or_else(|| {
-        "Swarmplay mpv-config directory could not be located next to the executable.".to_owned()
-    })?;
-    logger.debug(&format!(
-        "Resolved mpv-config directory: {}",
-        mpv_config_dir.display()
-    ));
+    let mpv_config_dir = resolve_mpv_config_dir_or_err(exe_dir, logger)?;
 
     paths
         .ensure_dirs()
@@ -643,14 +679,8 @@ fn handle_play(
     let _session_guard = SessionGuard::acquire(&paths.sessions_dir)
         .map_err(|e| format!("Failed to acquire playback session lock: {e}"))?;
 
-    let engine_tailer = if debug_mode {
-        Some(LogTailer::start(
-            paths.logs_dir.join("outpace.log"),
-            "[engine]",
-        ))
-    } else {
-        None
-    };
+    let engine_tailer =
+        debug_mode.then(|| LogTailer::start(paths.logs_dir.join("outpace.log"), "[engine]"));
 
     let engine_handle = engine::ensure_engine_running(paths, config, logger)
         .map_err(|e| format!("Failed to start local Outpace engine: {e}"))?;
@@ -659,21 +689,19 @@ fn handle_play(
         engine_handle.port, engine_handle.reused
     ));
 
-    let endpoints = resolve_stream_endpoints(engine_handle.port, &target, logger)?;
-    let health_url = format!("http://127.0.0.1:{}/healthz", engine_handle.port);
-    let reopen_url = format!(
-        "http://127.0.0.1:{}{}",
-        engine_handle.port,
-        target.playback_path()
-    );
+    // All engine URLs come from the engine API (ADR 0006).
+    let api = OutpaceApi::new(engine_handle.port);
+    let endpoints = api.open_stream(&target.selector, logger)?;
+    let health_url = api.health_url();
+
     let ipc_endpoint = (!config.multi_window).then(|| single_window::ipc_endpoint(&paths.data_dir));
     if let Some(endpoint) = &ipc_endpoint {
         let request = SwitchRequest {
             stream_url: &endpoints.stream_url,
             status_url: &endpoints.status_url,
-            reopen_url: &reopen_url,
+            reopen_url: &endpoints.reopen_url,
             health_url: &health_url,
-            api_mode: endpoints.api_mode,
+            api_mode: endpoints.api_mode.as_str(),
         };
         match single_window::try_handoff(endpoint, &request, IPC_HANDOFF_TIMEOUT) {
             Ok(HandoffOutcome::HandedOff {
@@ -684,12 +712,10 @@ fn handle_play(
                     "Replaced stream in existing Swarmplay window with {}",
                     mask_sensitive(target.display_id())
                 ));
-                if let Some(old_url) = single_window::previous_native_session_url(
-                    previous_path.as_deref(),
-                    engine_handle.port,
-                    &endpoints.stream_url,
-                ) {
-                    match single_window::close_engine_session(&old_url) {
+                if let Some(old_url) =
+                    api.closable_session_url(previous_path.as_deref(), &endpoints.stream_url)
+                {
+                    match api.close_session(&old_url) {
                         Ok(code) => {
                             logger.info(&format!("Closed previous engine session (HTTP {code})"))
                         }
@@ -722,80 +748,35 @@ fn handle_play(
     let mut args = player::build_mpv_args_with_options(
         &mpv_config_dir,
         &endpoints.stream_url,
-        &reopen_url,
+        &endpoints.reopen_url,
         &endpoints.status_url,
         &health_url,
-        endpoints.api_mode,
+        endpoints.api_mode.as_str(),
         prebuffer_ms,
         debug_mode,
     );
     if let Some(endpoint) = &ipc_endpoint {
         single_window::insert_before_separator(&mut args, single_window::ipc_server_arg(endpoint));
     }
-
-    logger.debug(&format!("mpv args: {}", args.join(" ")));
     logger.info(&format!(
         "Launching mpv ({}) for {}",
         mpv_bin.display(),
         mask_sensitive(target.display_id())
     ));
 
-    let mpv_logger = Arc::new(
-        Logger::new_named(&paths.logs_dir, "mpv.log")
-            .map_err(|e| format!("Failed opening mpv.log: {e}"))?
-            .with_optional_console_echo(debug_mode.then_some("[mpv]")),
+    let result = run_player_window(
+        &mpv_bin,
+        &args,
+        exe_path,
+        paths,
+        logger,
+        debug_mode,
+        Some(&endpoints.status_url),
     );
-
-    let mut child = Command::new(&mpv_bin)
-        .args(&args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("Failed to launch mpv ({}): {e}", mpv_bin.display()))?;
-
-    let mut mpv_readers = Vec::new();
-    if let Some(stdout) = child.stdout.take() {
-        mpv_readers.push(pipe_mpv_stream_to_logger(
-            stdout,
-            Arc::clone(&mpv_logger),
-            "stdout",
-            debug_mode,
-        ));
-    }
-    if let Some(stderr) = child.stderr.take() {
-        mpv_readers.push(pipe_mpv_stream_to_logger(
-            stderr, mpv_logger, "stderr", debug_mode,
-        ));
-    }
-
-    let _status_monitor = if debug_mode && !endpoints.status_url.is_empty() {
-        Some(StatusMonitorGuard::start(
-            endpoints.status_url.clone(),
-            Arc::clone(logger),
-        ))
-    } else {
-        None
-    };
-
-    let status = child
-        .wait()
-        .map_err(|e| format!("Failed waiting for mpv exit: {e}"))?;
-    drop(_status_monitor);
-
-    for reader in mpv_readers {
-        let _ = reader.join();
-    }
-
-    logger.info(&format!(
-        "mpv exited with status {status} (code={:?})",
-        status.code()
-    ));
-
     if let Some(tailer) = engine_tailer {
         tailer.stop();
     }
-    Ok(())
+    result
 }
 
 fn create_launcher_logger(paths: &AppPaths, debug_mode: bool) -> Result<Arc<Logger>, String> {
@@ -897,17 +878,55 @@ fn run(opts: &CliOptions, debug_mode: bool) -> Result<(), String> {
             engine::run_supervisor(*port, &paths, &config, &logger)
                 .map_err(|e| format!("Engine supervisor error: {e}"))
         }
-        CliAction::FirstRun => {
+        CliAction::OpenWindow => {
             let paths = AppPaths::resolve();
             let config = AppConfig::load(&paths).map_err(|e| format!("Config error: {e}"))?;
             let logger = create_launcher_logger(&paths, debug_mode)?;
-            handle_first_run(&exe_path, &exe_dir, &paths, &config, &logger)
+            handle_open_window(&exe_path, &exe_dir, &paths, &config, &logger, debug_mode)
         }
         CliAction::Play { raw_input } => {
             let paths = AppPaths::resolve();
             let config = AppConfig::load(&paths).map_err(|e| format!("Config error: {e}"))?;
             let logger = create_launcher_logger(&paths, debug_mode)?;
-            handle_play(raw_input, &exe_dir, &paths, &config, &logger, debug_mode)
+            handle_play(
+                raw_input, &exe_path, &exe_dir, &paths, &config, &logger, debug_mode,
+            )
+        }
+        CliAction::CheckLink { raw_input } => match input::parse_playback_input(raw_input) {
+            Ok(target) => {
+                println!("ok {}", mask_sensitive(target.display_id()));
+                Ok(())
+            }
+            Err(err) => {
+                // One masked line for the overlay; the exit code tells the script it failed.
+                println!("invalid {}", mask_sensitive(&err.to_string()));
+                let _ = io::stdout().flush();
+                Err("not a valid stream link".to_owned())
+            }
+        },
+        CliAction::LinkStatus => {
+            println!("{}", link_status(&exe_path));
+            Ok(())
+        }
+        CliAction::CheckUpdates => {
+            match update_check::check_for_update(APP_VERSION) {
+                Ok(Some(notice)) => println!("update {}", notice.latest_version),
+                Ok(None) => println!("latest"),
+                Err(err) => println!("error {}", mask_sensitive(&err)),
+            }
+            Ok(())
+        }
+        CliAction::OpenLogs => {
+            let paths = AppPaths::resolve();
+            paths
+                .ensure_dirs()
+                .map_err(|e| format!("Failed to prepare Swarmplay directories: {e}"))?;
+            open_folder(&paths.logs_dir);
+            Ok(())
+        }
+        CliAction::OpenReleases => {
+            open_url_in_browser(RELEASES_URL);
+            Ok(())
         }
         CliAction::Version | CliAction::ExtractMpvArchive { .. } => unreachable!(),
     }
@@ -932,7 +951,7 @@ fn main() -> ExitCode {
 
     let debug_mode = opts.debug || debug_env;
     let is_foreground_interactive =
-        matches!(opts.action, CliAction::FirstRun | CliAction::Play { .. });
+        matches!(opts.action, CliAction::OpenWindow | CliAction::Play { .. });
     let needs_console_attach = debug_mode
         || matches!(
             opts.action,
@@ -960,7 +979,7 @@ fn main() -> ExitCode {
     // instead of failing on files locked by a running player or engine.
     let _running_marker = if matches!(
         opts.action,
-        CliAction::Play { .. } | CliAction::SuperviseEngine { .. }
+        CliAction::OpenWindow | CliAction::Play { .. } | CliAction::SuperviseEngine { .. }
     ) {
         app_mutex::hold()
     } else {
@@ -981,6 +1000,11 @@ fn main() -> ExitCode {
                     | CliAction::ExtractMpvArchive { .. }
                     | CliAction::Register
                     | CliAction::Unregister
+                    | CliAction::CheckLink { .. }
+                    | CliAction::LinkStatus
+                    | CliAction::CheckUpdates
+                    | CliAction::OpenLogs
+                    | CliAction::OpenReleases
             );
             if !is_headless {
                 dialogs::show_error(&format!("{APP_NAME} Error"), &masked);
@@ -1006,14 +1030,14 @@ mod tests {
             parse_cli_args(Vec::<&str>::new()).unwrap(),
             CliOptions {
                 debug: false,
-                action: CliAction::FirstRun
+                action: CliAction::OpenWindow
             }
         );
         assert_eq!(
             parse_cli_args(["--debug"]).unwrap(),
             CliOptions {
                 debug: true,
-                action: CliAction::FirstRun
+                action: CliAction::OpenWindow
             }
         );
         assert_eq!(
@@ -1102,27 +1126,27 @@ mod tests {
     }
 
     #[test]
+    fn cli_parses_window_and_menu_helpers() {
+        let action = |args: &[&str]| parse_cli_args(args.iter().copied()).unwrap().action;
+        assert_eq!(action(&[]), CliAction::OpenWindow);
+        assert_eq!(action(&["--link-status"]), CliAction::LinkStatus);
+        assert_eq!(action(&["--check-updates"]), CliAction::CheckUpdates);
+        assert_eq!(action(&["--open-logs"]), CliAction::OpenLogs);
+        assert_eq!(action(&["--open-releases"]), CliAction::OpenReleases);
+        assert_eq!(
+            action(&["--check-link", "file:///x"]),
+            CliAction::CheckLink {
+                raw_input: "file:///x".to_owned()
+            }
+        );
+        assert!(parse_cli_args(["--check-link"]).is_err());
+        assert!(parse_cli_args(["--link-status", "extra"]).is_err());
+    }
+
+    #[test]
     fn cli_rejects_invalid_flags_or_zero_port() {
         assert!(parse_cli_args(["--unknown"]).is_err());
         assert!(parse_cli_args(["--supervise-engine", "--port", "0"]).is_err());
         assert!(parse_cli_args(["one", "two"]).is_err());
-    }
-
-    #[test]
-    fn compat_lease_parser_handles_success_and_error() {
-        let ok_json = r#"{"response":{"playback_url":"http://127.0.0.1:16878/ace/r/1/2","stat_url":"http://127.0.0.1:16878/ace/stat/1/2"},"error":null}"#;
-        assert_eq!(
-            parse_compat_lease_json(ok_json).unwrap(),
-            Some((
-                "http://127.0.0.1:16878/ace/r/1/2".to_owned(),
-                "http://127.0.0.1:16878/ace/stat/1/2".to_owned()
-            ))
-        );
-
-        let err_json = r#"{"response":null,"error":"stream metadata unavailable"}"#;
-        assert_eq!(
-            parse_compat_lease_json(err_json).unwrap_err(),
-            "stream metadata unavailable"
-        );
     }
 }

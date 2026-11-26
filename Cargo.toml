@@ -22,14 +22,19 @@ ureq = { version = "2", default-features = false, features = ["tls"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-platform-verifier = "0.7"
 sevenz-rust2 = { version = "0.17", default-features = false, features = ["util"] }
-rfd = "0.15"
+rfd = { version = "0.15", features = ["common-controls-v6"] }
+
+[build-dependencies]
+# Embeds a Windows application manifest (Common Controls v6 for dialogs with custom button
+# labels, per-monitor DPI awareness). No-op on other targets.
+embed-manifest = "1.4"
 
 [dev-dependencies]
 rcgen = "0.13"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.55"
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_Globalization"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

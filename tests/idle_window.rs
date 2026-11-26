@@ -1,0 +1,146 @@
+//! Starting Swarmplay without a link: the player window opens and waits for a link; a second
+//! start focuses it; a pasted valid link starts playback through the launcher (same path as a
+//! browser click); invalid text or a dropped non-link shows an error and the window stays open.
+//!
+//! Real `swarmplay` + real `mpv` (null outputs) + this executable as a fake `outpace serve`.
+//! Pasting is driven through the overlay's `swarmplay-submit-link` script message, which runs
+//! the same code as Ctrl+V without touching the user's system clipboard.
+
+mod common;
+
+use std::fs;
+use std::time::Duration;
+
+use common::player_harness::{Harness, ID, fake_outpace_serve, find_mpv};
+
+/// Fake `outpace serve` entry point; no other test in this file may contain `serve`.
+#[test]
+fn serve() {
+    fake_outpace_serve();
+}
+
+const IDLE_MARKER: &str = "[idle] window is waiting for a link";
+
+fn open_idle_window(name: &str) -> Option<(Harness, usize)> {
+    let mpv_bin = find_mpv()?;
+    let mut h = Harness::new(name, false, mpv_bin);
+    let idx = h.launch_args(&[]);
+    assert!(
+        h.wait_for_mpv_log(IDLE_MARKER, Duration::from_secs(30)),
+        "starting without a link must open the waiting player window\n{}",
+        h.diagnostics()
+    );
+    Some((h, idx))
+}
+
+#[test]
+fn start_without_link_opens_waiting_window_and_second_start_focuses_it() {
+    let Some((mut h, first)) = open_idle_window("idle-open") else {
+        return;
+    };
+    assert!(
+        h.is_running(first),
+        "waiting window closed\n{}",
+        h.diagnostics()
+    );
+    assert!(
+        h.requests().is_empty(),
+        "a waiting window must not start the engine\n{}",
+        h.diagnostics()
+    );
+    assert!(
+        h.root.join("data").join("first-run-complete").is_file(),
+        "portable first run must be recorded once"
+    );
+
+    let second = h.launch_args(&[]);
+    let status = h.wait_exit(second, Duration::from_secs(15));
+    assert!(
+        matches!(status, Some(s) if s.success()),
+        "second start without a link must focus the open window and exit, got {status:?}\n{}",
+        h.diagnostics()
+    );
+    assert!(
+        h.swarmplay_log().contains("already open"),
+        "second start did not detect the open window\n{}",
+        h.diagnostics()
+    );
+    assert!(h.is_running(first), "original window must stay open");
+}
+
+#[test]
+fn pasted_valid_link_plays_in_the_waiting_window() {
+    let Some((mut h, first)) = open_idle_window("idle-paste-valid") else {
+        return;
+    };
+    let link = format!("acestream://{ID}");
+    h.send_ipc(&[
+        "script-message-to",
+        "swarmplay_status",
+        "swarmplay-submit-link",
+        &link,
+    ]);
+
+    assert!(
+        h.wait_for_request(&format!("GET /streams/ace/{ID}"), Duration::from_secs(30)),
+        "pasted link did not start playback\n{}",
+        h.diagnostics()
+    );
+    assert!(
+        h.wait_for_mpv_log("[switch] replacing stream", Duration::from_secs(10)),
+        "the waiting window itself must play the link (single-window handoff)\n{}",
+        h.diagnostics()
+    );
+    assert!(
+        h.is_running(first),
+        "window closed after paste\n{}",
+        h.diagnostics()
+    );
+}
+
+#[test]
+fn pasted_invalid_text_shows_error_and_window_stays_open() {
+    let Some((mut h, first)) = open_idle_window("idle-paste-invalid") else {
+        return;
+    };
+    h.send_ipc(&[
+        "script-message-to",
+        "swarmplay_status",
+        "swarmplay-submit-link",
+        "file:///not/a/stream",
+    ]);
+    assert!(
+        h.wait_for_mpv_log("[link] rejected", Duration::from_secs(15)),
+        "invalid text must be rejected by the launcher's validation\n{}",
+        h.diagnostics()
+    );
+
+    // A dropped local file goes through the same check (mpv `loadfile` = drag-and-drop).
+    let dropped = std::env::temp_dir().join("swarmplay-dropped-not-a-link.ts");
+    fs::write(&dropped, b"x").expect("write dropped file");
+    h.send_ipc(&["loadfile", &dropped.to_string_lossy(), "replace"]);
+    assert!(
+        h.wait_for_mpv_log("[link] intercepted a dropped", Duration::from_secs(15)),
+        "dropped item was not intercepted\n{}",
+        h.diagnostics()
+    );
+    std::thread::sleep(Duration::from_secs(3));
+    let _ = fs::remove_file(&dropped);
+
+    let rejected = h.mpv_log().matches("[link] rejected").count();
+    assert!(
+        rejected >= 2,
+        "dropped non-link must be rejected too\n{}",
+        h.diagnostics()
+    );
+    assert!(
+        h.requests().is_empty(),
+        "invalid input must never reach the engine\n{}",
+        h.diagnostics()
+    );
+    assert!(
+        h.is_running(first),
+        "window must stay open after invalid input\n{}",
+        h.diagnostics()
+    );
+}

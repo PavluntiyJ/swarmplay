@@ -11,65 +11,48 @@ use crate::ip_mask::{IpAliases, mask_ip_addresses};
 /// Maximum accepted length of a raw playback input in bytes.
 pub const MAX_INPUT_LEN: usize = 4096;
 
-/// Target Outpace HTTP endpoint selected for a validated playback input.
+/// Engine-neutral description of what to play, produced by the link parser.
+///
+/// The parser knows nothing about engine HTTP routes; `crate::engine::api` maps a selector to
+/// the URLs of the engine in use (see ADR 0006).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PlaybackRoute {
-    /// Direct Outpace native MPEG-TS endpoint (`/streams/ace/<id>`).
-    Native {
-        playback_path: String,
-        status_path: String,
-        display_id: String,
-    },
-    /// Outpace compatibility endpoint (`/ace/getstream?...`).
-    Compat {
-        playback_path: String,
-        compat_json_path: String,
-        display_id: String,
-    },
+pub enum StreamSelector {
+    /// A 40-hex content id, lowercase.
+    ContentId(String),
+    /// A 40-hex BitTorrent infohash, lowercase.
+    Infohash(String),
+    /// Any other accepted link form, forwarded to the engine as an already URL-encoded query
+    /// string (`id=..&index=..`, `url=..`, `magnet=..`, or other parameters). Never contains a
+    /// `format` parameter.
+    Forward(String),
 }
 
-/// Validated playback request ready to pass programmatically to Outpace and mpv.
+/// Validated playback request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlaybackTarget {
     pub raw_masked: String,
-    pub route: PlaybackRoute,
+    pub selector: StreamSelector,
+    display_id: String,
 }
 
 impl PlaybackTarget {
-    /// Returns the relative HTTP path on Outpace for MPEG-TS playback.
-    pub fn playback_path(&self) -> &str {
-        match &self.route {
-            PlaybackRoute::Native { playback_path, .. }
-            | PlaybackRoute::Compat { playback_path, .. } => playback_path,
-        }
-    }
-
-    /// Returns the native `/status` path when routed natively.
-    pub fn status_path(&self) -> Option<&str> {
-        match &self.route {
-            PlaybackRoute::Native { status_path, .. } => Some(status_path),
-            PlaybackRoute::Compat { .. } => None,
-        }
-    }
-
-    /// Returns the compat `format=json` lease path when routed through `/ace/getstream`.
-    pub fn compat_json_path(&self) -> Option<&str> {
-        match &self.route {
-            PlaybackRoute::Compat {
-                compat_json_path, ..
-            } => Some(compat_json_path),
-            PlaybackRoute::Native { .. } => None,
-        }
-    }
-
-    /// Returns a safe, non-sensitive display identifier.
+    /// Returns a short identifier for logs (`cid:<hex>`, `ih:<hex>`, `compat:url`, ...);
+    /// callers still pass it through `mask_sensitive`.
     pub fn display_id(&self) -> &str {
-        match &self.route {
-            PlaybackRoute::Native { display_id, .. } | PlaybackRoute::Compat { display_id, .. } => {
-                display_id
-            }
-        }
+        &self.display_id
     }
+}
+
+fn content_id(hex: &str) -> (StreamSelector, String) {
+    let lower = hex.to_ascii_lowercase();
+    let display = format!("cid:{lower}");
+    (StreamSelector::ContentId(lower), display)
+}
+
+fn infohash(hex: &str) -> (StreamSelector, String) {
+    let lower = hex.to_ascii_lowercase();
+    let display = format!("ih:{lower}");
+    (StreamSelector::Infohash(lower), display)
 }
 
 /// Errors produced when validating untrusted playback input.
@@ -137,13 +120,8 @@ pub fn parse_playback_input(raw: &str) -> Result<PlaybackTarget, InputError> {
     }
 
     let raw_masked = mask_sensitive(trimmed);
-    let route = if is_hex40(trimmed) {
-        let lower = trimmed.to_ascii_lowercase();
-        PlaybackRoute::Native {
-            playback_path: format!("/streams/ace/{lower}"),
-            status_path: format!("/streams/ace/{lower}/status"),
-            display_id: format!("cid:{lower}"),
-        }
+    let (selector, display_id) = if is_hex40(trimmed) {
+        content_id(trimmed)
     } else if let Some(rest) = strip_prefix_ignore_ascii_case(trimmed, "acestream://") {
         parse_acestream_authority(rest)?
     } else if let Some(rest) = strip_prefix_ignore_ascii_case(trimmed, "acestream:?") {
@@ -162,10 +140,20 @@ pub fn parse_playback_input(raw: &str) -> Result<PlaybackTarget, InputError> {
         ));
     };
 
-    Ok(PlaybackTarget { raw_masked, route })
+    Ok(PlaybackTarget {
+        raw_masked,
+        selector,
+        display_id,
+    })
 }
 
-fn parse_acestream_authority(rest: &str) -> Result<PlaybackRoute, InputError> {
+type Parsed = Result<(StreamSelector, String), InputError>;
+
+fn forward(query: String, display_id: String) -> Parsed {
+    Ok((StreamSelector::Forward(query), display_id))
+}
+
+fn parse_acestream_authority(rest: &str) -> Parsed {
     let without_fragment = strip_fragment(rest);
     if without_fragment.is_empty() {
         return Err(InputError::InvalidSelector(
@@ -193,12 +181,7 @@ fn parse_acestream_authority(rest: &str) -> Result<PlaybackRoute, InputError> {
         pairs.is_empty() || (pairs.len() == 1 && pairs[0].0 == "index" && pairs[0].1 == "0");
 
     if is_hex40(id) && only_default_index {
-        let lower = id.to_ascii_lowercase();
-        return Ok(PlaybackRoute::Native {
-            playback_path: format!("/streams/ace/{lower}"),
-            status_path: format!("/streams/ace/{lower}/status"),
-            display_id: format!("cid:{lower}"),
-        });
+        return Ok(content_id(id));
     }
 
     let mut ser = form_urlencoded::Serializer::new(String::new());
@@ -209,14 +192,10 @@ fn parse_acestream_authority(rest: &str) -> Result<PlaybackRoute, InputError> {
         }
     }
     let query = ser.finish();
-    Ok(PlaybackRoute::Compat {
-        playback_path: format!("/ace/getstream?{query}&format="),
-        compat_json_path: format!("/ace/getstream?{query}&format=json"),
-        display_id: format!("compat:{}", mask_sensitive(id)),
-    })
+    forward(query, format!("compat:{}", mask_sensitive(id)))
 }
 
-fn parse_acestream_query(rest: &str) -> Result<PlaybackRoute, InputError> {
+fn parse_acestream_query(rest: &str) -> Parsed {
     let without_fragment = strip_fragment(rest);
     if without_fragment.is_empty() {
         return Err(InputError::InvalidSelector(
@@ -236,12 +215,7 @@ fn parse_acestream_query(rest: &str) -> Result<PlaybackRoute, InputError> {
             .iter()
             .all(|(k, v)| k == "content_id" || (k == "index" && v == "0"));
         if is_hex40(content_id) && only_cid_or_index0 {
-            let lower = content_id.to_ascii_lowercase();
-            return Ok(PlaybackRoute::Native {
-                playback_path: format!("/streams/ace/cid:{lower}"),
-                status_path: format!("/streams/ace/cid:{lower}/status"),
-                display_id: format!("cid:{lower}"),
-            });
+            return Ok(self::content_id(content_id));
         }
     }
 
@@ -250,12 +224,7 @@ fn parse_acestream_query(rest: &str) -> Result<PlaybackRoute, InputError> {
             .iter()
             .all(|(k, v)| k == "infohash" || (k == "index" && v == "0"));
         if is_hex40(infohash) && only_ih_or_index0 {
-            let lower = infohash.to_ascii_lowercase();
-            return Ok(PlaybackRoute::Native {
-                playback_path: format!("/streams/ace/ih:{lower}"),
-                status_path: format!("/streams/ace/ih:{lower}/status"),
-                display_id: format!("ih:{lower}"),
-            });
+            return Ok(self::infohash(infohash));
         }
     }
 
@@ -287,35 +256,21 @@ fn parse_acestream_query(rest: &str) -> Result<PlaybackRoute, InputError> {
         "compat:query".to_owned()
     };
 
-    Ok(PlaybackRoute::Compat {
-        playback_path: format!("/ace/getstream?{encoded}&format="),
-        compat_json_path: format!("/ace/getstream?{encoded}&format=json"),
-        display_id,
-    })
+    forward(encoded, display_id)
 }
 
-fn parse_bare_magnet(raw: &str) -> Result<PlaybackRoute, InputError> {
+fn parse_bare_magnet(raw: &str) -> Parsed {
     validate_magnet_url(raw)?;
     let mut ser = form_urlencoded::Serializer::new(String::new());
     ser.append_pair("magnet", raw);
-    let encoded = ser.finish();
-    Ok(PlaybackRoute::Compat {
-        playback_path: format!("/ace/getstream?{encoded}&format="),
-        compat_json_path: format!("/ace/getstream?{encoded}&format=json"),
-        display_id: "compat:magnet".to_owned(),
-    })
+    forward(ser.finish(), "compat:magnet".to_owned())
 }
 
-fn parse_bare_http(raw: &str) -> Result<PlaybackRoute, InputError> {
+fn parse_bare_http(raw: &str) -> Parsed {
     validate_http_url(raw)?;
     let mut ser = form_urlencoded::Serializer::new(String::new());
     ser.append_pair("url", raw);
-    let encoded = ser.finish();
-    Ok(PlaybackRoute::Compat {
-        playback_path: format!("/ace/getstream?{encoded}&format="),
-        compat_json_path: format!("/ace/getstream?{encoded}&format=json"),
-        display_id: "compat:url".to_owned(),
-    })
+    forward(ser.finish(), "compat:url".to_owned())
 }
 
 fn parse_unique_query_pairs(query: &str) -> Result<Vec<(String, String)>, InputError> {
@@ -773,13 +728,10 @@ mod tests {
     fn parses_bare_40_hex_and_normalizes_case() {
         let target = parse_playback_input(SAMPLE_HEX_UPPER).expect("valid 40-hex");
         assert_eq!(
-            target.route,
-            PlaybackRoute::Native {
-                playback_path: format!("/streams/ace/{SAMPLE_HEX_LOWER}"),
-                status_path: format!("/streams/ace/{SAMPLE_HEX_LOWER}/status"),
-                display_id: format!("cid:{SAMPLE_HEX_LOWER}"),
-            }
+            target.selector,
+            StreamSelector::ContentId(SAMPLE_HEX_LOWER.to_owned())
         );
+        assert_eq!(target.display_id(), format!("cid:{SAMPLE_HEX_LOWER}"));
         assert_eq!(target.raw_masked, "0123...4567");
     }
 
@@ -788,24 +740,15 @@ mod tests {
         let uri = format!("acestream://{SAMPLE_HEX_UPPER}?index=0#frag");
         let target = parse_playback_input(&uri).expect("valid acestream authority");
         assert_eq!(
-            target.route,
-            PlaybackRoute::Native {
-                playback_path: format!("/streams/ace/{SAMPLE_HEX_LOWER}"),
-                status_path: format!("/streams/ace/{SAMPLE_HEX_LOWER}/status"),
-                display_id: format!("cid:{SAMPLE_HEX_LOWER}"),
-            }
+            target.selector,
+            StreamSelector::ContentId(SAMPLE_HEX_LOWER.to_owned())
         );
 
         let non_zero_idx = format!("acestream://{SAMPLE_HEX_LOWER}?index=2");
         let compat = parse_playback_input(&non_zero_idx).expect("valid non-zero index");
-        assert!(matches!(compat.route, PlaybackRoute::Compat { .. }));
         assert_eq!(
-            compat.playback_path(),
-            format!("/ace/getstream?id={SAMPLE_HEX_LOWER}&index=2&format=")
-        );
-        assert_eq!(
-            compat.compat_json_path(),
-            Some(format!("/ace/getstream?id={SAMPLE_HEX_LOWER}&index=2&format=json").as_str())
+            compat.selector,
+            StreamSelector::Forward(format!("id={SAMPLE_HEX_LOWER}&index=2"))
         );
     }
 
@@ -814,30 +757,23 @@ mod tests {
         let cid = format!("acestream:?content_id={SAMPLE_HEX_UPPER}");
         let cid_target = parse_playback_input(&cid).expect("valid content_id");
         assert_eq!(
-            cid_target.playback_path(),
-            format!("/streams/ace/cid:{SAMPLE_HEX_LOWER}")
-        );
-        assert_eq!(
-            cid_target.status_path(),
-            Some(format!("/streams/ace/cid:{SAMPLE_HEX_LOWER}/status").as_str())
+            cid_target.selector,
+            StreamSelector::ContentId(SAMPLE_HEX_LOWER.to_owned())
         );
 
         let ih = format!("acestream:?infohash={SAMPLE_HEX_UPPER}");
         let ih_target = parse_playback_input(&ih).expect("valid infohash");
         assert_eq!(
-            ih_target.playback_path(),
-            format!("/streams/ace/ih:{SAMPLE_HEX_LOWER}")
+            ih_target.selector,
+            StreamSelector::Infohash(SAMPLE_HEX_LOWER.to_owned())
         );
-        assert_eq!(
-            ih_target.status_path(),
-            Some(format!("/streams/ace/ih:{SAMPLE_HEX_LOWER}/status").as_str())
-        );
+        assert_eq!(ih_target.display_id(), format!("ih:{SAMPLE_HEX_LOWER}"));
 
         let url_form = "acestream:?url=https%3A%2F%2Fexample.com%2Fstream.acelive";
         let url_target = parse_playback_input(url_form).expect("valid url param");
         assert_eq!(
-            url_target.playback_path(),
-            "/ace/getstream?url=https%3A%2F%2Fexample.com%2Fstream.acelive&format="
+            url_target.selector,
+            StreamSelector::Forward("url=https%3A%2F%2Fexample.com%2Fstream.acelive".to_owned())
         );
         assert_eq!(url_target.raw_masked, "acestream:?url=<redacted>");
 
@@ -845,11 +781,13 @@ mod tests {
             format!("acestream:?magnet=magnet%3A%3Fxt%3Durn%3Abtih%3A{SAMPLE_HEX_LOWER}");
         let magnet_target = parse_playback_input(&magnet_form).expect("valid magnet param");
         assert!(
-            magnet_target
-                .playback_path()
-                .starts_with("/ace/getstream?magnet=")
+            matches!(&magnet_target.selector, StreamSelector::Forward(q) if q.starts_with("magnet="))
         );
         assert_eq!(magnet_target.raw_masked, "acestream:?magnet=<redacted>");
+
+        let with_format = format!("acestream:?content_id={SAMPLE_HEX_LOWER}&index=1&format=json");
+        let fwd = parse_playback_input(&with_format).expect("forwarded query");
+        assert!(matches!(&fwd.selector, StreamSelector::Forward(q) if !q.contains("format")));
     }
 
     #[test]
@@ -857,17 +795,17 @@ mod tests {
         let magnet = format!("magnet:?xt=urn:btih:{SAMPLE_HEX_LOWER}&dn=example");
         let m_target = parse_playback_input(&magnet).expect("valid bare magnet");
         assert!(
-            m_target
-                .playback_path()
-                .starts_with("/ace/getstream?magnet=")
+            matches!(&m_target.selector, StreamSelector::Forward(q) if q.starts_with("magnet="))
         );
-        assert!(m_target.playback_path().ends_with("&format="));
+        assert_eq!(m_target.display_id(), "compat:magnet");
 
         let http = "https://example.com/live/sample.acelive";
         let h_target = parse_playback_input(http).expect("valid bare https");
         assert_eq!(
-            h_target.playback_path(),
-            "/ace/getstream?url=https%3A%2F%2Fexample.com%2Flive%2Fsample.acelive&format="
+            h_target.selector,
+            StreamSelector::Forward(
+                "url=https%3A%2F%2Fexample.com%2Flive%2Fsample.acelive".to_owned()
+            )
         );
     }
 

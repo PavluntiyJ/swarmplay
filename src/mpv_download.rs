@@ -349,7 +349,11 @@ pub fn ensure_windows_mpv_interactive(
                     "Swarmplay could not download or verify mpv ({}):\n{err}",
                     spec.archive
                 );
-                if !ask_retry("Swarmplay — mpv Download Failed", &message) {
+                if !ask_retry(
+                    "Swarmplay — mpv Download Failed",
+                    &message,
+                    "Retry download",
+                ) {
                     return Err(err);
                 }
             }

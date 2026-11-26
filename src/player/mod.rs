@@ -194,6 +194,25 @@ pub fn build_mpv_args_with_options(
     ]
 }
 
+/// Arguments for a player window that waits for a link (no file to open).
+///
+/// `swarmplay-idle=1` tells `swarmplay_status.lua` to show the "paste a link" hint and to route
+/// Ctrl+V / dropped links through the launcher's validation. A later `--input-ipc-server`
+/// argument (single-window mode) is inserted before the trailing `--`.
+pub fn build_idle_mpv_args(config_dir: &Path, debug: bool) -> Vec<String> {
+    vec![
+        format!("--config-dir={}", config_dir.display()),
+        "--force-window=immediate".to_owned(),
+        "--idle=yes".to_owned(),
+        "--title=Swarmplay".to_owned(),
+        format!(
+            "--script-opts=swarmplay-idle=1,swarmplay-debug={}",
+            u8::from(debug)
+        ),
+        "--".to_owned(),
+    ]
+}
+
 fn sanitize_script_opt_value(raw: &str) -> String {
     strip_control_chars(raw).replace(',', "%2C")
 }

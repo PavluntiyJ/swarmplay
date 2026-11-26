@@ -18,12 +18,81 @@ local opts = {
     stall_reopen_secs = 20,
     retry_interval_secs = 4.0,
     poll_interval_secs = 1.0,
+    -- 1 = window opened without a link: wait for a pasted / dropped link.
+    idle = 0,
 }
 options.read_options(opts, "swarmplay")
 
--- Not launched by Swarmplay (no engine URLs at all): stay out of the way.
-if (not opts.status_url or opts.status_url == "") and (not opts.reopen_url or opts.reopen_url == "") then
+local IDLE_MODE = (tonumber(opts.idle) or 0) == 1
+
+-- Not launched by Swarmplay (no engine URLs and not waiting for a link): stay out of the way.
+if not IDLE_MODE and (not opts.status_url or opts.status_url == "") and (not opts.reopen_url or opts.reopen_url == "") then
     return
+end
+
+-- Set by the launcher for every Swarmplay window (see run_player_window in src/main.rs).
+local LAUNCHER = os.getenv("SWARMPLAY_LAUNCHER") or ""
+local APP_VERSION = os.getenv("SWARMPLAY_VERSION") or ""
+local UI_LANG = (os.getenv("SWARMPLAY_UI_LANG") == "ru") and "ru" or "en"
+
+-- Texts of the window itself (hint, paste errors, Swarmplay menu). English is the fallback.
+local TEXTS = {
+    en = {
+        idle_hint = "Click a stream link in your browser, or paste it here (Ctrl+V)",
+        paste_empty = "The clipboard has no text to open.",
+        link_invalid = "That is not a stream link: %s",
+        opening = "Opening the link...",
+        no_launcher = "Cannot open links from this window (Swarmplay launcher not found).",
+        menu_title = "Swarmplay",
+        link_handling = "Link handling",
+        state_on = "on",
+        state_off = "off",
+        state_other_copy = "off (another Swarmplay copy)",
+        state_other_app = "off (another program)",
+        state_unsupported = "not available",
+        state_checking = "checking...",
+        links_on = "Link handling is on: stream links now open in Swarmplay.",
+        links_off = "Link handling is off.",
+        links_failed = "Could not change link handling.",
+        check_updates = "Check for updates",
+        updates_checking = "Checking for updates...",
+        updates_latest = "You have the latest version of Swarmplay.",
+        updates_available = "Swarmplay %s is available. Opening the download page...",
+        updates_failed = "Could not check for updates (%s).",
+        open_logs = "Open logs folder",
+        about = "About",
+        about_text = "Swarmplay %s\nOpen-source player for public P2P live streams (MIT license).\nEngine: Outpace. Player: mpv with uosc.\nhttps://github.com/PavluntiyJ/swarmplay",
+    },
+    ru = {
+        idle_hint = "Нажмите на ссылку на трансляцию в браузере или вставьте её сюда (Ctrl+V)",
+        paste_empty = "В буфере обмена нет текста.",
+        link_invalid = "Это не ссылка на трансляцию: %s",
+        opening = "Открываю ссылку...",
+        no_launcher = "Не удаётся открыть ссылку из этого окна (не найден запуск Swarmplay).",
+        menu_title = "Swarmplay",
+        link_handling = "Обработка ссылок",
+        state_on = "вкл.",
+        state_off = "выкл.",
+        state_other_copy = "выкл. (другая копия Swarmplay)",
+        state_other_app = "выкл. (другая программа)",
+        state_unsupported = "недоступно",
+        state_checking = "проверка...",
+        links_on = "Обработка ссылок включена: ссылки на трансляции открываются в Swarmplay.",
+        links_off = "Обработка ссылок выключена.",
+        links_failed = "Не удалось изменить обработку ссылок.",
+        check_updates = "Проверить обновления",
+        updates_checking = "Проверяю обновления...",
+        updates_latest = "У вас последняя версия Swarmplay.",
+        updates_available = "Доступна версия Swarmplay %s. Открываю страницу загрузки...",
+        updates_failed = "Не удалось проверить обновления (%s).",
+        open_logs = "Открыть папку с журналами",
+        about = "О программе",
+        about_text = "Swarmplay %s\nПлеер с открытым исходным кодом для публичных P2P-трансляций (лицензия MIT).\nДвижок: Outpace. Плеер: mpv и uosc.\nhttps://github.com/PavluntiyJ/swarmplay",
+    },
+}
+
+local function tr(key)
+    return (TEXTS[UI_LANG] and TEXTS[UI_LANG][key]) or TEXTS.en[key] or key
 end
 
 local function has_status_url()
@@ -65,7 +134,7 @@ overlay.res_y = 720
 -- Retry button hit-box in virtual 1280x720 ASS coordinates.
 local RETRY_BTN = { x1 = 32, y1 = 84, x2 = 212, y2 = 126 }
 
-local state = "connecting" -- "connecting" | "playing" | "reconnecting" | "failed"
+local state = IDLE_MODE and "idle" or "connecting" -- "idle" | "connecting" | "playing" | "reconnecting" | "failed"
 local start_time = mp.get_time()
 local reconnect_started = nil
 local last_reopen_at = 0
@@ -601,14 +670,21 @@ local function on_time_pos(_name, value)
     end
 end
 
+-- Number of upcoming end-file events caused by intercepted (redirected) loads to ignore.
+local ignore_end_files = 0
+
 local function on_eof_reached(_name, reached)
-    if reached and not shutting_down and state ~= "failed" then
+    if reached and not shutting_down and state ~= "failed" and state ~= "idle" then
         enter_reconnecting("eof-reached", true)
     end
 end
 
 local function on_end_file(event)
-    if shutting_down or state == "failed" then
+    if ignore_end_files > 0 and event and event.reason == "error" then
+        ignore_end_files = ignore_end_files - 1
+        return
+    end
+    if shutting_down or state == "failed" or state == "idle" then
         return
     end
     if event and (event.reason == "eof" or event.reason == "error") then
@@ -708,6 +784,246 @@ function publish_current_stream(url)
     pcall(mp.set_property_native, "user-data/swarmplay/stream_url", url or "")
 end
 
+-- ---------------------------------------------------------------------------------------
+-- Links pasted (Ctrl+V) or dropped into the window, and the "Swarmplay" menu.
+-- Every action runs the launcher (SWARMPLAY_LAUNCHER) with a fixed argument vector through
+-- mpv's `subprocess` command (no shell). A link is validated with `--check-link` and then
+-- opened with `swarmplay <link>`, exactly like a click in the browser (same validation, same
+-- single-window handoff).
+-- ---------------------------------------------------------------------------------------
+local MAX_LINK_LEN = 4096
+local notice_timer = nil
+local link_state = nil
+
+local function to_ass(text)
+    return (ass_escape(text):gsub("\r?\n", "\\N"))
+end
+
+local function show_center(text, is_error)
+    if shutting_down then
+        return
+    end
+    local color = is_error and "\\c&H6B6BFF&" or "\\c&HFFFFFF&"
+    overlay.data = string.format("{\\an5\\pos(640,360)\\fs28\\bord2.5\\shad1%s\\3c&H101010&}%s", color, to_ass(text))
+    overlay:update()
+end
+
+local function show_idle_hint()
+    if state == "idle" then
+        show_center(tr("idle_hint"), false)
+    end
+end
+
+-- Shows a short message (centered while waiting for a link, top-left otherwise), then restores
+-- the idle hint or clears it. Status polls redraw their own text while connecting.
+local function show_notice(text, is_error, secs)
+    if notice_timer then
+        notice_timer:kill()
+        notice_timer = nil
+    end
+    if state == "idle" then
+        show_center(text, is_error)
+    else
+        local color = is_error and "\\c&H6B6BFF&" or "\\c&HFFFFFF&"
+        overlay.data = string.format("{\\an7\\pos(32,28)\\fs24\\bord2\\shad1%s\\3c&H101010&}%s", color, to_ass(text))
+        overlay:update()
+    end
+    notice_timer = mp.add_timeout(secs or 6, function()
+        notice_timer = nil
+        if state == "idle" then
+            show_idle_hint()
+        elseif state == "playing" then
+            clear_overlay()
+        end
+    end)
+end
+
+local function launcher_command(args)
+    local cmd = { LAUNCHER }
+    for _, arg in ipairs(args) do
+        cmd[#cmd + 1] = arg
+    end
+    return cmd
+end
+
+local function run_launcher(args, callback)
+    if LAUNCHER == "" then
+        callback(false, "")
+        return
+    end
+    mp.command_native_async({
+        name = "subprocess",
+        args = launcher_command(args),
+        playback_only = false,
+        capture_stdout = true,
+        capture_stderr = true,
+    }, function(success, result, _err)
+        local out = ((result and result.stdout) or ""):gsub("\r", ""):gsub("%s+$", "")
+        callback(success and result ~= nil and result.status == 0, out)
+    end)
+end
+
+local function start_launcher_detached(args)
+    if LAUNCHER == "" then
+        return
+    end
+    mp.command_native({
+        name = "subprocess",
+        args = launcher_command(args),
+        playback_only = false,
+        detach = true,
+    })
+end
+
+local function first_line(text)
+    local trimmed = tostring(text or ""):match("^%s*(.-)%s*$") or ""
+    return trimmed:match("^[^\r\n]*") or ""
+end
+
+-- `resume_url`: stream to reopen when a drop replaced it and the dropped text is invalid.
+local function submit_link(raw, resume_url)
+    local link = first_line(raw)
+    if link == "" then
+        show_notice(tr("paste_empty"), true)
+        return
+    end
+    if #link > MAX_LINK_LEN then
+        -- Let the launcher report "too long" without passing an unbounded argument.
+        link = link:sub(1, MAX_LINK_LEN + 1)
+    end
+    if LAUNCHER == "" then
+        show_notice(tr("no_launcher"), true)
+        return
+    end
+    show_notice(tr("opening"), false, 15)
+    run_launcher({ "--check-link", link }, function(ok, out)
+        if ok then
+            mp.msg.info("[link] valid link received; opening it through the launcher")
+            start_launcher_detached({ link })
+            return
+        end
+        local reason = out:match("^invalid%s+(.*)$") or out
+        if reason == "" then
+            reason = "?"
+        end
+        mp.msg.info("[link] rejected pasted or dropped text")
+        show_notice(string.format(tr("link_invalid"), reason), true, 8)
+        if resume_url and resume_url ~= "" then
+            mp.commandv("loadfile", resume_url, "replace")
+        end
+    end)
+end
+
+local function paste_link()
+    local ok, text = pcall(mp.get_property, "clipboard/text")
+    if not ok or text == nil or text == "" then
+        show_notice(tr("paste_empty"), true)
+        return
+    end
+    submit_link(text, nil)
+end
+
+local function is_engine_url(url)
+    return type(url) == "string" and url:sub(1, 17) == "http://127.0.0.1:"
+end
+
+-- Dropped links / files (and any other non-engine load) never reach mpv directly: they are
+-- replaced by an empty `null://` stream and validated by the launcher instead.
+local function on_load_hook()
+    local url = mp.get_property("stream-open-filename", "")
+    if url == "" or url == "null://" or is_engine_url(url) then
+        return
+    end
+    mp.msg.info("[link] intercepted a dropped or opened item; validating it with the launcher")
+    local resume = (state ~= "idle") and get_reopen_url() or nil
+    ignore_end_files = ignore_end_files + 1
+    mp.set_property("stream-open-filename", "null://")
+    submit_link(url, resume)
+end
+
+local function link_state_label(value)
+    local labels = {
+        on = "state_on",
+        off = "state_off",
+        ["other-copy"] = "state_other_copy",
+        ["other-app"] = "state_other_app",
+        checking = "state_checking",
+    }
+    return tr(labels[value] or "state_unsupported")
+end
+
+local function build_menu(current)
+    local function item(title_key, action, hint)
+        return {
+            title = tr(title_key),
+            hint = hint,
+            value = { "script-message-to", "swarmplay_status", "swarmplay-menu", action },
+        }
+    end
+    return {
+        type = "swarmplay",
+        title = tr("menu_title"),
+        items = {
+            item("link_handling", "toggle-links", link_state_label(current)),
+            item("check_updates", "check-updates"),
+            item("open_logs", "open-logs"),
+            item("about", "about"),
+        },
+    }
+end
+
+local function open_swarmplay_menu()
+    mp.commandv("script-message-to", "uosc", "open-menu", utils.format_json(build_menu(link_state or "checking")))
+    run_launcher({ "--link-status" }, function(ok, out)
+        link_state = ok and out or "unsupported"
+        mp.commandv("script-message-to", "uosc", "update-menu", utils.format_json(build_menu(link_state)))
+    end)
+end
+
+local function on_menu_action(action)
+    if action == "toggle-links" then
+        if link_state == "unsupported" then
+            show_notice(tr("links_failed"), true)
+            return
+        end
+        local turn_on = link_state ~= "on"
+        run_launcher({ turn_on and "--register" or "--unregister" }, function(ok)
+            if ok then
+                link_state = turn_on and "on" or "off"
+                show_notice(tr(turn_on and "links_on" or "links_off"), false)
+            else
+                show_notice(tr("links_failed"), true)
+            end
+        end)
+    elseif action == "check-updates" then
+        show_notice(tr("updates_checking"), false, 15)
+        run_launcher({ "--check-updates" }, function(_ok, out)
+            local version = out:match("^update%s+(%S+)")
+            if version then
+                show_notice(string.format(tr("updates_available"), version), false, 8)
+                start_launcher_detached({ "--open-releases" })
+            elseif out == "latest" then
+                show_notice(tr("updates_latest"), false)
+            else
+                show_notice(string.format(tr("updates_failed"), out:match("^error%s+(.*)$") or "?"), true)
+            end
+        end)
+    elseif action == "open-logs" then
+        start_launcher_detached({ "--open-logs" })
+    elseif action == "about" then
+        show_notice(string.format(tr("about_text"), APP_VERSION), false, 10)
+    end
+end
+
+mp.add_forced_key_binding("ctrl+v", "swarmplay-paste", paste_link)
+mp.add_hook("on_load", 10, on_load_hook)
+mp.register_script_message("swarmplay-open-menu", open_swarmplay_menu)
+mp.register_script_message("swarmplay-menu", on_menu_action)
+-- Test hook (tests/idle_window.rs): submit text as if it had been pasted.
+mp.register_script_message("swarmplay-submit-link", function(text)
+    submit_link(text, nil)
+end)
+
 -- Single-window mode: a second `swarmplay <link>` launcher sends
 --   script-message-to swarmplay_status swarmplay-switch <stream> <status> <reopen> <health> <api_mode>
 -- over mpv's JSON IPC. Reset all per-stream state, then replace the playing file.
@@ -726,6 +1042,10 @@ local function on_switch(stream_url, status_url, reopen_url, health_url, api_mod
 
     stop_stall_timer()
     remove_retry_bindings()
+    if notice_timer then
+        notice_timer:kill()
+        notice_timer = nil
+    end
     state = "connecting"
     start_time = mp.get_time()
     reconnect_started = nil
@@ -761,7 +1081,12 @@ end
 -- The launcher verified /healthz before starting mpv; without a status URL there is nothing
 -- else to wait for, so never trip the "engine failed to start" startup timeout.
 engine_healthy = not has_status_url()
-publish_current_stream(opts.reopen_url)
-show_status("Connecting... peers: 0", false)
-schedule_polling(POLL_INTERVAL_SECS)
-poll_status()
+if IDLE_MODE then
+    mp.msg.info("[idle] window is waiting for a link")
+    show_idle_hint()
+else
+    publish_current_stream(opts.reopen_url)
+    show_status("Connecting... peers: 0", false)
+    schedule_polling(POLL_INTERVAL_SECS)
+    poll_status()
+end

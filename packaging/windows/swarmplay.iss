@@ -10,8 +10,11 @@
 ;   - mpv is downloaded with progress, verified by SHA-256, and offered for Retry on failure;
 ;     an existing {app}\mpv\mpv.exe whose SHA-256 matches the pin is kept (no re-download);
 ;   - optional stream-link registration through `swarmplay.exe --register` (same code path
-;     as the portable first run); unchecking it on upgrade runs `--unregister`;
-;   - upgrade in place keeps settings (%APPDATA%) and the verified mpv folder;
+;     as the portable first run), offered on a fresh install only; afterwards the player menu
+;     ("Swarmplay > Link handling") owns it and upgrades leave it unchanged;
+;   - upgrade in place keeps settings (%APPDATA%), link handling, and the verified mpv folder;
+;   - the Start menu shortcut starts swarmplay.exe without a link: it opens the player window
+;     that waits for a pasted link, or focuses the already open window;
 ;   - uninstall runs `swarmplay.exe --unregister` (removes the link handler only if it still
 ;     launches Swarmplay), removes program files and mpv, and asks before deleting user data.
 
@@ -38,8 +41,10 @@
   #error MpvExeSha256 must be passed by scripts/build-windows-installer.ps1 (from third-party.toml)
 #endif
 
+#define AppIdGuid "8F6C6C3A-9D5B-4B7A-9F2E-7C1D4B8E9A12"
+
 [Setup]
-AppId={{8F6C6C3A-9D5B-4B7A-9F2E-7C1D4B8E9A12}
+AppId={{{#AppIdGuid}}
 AppName=Swarmplay
 AppVersion={#AppVersion}
 AppPublisher=Swarmplay Contributors
@@ -93,8 +98,10 @@ russian.MpvArchiveMissing=Загруженный архив mpv не найде�
 russian.RemoveUserData=Удалить также настройки, журналы и кэш движка Swarmplay?%n%nВыберите «Нет», чтобы сохранить их для повторной установки.
 
 [Tasks]
-; No `checkedonce`: on upgrade UsePreviousTasks restores the user's previous choice.
-Name: "registerlinks"; Description: "{cm:RegisterLinks}"; GroupDescription: "{cm:LinkGroup}"
+; Offered on a fresh install only. Afterwards the player menu ("Swarmplay > Link handling")
+; owns this setting, and an upgrade keeps the current registry state instead of re-applying
+; an old checkbox choice, so the two never contradict each other.
+Name: "registerlinks"; Description: "{cm:RegisterLinks}"; GroupDescription: "{cm:LinkGroup}"; Check: IsFreshInstall
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
@@ -106,13 +113,15 @@ Source: "{#StageDir}\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversio
 Source: "{#StageDir}\mpv-config\*"; DestDir: "{app}\mpv-config"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\Swarmplay"; Filename: "{app}\swarmplay.exe"
-Name: "{autodesktop}\Swarmplay"; Filename: "{app}\swarmplay.exe"; Tasks: desktopicon
+; No Parameters: swarmplay.exe without a link opens (or focuses) the player window.
+Name: "{autoprograms}\Swarmplay"; Filename: "{app}\swarmplay.exe"; WorkingDir: "{app}"; Comment: "Swarmplay player"
+Name: "{autodesktop}\Swarmplay"; Filename: "{app}\swarmplay.exe"; WorkingDir: "{app}"; Comment: "Swarmplay player"; Tasks: desktopicon
 
 [Run]
 ; Same registration code as the portable build (HKCU\Software\Classes, ownership marker).
-; Unregistering (task unchecked on upgrade, or uninstall) happens in [Code] and only when the
-; handler points at THIS install, so a portable copy's registration is never touched.
+; Runs on a fresh install only (the task is hidden on upgrade). Unregistering happens on
+; uninstall in [Code], and only when the handler points at THIS install, so a portable copy's
+; registration is never touched.
 Filename: "{app}\swarmplay.exe"; Parameters: "--register"; Flags: runhidden waituntilterminated; Tasks: registerlinks
 
 [UninstallDelete]
@@ -128,6 +137,22 @@ var
   MpvSha256: String;
   MpvExeSha256: String;
   NeedMpvExtract: Boolean;
+  FreshInstall: Boolean;
+
+{ No earlier per-user install of this AppId: the link checkbox is offered only then. }
+function IsFreshInstall: Boolean;
+begin
+  Result := FreshInstall;
+end;
+
+function InitializeSetup: Boolean;
+begin
+  // Per-user installs record their uninstall entry under HKCU as "{<AppId>}_is1".
+  FreshInstall := not RegKeyExists(HKCU,
+    'Software\Microsoft\Windows\CurrentVersion\Uninstall\{' + '{#AppIdGuid}' + '}_is1');
+  Log(Format('Fresh install: %d', [Ord(FreshInstall)]));
+  Result := True;
+end;
 
 { True when the per-user link handler launches this install's swarmplay.exe. }
 function LinkHandlerPointsToThisInstall: Boolean;
@@ -244,10 +269,6 @@ var
   Params: String;
   ResultCode: Integer;
 begin
-  // Upgrade with the link task now unchecked: drop only our own previous registration.
-  if (CurStep = ssPostInstall) and not WizardIsTaskSelected('registerlinks') then
-    UnregisterLinksOfThisInstall;
-
   if (CurStep = ssPostInstall) and NeedMpvExtract then
   begin
     ArchivePath := ExpandConstant('{tmp}\mpv.7z');

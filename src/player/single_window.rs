@@ -18,8 +18,6 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::http::{HttpTimeouts, build_http_agent};
-
 /// Name of the Lua script that handles `swarmplay-switch` (file stem of `swarmplay_status.lua`).
 const STATUS_SCRIPT_NAME: &str = "swarmplay_status";
 /// Engine URL the Lua script is currently serving. Unlike `path`, it survives a failed load
@@ -78,35 +76,6 @@ pub fn ipc_server_arg(endpoint: &str) -> String {
 pub fn insert_before_separator(args: &mut Vec<String>, extra: String) {
     let pos = args.iter().position(|a| a == "--").unwrap_or(args.len());
     args.insert(pos, extra);
-}
-
-/// Returns the engine playback URL to `DELETE` after a switch: only native
-/// `/streams/ace/<selector>` sessions on our own engine, and never the stream we switch to.
-/// Compat leases (`/ace/r/...`) have no DELETE route; the engine drops them once idle.
-pub fn previous_native_session_url(
-    previous_path: Option<&str>,
-    engine_port: u16,
-    new_stream_url: &str,
-) -> Option<String> {
-    let previous = previous_path?.trim();
-    let prefix = format!("http://127.0.0.1:{engine_port}/streams/ace/");
-    let selector = previous.strip_prefix(&prefix)?;
-    let valid_selector = !selector.is_empty()
-        && selector
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'-' | b'_'));
-    (valid_selector && previous != new_stream_url).then(|| previous.to_owned())
-}
-
-/// Best-effort `DELETE` of a native engine session; returns the HTTP status on success.
-pub fn close_engine_session(url: &str) -> Result<u16, String> {
-    let agent = build_http_agent(HttpTimeouts::total(Duration::from_secs(3)));
-    match agent.delete(url).call() {
-        Ok(resp) => Ok(resp.status()),
-        Err(ureq::Error::Status(code, _)) if code == 404 => Ok(code),
-        Err(ureq::Error::Status(code, _)) => Err(format!("HTTP {code}")),
-        Err(ureq::Error::Transport(err)) => Err(err.to_string()),
-    }
 }
 
 fn build_requests(req: &SwitchRequest<'_>) -> String {
@@ -225,6 +194,44 @@ fn is_no_listener(err: &io::Error) -> bool {
     )
 }
 
+/// Returns the process id of the open single-window `mpv`, or `None` when no window is open.
+/// Used when Swarmplay is started without a link: the open window is focused instead of
+/// opening a second one.
+pub fn existing_window_pid(endpoint: &str, timeout: Duration) -> Result<Option<u32>, String> {
+    let mut conn = match connect(endpoint) {
+        Ok(conn) => conn,
+        Err(err) if is_no_listener(&err) => return Ok(None),
+        Err(err) => return Err(format!("failed to connect to mpv IPC: {err}")),
+    };
+    let request = json!({"command": ["get_property", "pid"], "request_id": REQ_PID});
+    conn.write_all(format!("{request}\n").as_bytes())
+        .and_then(|()| conn.flush())
+        .map_err(|e| format!("failed to send mpv IPC request: {e}"))?;
+
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mut pid = None;
+        for line in BufReader::new(conn).lines() {
+            let Ok(line) = line else { break };
+            let Ok(value) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            if value.get("request_id").and_then(Value::as_u64) == Some(REQ_PID) {
+                pid = value
+                    .get("data")
+                    .and_then(Value::as_u64)
+                    .and_then(|p| u32::try_from(p).ok());
+                break;
+            }
+        }
+        let _ = tx.send(pid);
+    });
+    rx.recv_timeout(timeout)
+        .map_err(|_| "timed out waiting for mpv IPC reply".to_owned())
+        // A listener that answers without a pid is still an open window.
+        .map(|pid| pid.or(Some(0)))
+}
+
 /// Tries to hand the new stream to an existing single-window `mpv`.
 ///
 /// All requests are written before any reply is read: a Windows synchronous pipe handle
@@ -324,8 +331,6 @@ pub fn bring_window_to_front(_pid: u32) -> bool {
 mod tests {
     use super::*;
 
-    const ID: &str = "0123456789abcdef0123456789abcdef01234567";
-
     #[test]
     fn endpoint_is_stable_and_per_data_dir() {
         let a = ipc_endpoint(Path::new("/data/a"));
@@ -348,40 +353,6 @@ mod tests {
         assert_eq!(
             args,
             ["--config-dir=c", "--input-ipc-server=p", "--", "url"]
-        );
-    }
-
-    #[test]
-    fn previous_session_url_only_for_other_native_sessions_on_our_engine() {
-        let native = format!("http://127.0.0.1:16878/streams/ace/{ID}");
-        let other = format!("http://127.0.0.1:16878/streams/ace/ih:{ID}");
-        assert_eq!(
-            previous_native_session_url(Some(&native), 16878, &other),
-            Some(native.clone())
-        );
-        assert_eq!(
-            previous_native_session_url(Some(&native), 16878, &native),
-            None
-        );
-        assert_eq!(
-            previous_native_session_url(Some(&native), 16879, &other),
-            None
-        );
-        assert_eq!(previous_native_session_url(None, 16878, &other), None);
-        let compat = "http://127.0.0.1:16878/ace/r/abc/def";
-        assert_eq!(
-            previous_native_session_url(Some(compat), 16878, &other),
-            None
-        );
-        let foreign = format!("http://198.51.100.1:16878/streams/ace/{ID}");
-        assert_eq!(
-            previous_native_session_url(Some(&foreign), 16878, &other),
-            None
-        );
-        let weird = "http://127.0.0.1:16878/streams/ace/x?y=1";
-        assert_eq!(
-            previous_native_session_url(Some(weird), 16878, &other),
-            None
         );
     }
 

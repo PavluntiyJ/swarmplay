@@ -1,13 +1,12 @@
 //! Loopback port selection and HTTP `/healthz` probing for Outpace.
 
-use std::io::{self, Read};
+use std::io;
 use std::net::{Ipv4Addr, TcpListener};
 use std::time::Duration;
 
-use crate::http::{HttpTimeouts, build_http_agent};
+use crate::engine::api::{EngineApi, OutpaceApi};
 
 const PREFERRED_PORT_PROBE_SPAN: u16 = 20;
-const MAX_HEALTHZ_BODY_BYTES: u64 = 64;
 
 /// Selects a free TCP port bound strictly to `127.0.0.1`.
 ///
@@ -28,34 +27,15 @@ pub fn select_loopback_port(preferred: u16) -> io::Result<u16> {
     Ok(listener.local_addr()?.port())
 }
 
-/// Probes `http://127.0.0.1:<port>/healthz` and returns the formatted response status/body on
-/// success (`HTTP 200 ok`) or a descriptive error reason on failure.
+/// Probes the engine readiness URL and returns the formatted response status/body on success
+/// (`HTTP 200 ok`) or a descriptive error reason on failure.
+///
+/// Thin port-based wrapper over [`EngineApi::probe_health`] for the supervisor and diagnose.
 pub fn probe_healthz_detailed(port: u16, timeout: Duration) -> Result<String, String> {
-    let agent = build_http_agent(HttpTimeouts::all(timeout));
-
-    let url = format!("http://127.0.0.1:{port}/healthz");
-    let response = agent.get(&url).call().map_err(|err| match err {
-        ureq::Error::Status(code, _) => format!("HTTP {code}"),
-        ureq::Error::Transport(t) => format!("transport error: {t}"),
-    })?;
-
-    let status = response.status();
-    let mut body = String::new();
-    let mut reader = response.into_reader().take(MAX_HEALTHZ_BODY_BYTES);
-    if let Err(err) = reader.read_to_string(&mut body) {
-        return Err(format!("HTTP {status} read error: {err}"));
-    }
-
-    let trimmed = body.trim();
-    if status == 200 && trimmed == "ok" {
-        Ok(format!("HTTP {status} {trimmed}"))
-    } else {
-        Err(format!("HTTP {status} unexpected body: {trimmed}"))
-    }
+    OutpaceApi::new(port).probe_health(timeout)
 }
 
-/// Probes `http://127.0.0.1:<port>/healthz` and returns `true` only when Outpace
-/// replies with HTTP `200` and a trimmed body of `"ok"`.
+/// Returns `true` only when the engine readiness probe succeeds.
 pub fn probe_healthz(port: u16, timeout: Duration) -> bool {
     probe_healthz_detailed(port, timeout).is_ok()
 }
@@ -63,7 +43,7 @@ pub fn probe_healthz(port: u16, timeout: Duration) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
+    use std::io::{Read, Write};
     use std::thread;
 
     fn find_free_contiguous_range(count: u16) -> (u16, Vec<TcpListener>) {

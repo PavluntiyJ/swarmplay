@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 
 pub mod fake_engine;
+pub mod player_harness;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};

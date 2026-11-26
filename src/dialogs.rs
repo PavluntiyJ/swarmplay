@@ -1,21 +1,14 @@
 //! Native message dialogs with headless suppression for CI and automated tests.
+//!
+//! Every question uses buttons that say what they do ("Yes, open links in Swarmplay" /
+//! "Not now", "Retry download" / "Cancel"); there are no generic Yes/No/Cancel prompts.
+//! Custom labels need Common Controls v6, which `build.rs` declares in the exe manifest.
 
 use std::env;
 
 use rfd::{MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
 
-use crate::APP_NAME;
 use crate::input::mask_sensitive;
-
-/// Action chosen by the user from the interactive first-run dialog.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FirstRunAction {
-    Register,
-    Unregister,
-    OpenDocs,
-    OpenReleases,
-    Close,
-}
 
 /// Returns `true` when `SWARMPLAY_NO_DIALOGS` disables GUI prompts.
 pub fn dialogs_suppressed() -> bool {
@@ -43,7 +36,7 @@ pub fn show_error(title: &str, body: &str) {
         .set_level(MessageLevel::Error)
         .set_title(title)
         .set_description(body)
-        .set_buttons(MessageButtons::Ok)
+        .set_buttons(MessageButtons::OkCustom("Close".to_owned()))
         .show();
 }
 
@@ -58,90 +51,45 @@ pub fn show_info(title: &str, body: &str) {
         .set_level(MessageLevel::Info)
         .set_title(title)
         .set_description(body)
-        .set_buttons(MessageButtons::Ok)
+        .set_buttons(MessageButtons::OkCustom("Close".to_owned()))
         .show();
 }
 
-/// Prompts the user with a Yes/No confirmation dialog (`false` when suppressed).
-pub fn confirm_yes_no(title: &str, body: &str) -> bool {
+/// Asks a question whose two buttons describe their action (`accept_label` / `decline_label`).
+/// Returns `true` only when the user picks `accept_label`; `false` when suppressed or closed.
+pub fn ask(title: &str, body: &str, accept_label: &str, decline_label: &str) -> bool {
     if dialogs_suppressed() {
-        eprintln!("[CONFIRM] {title}: {}", mask_sensitive(body));
+        eprintln!(
+            "[ASK] {title}: {} [{accept_label} / {decline_label}] -> {decline_label}",
+            mask_sensitive(body)
+        );
         return false;
     }
 
-    matches!(
-        MessageDialog::new()
-            .set_level(MessageLevel::Info)
-            .set_title(title)
-            .set_description(body)
-            .set_buttons(MessageButtons::YesNo)
-            .show(),
-        MessageDialogResult::Yes | MessageDialogResult::Ok
-    )
+    let result = MessageDialog::new()
+        .set_level(MessageLevel::Info)
+        .set_title(title)
+        .set_description(body)
+        .set_buttons(MessageButtons::OkCancelCustom(
+            accept_label.to_owned(),
+            decline_label.to_owned(),
+        ))
+        .show();
+    is_accept(&result, accept_label)
+}
+
+fn is_accept(result: &MessageDialogResult, accept_label: &str) -> bool {
+    match result {
+        MessageDialogResult::Custom(label) => label == accept_label,
+        // Backends without custom-label support fall back to OK/Cancel.
+        MessageDialogResult::Ok | MessageDialogResult::Yes => true,
+        _ => false,
+    }
 }
 
 /// Prompts the user to retry a failed operation (`false` when suppressed).
-pub fn ask_retry(title: &str, body: &str) -> bool {
-    if dialogs_suppressed() {
-        eprintln!("[RETRY] {title}: {}", mask_sensitive(body));
-        return false;
-    }
-
-    let prompt = format!("{body}\n\nSelect OK to retry, or Cancel to abort.");
-    matches!(
-        MessageDialog::new()
-            .set_level(MessageLevel::Warning)
-            .set_title(title)
-            .set_description(prompt)
-            .set_buttons(MessageButtons::OkCancel)
-            .show(),
-        MessageDialogResult::Ok | MessageDialogResult::Yes
-    )
-}
-
-/// Displays the interactive first-run / settings dialog when launched without a link.
-pub fn show_first_run_dialog(already_registered: bool) -> FirstRunAction {
-    if dialogs_suppressed() {
-        return FirstRunAction::Close;
-    }
-
-    if already_registered {
-        let body = format!(
-            "{APP_NAME} is currently registered to handle acestream:// links for this user.\n\n\
-             Yes: Unregister acestream:// protocol handler\n\
-             No: Open releases page in browser\n\
-             Cancel: Close"
-        );
-        match MessageDialog::new()
-            .set_level(MessageLevel::Info)
-            .set_title(APP_NAME)
-            .set_description(body)
-            .set_buttons(MessageButtons::YesNoCancel)
-            .show()
-        {
-            MessageDialogResult::Yes => FirstRunAction::Unregister,
-            MessageDialogResult::No => FirstRunAction::OpenReleases,
-            _ => FirstRunAction::Close,
-        }
-    } else {
-        let body = format!(
-            "{APP_NAME} opens public acestream:// links in mpv using a local Outpace engine.\n\n\
-             Yes: Register acestream:// protocol handler for this user\n\
-             No: Open project documentation in browser\n\
-             Cancel: Close"
-        );
-        match MessageDialog::new()
-            .set_level(MessageLevel::Info)
-            .set_title(APP_NAME)
-            .set_description(body)
-            .set_buttons(MessageButtons::YesNoCancel)
-            .show()
-        {
-            MessageDialogResult::Yes => FirstRunAction::Register,
-            MessageDialogResult::No => FirstRunAction::OpenDocs,
-            _ => FirstRunAction::Close,
-        }
-    }
+pub fn ask_retry(title: &str, body: &str, retry_label: &str) -> bool {
+    ask(title, body, retry_label, "Cancel")
 }
 
 #[cfg(test)]
@@ -155,5 +103,19 @@ mod tests {
         assert!(dialogs_suppressed_with(|_| Some(" TRUE ".to_owned())));
         assert!(!dialogs_suppressed_with(|_| Some("0".to_owned())));
         assert!(!dialogs_suppressed_with(|_| None));
+    }
+
+    #[test]
+    fn only_the_accept_button_counts_as_yes() {
+        let accept = "Yes, open links in Swarmplay";
+        assert!(is_accept(
+            &MessageDialogResult::Custom(accept.to_owned()),
+            accept
+        ));
+        assert!(!is_accept(
+            &MessageDialogResult::Custom("Not now".to_owned()),
+            accept
+        ));
+        assert!(!is_accept(&MessageDialogResult::Cancel, accept));
     }
 }

@@ -84,6 +84,12 @@ fn parse_semver(raw: &str) -> Option<ParsedSemver> {
 /// Queries the GitHub Releases API with a 3-second timeout and returns `Some(UpdateNotice)`
 /// only when a newer release exists. Returns `None` silently on any network or parse failure.
 pub fn check_for_update_non_blocking(current_version: &str) -> Option<UpdateNotice> {
+    check_for_update(current_version).ok().flatten()
+}
+
+/// Like [`check_for_update_non_blocking`], but reports why a check failed, so the player
+/// menu's "Check for updates" never claims "up to date" after a network error.
+pub fn check_for_update(current_version: &str) -> Result<Option<UpdateNotice>, String> {
     let agent = build_http_agent(HttpTimeouts::total(UPDATE_CHECK_TIMEOUT));
     let user_agent = format!("{APP_NAME}/{APP_VERSION}");
 
@@ -92,15 +98,19 @@ pub fn check_for_update_non_blocking(current_version: &str) -> Option<UpdateNoti
         .set("User-Agent", &user_agent)
         .set("Accept", "application/vnd.github+json")
         .call()
-        .ok()?;
+        .map_err(|err| match err {
+            ureq::Error::Status(code, _) => format!("HTTP {code}"),
+            ureq::Error::Transport(t) => t.to_string(),
+        })?;
 
     if response.status() != 200 {
-        return None;
+        return Err(format!("HTTP {}", response.status()));
     }
 
-    let payload: LatestReleaseResponse = serde_json::from_reader(response.into_reader()).ok()?;
+    let payload: LatestReleaseResponse = serde_json::from_reader(response.into_reader())
+        .map_err(|err| format!("invalid release JSON: {err}"))?;
     if !is_newer_version(current_version, &payload.tag_name) {
-        return None;
+        return Ok(None);
     }
 
     let release_url = if payload.html_url.starts_with(RELEASES_URL) {
@@ -109,7 +119,7 @@ pub fn check_for_update_non_blocking(current_version: &str) -> Option<UpdateNoti
         RELEASES_URL.to_owned()
     };
 
-    Some(UpdateNotice {
+    Ok(Some(UpdateNotice {
         latest_version: payload
             .tag_name
             .trim()
@@ -118,7 +128,7 @@ pub fn check_for_update_non_blocking(current_version: &str) -> Option<UpdateNoti
             .unwrap_or(payload.tag_name.trim())
             .to_owned(),
         release_url,
-    })
+    }))
 }
 
 #[cfg(test)]

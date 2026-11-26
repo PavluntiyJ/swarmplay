@@ -1,5 +1,6 @@
 //! Outpace engine lifecycle, port selection, process supervision, and locking.
 
+pub mod api;
 pub mod port;
 pub mod process;
 pub mod state;
@@ -9,6 +10,7 @@ use std::error::Error;
 use std::fmt;
 use std::path::PathBuf;
 
+pub use api::{ApiMode, EngineApi, OutpaceApi, StreamEndpoints, StreamRoutes};
 pub use port::{probe_healthz, select_loopback_port};
 pub use process::{ManagedChild, build_outpace_command, resolve_outpace_binary};
 pub use state::{
