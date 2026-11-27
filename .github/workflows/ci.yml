@@ -130,16 +130,6 @@ jobs:
       - name: Build portable ZIP and Inno Setup installer
         shell: pwsh
         run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows-installer.ps1
-      - name: Upload Windows portable artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: windows-x64-portable
-          path: dist/swarmplay-*-windows-x64-portable.zip
-      - name: Upload Windows installer artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: windows-x64-installer
-          path: dist/swarmplay-*-windows-x64-setup.exe
       - name: Silent install, verify files and HKCU protocol, run headless, and uninstall
         shell: pwsh
         run: |
@@ -184,6 +174,20 @@ jobs:
           if (Test-Path -LiteralPath (Join-Path $installDir "swarmplay.exe")) { throw "Program files left behind after uninstall" }
           # Silent uninstall must keep user data (interactive uninstall asks first).
           if (-not (Test-Path -LiteralPath (Join-Path $configDir "config.toml"))) { throw "Silent uninstall deleted user settings" }
+      - name: Upload Windows portable artifact
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64-portable
+          path: dist/swarmplay-*-windows-x64-portable.zip
+          retention-days: 3
+      - name: Upload Windows installer artifact
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64-installer
+          path: dist/swarmplay-*-windows-x64-setup.exe
+          retention-days: 3
 
   fedora-container-smoke:
     name: Fedora container baseline
