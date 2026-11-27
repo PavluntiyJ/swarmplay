@@ -455,7 +455,7 @@ fn portable_first_run(
             "First-run link handling choice: accepted={accepted}"
         ));
         if accepted {
-            protocol::register(exe_path)
+            protocol::register(&protocol::handler_executable(exe_path))
                 .map_err(|e| format!("Failed to turn on link handling: {e}"))?;
         }
     }
@@ -516,8 +516,7 @@ fn handle_open_window(
 fn link_status(exe_path: &Path) -> &'static str {
     match protocol::registration_status() {
         Ok(RegistrationStatus::Swarmplay { command }) => {
-            let ours = format!("\"{}\"", exe_path.display()).to_ascii_lowercase();
-            if command.trim_start().to_ascii_lowercase().starts_with(&ours) {
+            if protocol::command_launches(&command, &protocol::handler_executable(exe_path)) {
                 "on"
             } else {
                 "other-copy"
@@ -871,9 +870,8 @@ fn run(opts: &CliOptions, debug_mode: bool) -> Result<(), String> {
             let _ = io::stdout().flush();
             Ok(())
         }
-        CliAction::Register => {
-            protocol::register(&exe_path).map_err(|e| format!("Failed to register: {e}"))
-        }
+        CliAction::Register => protocol::register(&protocol::handler_executable(&exe_path))
+            .map_err(|e| format!("Failed to register: {e}")),
         CliAction::Unregister => {
             protocol::unregister().map_err(|e| format!("Failed to unregister: {e}"))
         }

@@ -194,7 +194,8 @@ mod windows_tests {
     }
 }
 
-#[cfg(not(windows))]
+/// Platforms without a registration backend (Linux has `protocol::linux`).
+#[cfg(not(any(windows, all(unix, not(target_os = "macos")))))]
 mod non_windows_tests {
     use std::path::Path;
 

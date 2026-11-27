@@ -68,14 +68,16 @@ echo "Identifier hygiene check passed."
 # single disclaimer line in THIRD_PARTY_NOTICES.md and the link-parsing code + its tests.
 # Technically required spellings are stripped before matching:
 #   - the link scheme itself (`<scheme>://...`, `<scheme>:?...`);
-#   - the per-user protocol registry key (`Classes\<scheme>`).
+#   - the per-user protocol registry key (`Classes\<scheme>`);
+#   - the freedesktop MIME type for the scheme (`x-scheme-handler/<scheme>`), the Linux
+#     counterpart of the registry key.
 # Identifiers such as `parse_<scheme>_query` or `OUTPACE_ACE_COMPAT` never match because the
 # pattern requires a non-word character on both sides. Character classes below keep this
 # script from matching its own source.
 NAMING_ALLOWED_FILES=("THIRD_PARTY_NOTICES.md" "src/input.rs")
 NAMING_REGEX='(^|[^[:alnum:]_])(ac[e][ -]?str[e]am|ac[e][ -]?pl[a]yer)([^[:alnum:]_]|$)'
 # Third-party repository names are kept verbatim (ADR 0006 names a compatible engine fork).
-NAMING_STRIP='s/ac[e]str[e]am:[^[:space:]"'"'"'`)<>]*//Ig; s/Classes\\+ac[e]str[e]am//Ig; s#open-ott-play/outpace-ac[e]str[e]am##Ig'
+NAMING_STRIP='s/ac[e]str[e]am:[^[:space:]"'"'"'`)<>]*//Ig; s/Classes\\+ac[e]str[e]am//Ig; s#x-scheme-handler/ac[e]str[e]am##Ig; s#open-ott-play/outpace-ac[e]str[e]am##Ig'
 
 naming_status=0
 for file in "${FILES[@]}"; do
@@ -98,7 +100,7 @@ for file in "${FILES[@]}"; do
 done
 
 if [[ "$naming_status" -ne 0 ]]; then
-  echo "Use neutral wording (\"Swarmplay link\", \"P2P stream\"). Only the link scheme with '://' or ':?', the registry key, and the disclaimer in THIRD_PARTY_NOTICES.md are allowed." >&2
+  echo "Use neutral wording (\"Swarmplay link\", \"P2P stream\"). Only the link scheme with '://' or ':?', the registry key, the x-scheme-handler MIME type, and the disclaimer in THIRD_PARTY_NOTICES.md are allowed." >&2
   exit 1
 fi
 

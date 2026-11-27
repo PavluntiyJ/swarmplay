@@ -2,8 +2,10 @@
 
 use std::error::Error;
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+#[cfg(all(unix, not(target_os = "macos")))]
+pub mod linux;
 #[cfg(windows)]
 pub mod windows;
 
@@ -62,7 +64,11 @@ pub fn registration_status() -> Result<RegistrationStatus, ProtocolError> {
     {
         windows::registration_status()
     }
-    #[cfg(not(windows))]
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        linux::registration_status()
+    }
+    #[cfg(not(any(windows, all(unix, not(target_os = "macos")))))]
     {
         Ok(RegistrationStatus::UnsupportedPlatform)
     }
@@ -74,7 +80,11 @@ pub fn is_registered() -> Result<bool, ProtocolError> {
     {
         windows::is_registered()
     }
-    #[cfg(not(windows))]
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        linux::is_registered()
+    }
+    #[cfg(not(any(windows, all(unix, not(target_os = "macos")))))]
     {
         Err(ProtocolError::UnsupportedPlatform)
     }
@@ -86,7 +96,11 @@ pub fn register(exe_path: &Path) -> Result<(), ProtocolError> {
     {
         windows::register(exe_path)
     }
-    #[cfg(not(windows))]
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        linux::register(exe_path)
+    }
+    #[cfg(not(any(windows, all(unix, not(target_os = "macos")))))]
     {
         let _ = exe_path;
         Err(ProtocolError::UnsupportedPlatform)
@@ -99,8 +113,85 @@ pub fn unregister() -> Result<(), ProtocolError> {
     {
         windows::unregister()
     }
-    #[cfg(not(windows))]
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        linux::unregister()
+    }
+    #[cfg(not(any(windows, all(unix, not(target_os = "macos")))))]
     {
         Err(ProtocolError::UnsupportedPlatform)
+    }
+}
+
+/// The program the OS should start for a link: `exe_path`, except inside an AppImage, where
+/// `exe_path` lives on a temporary mount and the `APPIMAGE` variable names the real file.
+pub fn handler_executable(exe_path: &Path) -> PathBuf {
+    handler_executable_with(exe_path, std::env::var_os("APPIMAGE"))
+}
+
+fn handler_executable_with(exe_path: &Path, appimage: Option<std::ffi::OsString>) -> PathBuf {
+    if cfg!(all(unix, not(target_os = "macos")))
+        && let Some(path) = appimage.map(PathBuf::from)
+        && path.is_absolute()
+        && path.is_file()
+    {
+        return path;
+    }
+    exe_path.to_path_buf()
+}
+
+/// `true` when a registered handler `command` starts exactly `exe_path` (quoted first token).
+/// Windows paths compare case-insensitively.
+pub fn command_launches(command: &str, exe_path: &Path) -> bool {
+    let ours = format!("\"{}\"", exe_path.display());
+    let command = command.trim_start();
+    if cfg!(windows) {
+        command
+            .to_ascii_lowercase()
+            .starts_with(&ours.to_ascii_lowercase())
+    } else {
+        command.starts_with(&ours)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn handler_executable_prefers_a_real_appimage_file() {
+        let exe = Path::new("/tmp/.mount_x/usr/bin/swarmplay");
+        assert_eq!(handler_executable_with(exe, None), exe);
+        assert_eq!(
+            handler_executable_with(exe, Some("relative.AppImage".into())),
+            exe
+        );
+        assert_eq!(
+            handler_executable_with(exe, Some("/nonexistent/Swarmplay.AppImage".into())),
+            exe
+        );
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            let real = std::env::current_exe().unwrap();
+            assert_eq!(
+                handler_executable_with(exe, Some(real.clone().into_os_string())),
+                real
+            );
+        }
+    }
+
+    #[test]
+    fn command_launches_matches_the_quoted_program() {
+        let exe = Path::new("/opt/Swarm Play/swarmplay");
+        assert!(command_launches("\"/opt/Swarm Play/swarmplay\" %u", exe));
+        assert!(!command_launches(
+            "\"/opt/Swarm Play/swarmplay-old\" %u",
+            exe
+        ));
+        assert!(!command_launches("/usr/bin/swarmplay %u", exe));
+        assert_eq!(
+            command_launches("\"/OPT/Swarm Play/swarmplay\" %u", exe),
+            cfg!(windows)
+        );
     }
 }
