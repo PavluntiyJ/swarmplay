@@ -18,7 +18,7 @@ jobs:
     name: Identifier hygiene
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Check 40-hex identifier hygiene
         run: bash scripts/check-hygiene.sh
 
@@ -26,7 +26,7 @@ jobs:
     name: Cargo deny
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: EmbarkStudios/cargo-deny-action@v2
 
   check-and-test:
@@ -37,13 +37,13 @@ jobs:
         os: [windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Ensure pinned Rust toolchain
         run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@v2
       - name: Cache static-CRT Outpace build (Windows)
         if: runner.os == 'Windows'
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: build/outpace-cache
           key: outpace-win-${{ runner.os }}-${{ hashFiles('third-party.toml') }}
@@ -102,12 +102,12 @@ jobs:
     needs: check-and-test
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Ensure pinned Rust toolchain
         run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@v2
       - name: Cache static-CRT Outpace build (Windows)
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: build/outpace-cache
           key: outpace-win-${{ runner.os }}-${{ hashFiles('third-party.toml') }}
@@ -176,14 +176,14 @@ jobs:
           if (-not (Test-Path -LiteralPath (Join-Path $configDir "config.toml"))) { throw "Silent uninstall deleted user settings" }
       - name: Upload Windows portable artifact
         continue-on-error: true
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: windows-x64-portable
           path: dist/swarmplay-*-windows-x64-portable.zip
           retention-days: 3
       - name: Upload Windows installer artifact
         continue-on-error: true
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: windows-x64-installer
           path: dist/swarmplay-*-windows-x64-setup.exe
@@ -195,6 +195,6 @@ jobs:
     container:
       image: fedora:latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Verify Fedora container environment (Phase 3 .rpm smoke placeholder)
         run: cat /etc/os-release

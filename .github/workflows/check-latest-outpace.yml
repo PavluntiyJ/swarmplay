@@ -15,7 +15,7 @@ jobs:
     name: Contract check against latest Outpace release
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Ensure pinned Rust toolchain
         run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@v2
@@ -140,7 +140,7 @@ jobs:
 
       - name: Notify if upstream Windows binary drops VCRUNTIME
         if: steps.win_pe.outputs.win_vcruntime_free == 'true'
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         with:
           script: |
             const tag = "${{ steps.fetch.outputs.tag }}" || "unknown";
@@ -223,7 +223,7 @@ jobs:
 
       - name: Open issue on failure
         if: steps.fetch.outcome == 'failure' || steps.contract.outcome == 'failure'
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         with:
           script: |
             const tag = "${{ steps.fetch.outputs.tag }}" || "unknown";
