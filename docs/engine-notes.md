@@ -37,7 +37,7 @@ Future compatibility note: upstream also publishes `aarch64-apple-darwin`, `x86_
 ### uosc (`tomasklaen/uosc`, bundled)
 
 - **Version**: `5.13.0` (requires mpv >= `0.33`)
-- **License**: **LGPL-2.1-or-later** (`LICENSE.LGPL`)
+- **License**: **LGPL-2.1-only** (`LICENSE.LGPL`)
 - **Source archive**: `https://github.com/tomasklaen/uosc/archive/refs/tags/5.13.0.tar.gz`
 
 | Asset | URL | SHA-256 |

@@ -34,7 +34,7 @@ linux_x64_sha256 = "6c3fd3015e27c7adc4c3a50bd741e26d7999405ae4f07487989a0ca629af
 # URLs are templates expanded with {version}, so a Renovate bump of `version` changes them too.
 # renovate: datasource=github-releases depName=tomasklaen/uosc
 version = "5.13.0"
-license = "LGPL-2.1-or-later"
+license = "LGPL-2.1-only"
 source_url = "https://github.com/tomasklaen/uosc/archive/refs/tags/{version}.tar.gz"
 zip_url = "https://github.com/tomasklaen/uosc/releases/download/{version}/uosc.zip"
 zip_sha256 = "4be9da3289285300fa374496c3f1bfd7bb20ac08e890d25bd5a06b28eebe4882"

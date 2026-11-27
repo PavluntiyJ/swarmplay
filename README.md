@@ -85,4 +85,4 @@ See [docs/architecture.md](docs/architecture.md), [docs/engine-notes.md](docs/en
 ## License
 
 - Swarmplay's own code: [MIT](LICENSE)
-- Bundled third-party components (`Outpace` `AGPL-3.0-or-later`, `uosc` `LGPL-2.1-or-later`): see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+- Bundled third-party components (`Outpace` `AGPL-3.0-or-later`, `uosc` `LGPL-2.1-only`): see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

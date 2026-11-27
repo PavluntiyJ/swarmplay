@@ -134,7 +134,7 @@ build_deb() {
   # Debian keeps the license notice in /usr/share/doc/<pkg>/copyright.
   {
     echo "Swarmplay is licensed under the MIT license (below). Bundled components keep their"
-    echo "own licenses (Outpace: AGPL-3.0-or-later, uosc: LGPL-2.1-or-later); see"
+    echo "own licenses (Outpace: AGPL-3.0-or-later, uosc: LGPL-2.1-only); see"
     echo "/usr/share/licenses/swarmplay/ (THIRD_PARTY_NOTICES.md and license texts)."
     echo
     cat "${REPO_ROOT}/LICENSE"

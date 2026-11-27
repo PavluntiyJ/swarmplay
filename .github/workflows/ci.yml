@@ -65,6 +65,11 @@ jobs:
       - name: Run Clippy
         run: cargo clippy --all-targets -- -D warnings
 
+      - name: Rust crate notices are up to date (licenses/rust-crates.txt)
+        if: runner.os == 'Linux'
+        run: |
+          cargo fetch --locked
+          python3 scripts/generate-rust-notices.py --check
       - name: Fetch pinned third-party binaries (Linux)
         if: runner.os == 'Linux'
         run: |

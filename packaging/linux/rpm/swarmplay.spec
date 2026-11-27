@@ -10,7 +10,7 @@ Name:           swarmplay
 Version:        %{swarmplay_version}
 Release:        1
 Summary:        Plays P2P live stream links in mpv
-License:        MIT AND AGPL-3.0-or-later AND LGPL-2.1-or-later
+License:        MIT AND AGPL-3.0-or-later AND LGPL-2.1-only AND Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND ISC AND MPL-2.0 AND Unicode-3.0 AND CDLA-Permissive-2.0
 URL:            https://github.com/PavluntiyJ/swarmplay
 ExclusiveArch:  x86_64
 
@@ -30,7 +30,7 @@ Swarmplay is a small native launcher that opens stream links from the browser
 or the command line, starts the bundled Outpace engine on 127.0.0.1 only, and
 plays the stream in mpv with the uosc interface and a live status overlay.
 
-Bundled: Outpace (AGPL-3.0-or-later) and uosc (LGPL-2.1-or-later). Their
+Bundled: Outpace (AGPL-3.0-or-later) and uosc (LGPL-2.1-only). Their
 license texts and source links are in THIRD_PARTY_NOTICES.md.
 
 %prep
@@ -44,8 +44,8 @@ cp -a %{stage_root}/. %{buildroot}/
 %dir %{_datadir}/licenses/%{name}
 %dir %{_docdir}/%{name}
 %license %{_datadir}/licenses/%{name}/LICENSE
-%license %{_datadir}/licenses/%{name}/AGPL-3.0.txt
-%license %{_datadir}/licenses/%{name}/LGPL-2.1.txt
+# License texts and notices (licenses/*.txt: AGPL, LGPL, Apache, MPL, bundled and Rust notices).
+%license %{_datadir}/licenses/%{name}/*.txt
 %license %{_datadir}/licenses/%{name}/THIRD_PARTY_NOTICES.md
 %doc %{_docdir}/%{name}/README.md
 %{_bindir}/swarmplay

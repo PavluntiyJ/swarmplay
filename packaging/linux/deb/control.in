@@ -13,4 +13,4 @@ Description: plays P2P live stream links in mpv
  or the command line, starts the bundled Outpace engine on 127.0.0.1 only, and
  plays the stream in mpv with the uosc interface and a live status overlay.
  .
- Bundled: Outpace (AGPL-3.0-or-later) and uosc (LGPL-2.1-or-later).
+ Bundled: Outpace (AGPL-3.0-or-later) and uosc (LGPL-2.1-only).

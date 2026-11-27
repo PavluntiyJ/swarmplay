@@ -19,17 +19,26 @@ Every Swarmplay release artifact bundles the following unmodified third-party co
 
 - **Version**: `5.13.0`
 - **Upstream project**: https://github.com/tomasklaen/uosc
-- **License**: GNU Lesser General Public License v2.1 or later (`LGPL-2.1-or-later`)
+- **License**: GNU Lesser General Public License v2.1 (`LGPL-2.1-only`; upstream ships the LGPL 2.1 text without an "or later" grant)
 - **License text**: [licenses/LGPL-2.1.txt](licenses/LGPL-2.1.txt)
 - **Corresponding source archive**: https://github.com/tomasklaen/uosc/archive/refs/tags/5.13.0.tar.gz (also attached to each Swarmplay GitHub Release)
+- **Code by other authors inside uosc** (notices in [licenses/bundled-components.txt](licenses/bundled-components.txt)):
+  - `fzy.lua` (fzy-lua): `MIT`
+  - thumbnail FFI code from thumbfast in `utils.lua`: `MPL-2.0` ([licenses/MPL-2.0.txt](licenses/MPL-2.0.txt))
+  - `fonts/uosc_icons.otf` (Google Material Icons Round): `Apache-2.0` ([licenses/Apache-2.0.txt](licenses/Apache-2.0.txt))
+  - `ziggy-linux` / `ziggy-windows.exe` (uosc's helper program, written in Go): also contains the Go standard library, `golang.org/x/sys` (`BSD-3-Clause`), `github.com/atotto/clipboard` (`BSD-3-Clause`) and `github.com/pkg/browser` (`BSD-2-Clause`)
 
 ### AppImage type 2 runtime (Linux AppImage only)
 
 - **Version**: `20251108` (prepended unmodified to `swarmplay-<version>-x86_64.AppImage`; not part of the `.rpm` or `.deb`)
 - **Upstream project**: https://github.com/AppImage/type2-runtime
 - **License**: MIT
-- **Statically linked libraries** (per the upstream build scripts at that tag): libfuse `3.15.0` (library under the GNU LGPL v2.1; source https://github.com/libfuse/libfuse/releases/download/fuse-3.15.0/fuse-3.15.0.tar.xz), squashfuse `0.5.2` (`BSD-2-Clause`), and musl libc (`MIT`), built in Alpine Linux.
+- **Statically linked libraries** (per the upstream build scripts at that tag, built in Alpine Linux 3.21): libfuse `3.15.0` (library under the GNU LGPL v2.1; source https://github.com/libfuse/libfuse/releases/download/fuse-3.15.0/fuse-3.15.0.tar.xz, patched with the runtime's `patches/libfuse/mount.c.diff`), squashfuse `0.5.2` (`BSD-2-Clause`), zstd (`BSD-3-Clause`), zlib (`Zlib`), mimalloc (`MIT`) and musl libc (`MIT`). Copyright notices and license texts: [licenses/bundled-components.txt](licenses/bundled-components.txt).
 - **Corresponding source**: https://github.com/AppImage/type2-runtime/archive/refs/tags/20251108.tar.gz and https://github.com/libfuse/libfuse/releases/download/fuse-3.15.0/fuse-3.15.0.tar.xz (both pinned with SHA-256 in `third-party.toml` and attached to each Swarmplay GitHub Release that includes the AppImage)
+
+### Rust crates linked into Swarmplay
+
+`swarmplay` / `swarmplay.exe` statically links open-source Rust crates under permissive licenses (`MIT`, `Apache-2.0`, `BSD-3-Clause`, `ISC`, `Unicode-3.0`, `MPL-2.0`, `CDLA-Permissive-2.0`, and dual-licensed combinations). Every crate with its version, license and source, and all license texts shipped in those crates, are listed in [licenses/rust-crates.txt](licenses/rust-crates.txt), generated from `Cargo.lock` by `scripts/generate-rust-notices.py`. The source of the one `MPL-2.0` crate (`option-ext`) is available from crates.io and its repository listed there.
 
 ## 2. Written Offer for Corresponding Source Code
 

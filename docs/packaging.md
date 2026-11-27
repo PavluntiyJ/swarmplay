@@ -78,7 +78,7 @@ sized for the window's DPI), which the title bar, taskbar button, and Alt+Tab sh
 ## Licensing & Source Archives
 
 - Swarmplay's own Rust code and Lua/config files are licensed under **MIT** (`LICENSE`).
-- Bundled third-party binaries keep their original licenses (`Outpace` `AGPL-3.0-or-later`, `uosc` `LGPL-2.1-or-later`).
+- Bundled third-party binaries keep their original licenses (`Outpace` `AGPL-3.0-or-later`, `uosc` `LGPL-2.1-only`).
 - Every artifact includes `THIRD_PARTY_NOTICES.md` and `licenses/` (`AGPL-3.0.txt`, `LGPL-2.1.txt`).
 - The AppImage also contains the AppImage type 2 runtime (MIT; statically links libfuse under the LGPL v2.1); see `THIRD_PARTY_NOTICES.md`.
 - Every GitHub Release attaches `SHA256SUMS` and the exact upstream source archives for bundled copyleft components (`outpace-v1.3.0-src.tar.gz`, `uosc-5.13.0-src.tar.gz`, and with the AppImage also `type2-runtime-20251108-src.tar.gz` and `fuse-3.15.0.tar.xz`; URLs and SHA-256 in `third-party.toml` `[appimage_runtime]`), alongside permanent source links and a 3-year written offer in `THIRD_PARTY_NOTICES.md`.
