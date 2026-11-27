@@ -1,7 +1,7 @@
 //! Detached Outpace engine supervisor, reuse coordination, and readiness polling.
 
 use std::env;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::thread;
@@ -168,6 +168,14 @@ where
     let deadline = started + DEFAULT_STARTUP_TIMEOUT;
     loop {
         match probe_healthz_detailed(port, Duration::from_millis(250)) {
+            // Keep `engine.lock` until the supervisor has published `engine.json`;
+            // otherwise a launcher that starts in that window finds no state file,
+            // spawns a second engine, and cannot close the previous session.
+            Ok(_) if !engine_state_published(&paths.engine_state_file, port) => {
+                logger.debug(&format!(
+                    "127.0.0.1:{port}/healthz is up; waiting for the supervisor to publish engine.json"
+                ));
+            }
             Ok(detail) => {
                 logger.info(&format!(
                     "Outpace engine ready on 127.0.0.1:{port} in {}ms ({detail})",
@@ -393,6 +401,11 @@ pub fn run_supervisor_with_options(
 
         thread::sleep(options.poll_interval);
     }
+}
+
+/// Returns `true` once `engine.json` exists and names the engine on `port`.
+fn engine_state_published(state_file: &Path, port: u16) -> bool {
+    matches!(read_engine_state(state_file), Ok(Some(state)) if state.port == port)
 }
 
 fn unix_now() -> u64 {

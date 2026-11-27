@@ -7,12 +7,16 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use super::unique_temp_dir;
 
 pub const ID: &str = "0123456789abcdef0123456789abcdef01234567";
+
+/// Serializes `requests.log` appends across the fake engine's connection threads.
+static REQUEST_LOG_LOCK: Mutex<()> = Mutex::new(());
 
 /// Fake `outpace serve` entry point (same pattern as `tests/engine_lifecycle.rs`).
 ///
@@ -43,12 +47,18 @@ pub fn fake_outpace_serve() {
             let mut parts = req.lines().next().unwrap_or("").split_whitespace();
             let method = parts.next().unwrap_or("").to_owned();
             let target = parts.next().unwrap_or("/").to_owned();
-            if let Ok(mut f) = fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&log_path)
+            // `writeln!` on an unbuffered `File` issues several writes, so concurrent
+            // handlers could interleave (`DELETEGET /a` + ` /b`). Serialize and write
+            // each line with a single call.
             {
-                let _ = writeln!(f, "{method} {target}");
+                let _guard = REQUEST_LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                if let Ok(mut f) = fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&log_path)
+                {
+                    let _ = f.write_all(format!("{method} {target}\n").as_bytes());
+                }
             }
 
             let response: Vec<u8> = if target == "/healthz" {
