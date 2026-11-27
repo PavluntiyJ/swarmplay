@@ -171,6 +171,13 @@ fn parse_acestream_authority(rest: &str) -> Parsed {
             "empty stream id after acestream://".to_owned(),
         ));
     }
+    // The engine plays only 40-hex content ids (also through the compat `id=` route), so any
+    // other id is rejected here with a clear message instead of failing inside the engine.
+    if !is_hex40(id) {
+        return Err(InputError::InvalidSelector(
+            "stream id after acestream:// must be 40 hexadecimal characters".to_owned(),
+        ));
+    }
 
     let pairs = match query_opt {
         Some(q) if !q.is_empty() => parse_unique_query_pairs(q)?,
@@ -180,7 +187,7 @@ fn parse_acestream_authority(rest: &str) -> Parsed {
     let only_default_index =
         pairs.is_empty() || (pairs.len() == 1 && pairs[0].0 == "index" && pairs[0].1 == "0");
 
-    if is_hex40(id) && only_default_index {
+    if only_default_index {
         return Ok(content_id(id));
     }
 
@@ -830,6 +837,25 @@ mod tests {
             "acestream://\"quoted\"".to_owned(),
         ] {
             assert!(parse_playback_input(&bad).is_err(), "must reject {bad:?}");
+        }
+
+        // Percent-encoding hides the space, so these pass the character checks; the id itself
+        // is not 40-hex, which the engine never plays (upstream compat matrix: playback `id`
+        // is exactly 40 hex characters). Reject in the launcher, not at the engine.
+        for bad in [
+            "acestream://$(touch%20/tmp/x)",
+            "acestream://not-a-content-id",
+            "acestream://0123456789abcdef",
+            "acestream://cid:0123456789abcdef0123456789abcdef01234567",
+            "acestream://../../etc/passwd",
+        ] {
+            assert!(
+                matches!(
+                    parse_playback_input(bad),
+                    Err(InputError::InvalidSelector(_))
+                ),
+                "must reject non-hex id {bad:?}"
+            );
         }
 
         assert_eq!(

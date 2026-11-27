@@ -234,7 +234,7 @@ Swarmplay follows an **omnivorous input policy**: the launcher validates untrust
 
 | Input Form | Safety Check in Launcher | Mapped Outpace API Playback URL | Status Endpoint for Lua Overlay |
 | --- | --- | --- | --- |
-| `acestream://<id>` (optional `?index=0` or query) | Scheme `acestream://`, safe path/query chars, max length | Native `GET /streams/ace/<id>` (if 40-hex + optional `index=0`), else Compat `GET /ace/getstream?id=<id>&format=` | Native `GET /streams/ace/<id>/status` (or compat `stat_url`) |
+| `acestream://<id>` (optional `?index=0` or query) | Scheme `acestream://`, safe path/query chars, max length, `<id>` exactly 40 hex (the engine plays no other content id; other ids are rejected by the launcher) | Native `GET /streams/ace/<id>` (with no query or only `index=0`), else Compat `GET /ace/getstream?id=<id>&<query>&format=` | Native `GET /streams/ace/<id>/status` (or compat `stat_url`) |
 | `<40-hex>` (bare CLI arg) | Exact 40 ASCII hex digits | Native `GET /streams/ace/<id>` | Native `GET /streams/ace/<id>/status` |
 | `acestream:?content_id=<id>` | Safe query encoding, no duplicate/forbidden keys | Native `GET /streams/ace/<id>` (when 40-hex; same route as a bare content id, see ADR 0006) | Native `GET /streams/ace/<id>/status` |
 | `acestream:?infohash=<hash>` | Safe query encoding | Native `GET /streams/ace/ih:<hash>` (when 40-hex) | Native `GET /streams/ace/ih:<hash>/status` |
