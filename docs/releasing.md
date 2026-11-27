@@ -11,7 +11,7 @@ Swarmplay ships **no silent self-updates**. Users always run the exact, tested c
 
 1. **Pinned manifest**: All upstream versions, download URLs, and SHA-256 digests live in [`third-party.toml`](../third-party.toml).
 2. **Update PRs**:
-   - **Outpace & uosc** (plus Rust crates and GitHub Actions): Renovate (`renovate.json`) opens automated PRs updating version pins and digests. `automerge` is intentionally **disabled**.
+   - **Outpace & uosc** (plus Rust crates and GitHub Actions): Renovate (`renovate.json`) opens automated PRs updating version pins and digests. `automerge` is intentionally **disabled**. Download URLs in `third-party.toml` are `{version}` templates (enforced by `tests/third_party_manifest.rs`), so a version bump changes the URL too; the SHA-256 values still have to be updated by hand in the same PR. GitHub Actions are pinned by commit SHA with the version as a comment (`uses: owner/repo@<sha> # vX.Y.Z`); Renovate updates both, and `scripts/check-hygiene.sh` allows 40-hex tokens only in that line shape inside `.github/workflows/`.
    - **Windows `mpv` (SourceForge)**: Updated via the manual procedure in Section 3 (Renovate does not support SourceForge RSS out of the box, and automated weekly checks alert us if the pinned URL ever breaks).
 3. **Automated CI verification**: Every PR runs the full Windows + Linux CI suite, including:
    - Formatting, Clippy (`-D warnings`), unit tests, `cargo-deny`, and 40-hex identifier hygiene.

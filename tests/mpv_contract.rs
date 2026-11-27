@@ -644,8 +644,9 @@ fn mpv_reopens_session_on_mid_playback_status_404() {
                                     && socket.write_all(&head_buf).is_ok()
                                 {
                                     let _ = socket.flush();
-                                    // Keep initial connection alive while mid-playback 404 is observed.
-                                    for _ in 0..25 {
+                                    // Keep the first connection playing (~10 s) until the mid-playback
+                                    // 404 is seen.
+                                    for _ in 0..80 {
                                         if stop_conn.load(Ordering::Relaxed) {
                                             break;
                                         }
@@ -666,7 +667,12 @@ fn mpv_reopens_session_on_mid_playback_status_404() {
                             }
                         } else if req_path == st_path {
                             let count = st_hits.fetch_add(1, Ordering::SeqCst) + 1;
-                            if count <= 2 {
+                            if count == 1 {
+                                // Answer the first poll only after playback has started, like a
+                                // slow first `curl` on Windows: polling must resume anyway.
+                                thread::sleep(Duration::from_millis(1000));
+                            }
+                            if count <= 1 {
                                 let body = format!(
                                     r#"{{"network":"ace","id":"cid:{SAMPLE_HEX_ID}","phase":"playing","error":null,"clients":1,"peers":3,"buffer_ms":5000}}"#
                                 );
@@ -722,7 +728,7 @@ fn mpv_reopens_session_on_mid_playback_status_404() {
 
     let mut child = ManagedChild::spawn(&mut cmd).expect("spawn mpv");
 
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(20);
     let mut reopened = false;
     while Instant::now() < deadline {
         let log_text = fs::read_to_string(&log_file).unwrap_or_default();

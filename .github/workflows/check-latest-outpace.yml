@@ -8,17 +8,29 @@ on:
 
 permissions:
   contents: read
-  issues: write
 
 jobs:
-  check-latest-outpace:
+  # Downloads and runs the latest (unpinned) upstream release, so it gets no write access and no
+  # persisted credentials. Every upstream-derived value is validated before it becomes an output,
+  # and outputs reach shell and JavaScript only through environment variables (never `${{ }}`
+  # inside a script).
+  check:
     name: Contract check against latest Outpace release
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    outputs:
+      repo: ${{ steps.fetch.outputs.repo }}
+      tag: ${{ steps.fetch.outputs.tag }}
+      fetch_outcome: ${{ steps.fetch.outcome }}
+      contract_outcome: ${{ steps.contract.outcome }}
+      win_vcruntime_free: ${{ steps.win_pe.outputs.win_vcruntime_free }}
+      win_imports: ${{ steps.win_pe.outputs.win_imports }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Ensure pinned Rust toolchain
         run: rustup show active-toolchain
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Fetch latest Outpace release and verify SHA256SUMS
         id: fetch
@@ -27,9 +39,15 @@ jobs:
           set -euo pipefail
           # Engine repository comes from third-party.toml (ADR 0006: one edit switches the source).
           REPO=$(python3 -c 'import tomllib; print(tomllib.load(open("third-party.toml", "rb"))["outpace"]["repository"])')
+          [[ "$REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "unexpected repository: $REPO" >&2; exit 1; }
           echo "repo=$REPO" >> "$GITHUB_OUTPUT"
-          TAG=$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" \
+          TAG=$(curl -fsSL --proto '=https' "https://api.github.com/repos/${REPO}/releases/latest" \
             | python3 -c 'import json, sys; print(json.load(sys.stdin)["tag_name"])')
+          # The tag is upstream-controlled: only a plain version tag is used anywhere.
+          if [[ ! "$TAG" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z]+)*$ ]]; then
+            echo "unexpected release tag (not a version)" >&2
+            exit 1
+          fi
           VER="${TAG#v}"
           ASSET="outpace-${VER}-x86_64-unknown-linux-musl.tar.gz"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
@@ -38,8 +56,8 @@ jobs:
           WORKDIR=$(mktemp -d)
           echo "workdir=$WORKDIR" >> "$GITHUB_OUTPUT"
 
-          curl -fsSL "https://github.com/${REPO}/releases/download/${TAG}/SHA256SUMS" -o "$WORKDIR/SHA256SUMS"
-          curl -fsSL "https://github.com/${REPO}/releases/download/${TAG}/${ASSET}" -o "$WORKDIR/${ASSET}"
+          curl -fsSL --proto '=https' "https://github.com/${REPO}/releases/download/${TAG}/SHA256SUMS" -o "$WORKDIR/SHA256SUMS"
+          curl -fsSL --proto '=https' "https://github.com/${REPO}/releases/download/${TAG}/${ASSET}" -o "$WORKDIR/${ASSET}"
           (cd "$WORKDIR" && grep " ${ASSET}$" SHA256SUMS | sha256sum -c -)
           tar -xzf "$WORKDIR/${ASSET}" -C "$WORKDIR"
           OUTPACE_BIN=$(find "$WORKDIR" -type f -name outpace | head -n 1)
@@ -50,13 +68,14 @@ jobs:
         id: win_pe
         if: steps.fetch.outcome == 'success'
         continue-on-error: true
+        env:
+          TAG: ${{ steps.fetch.outputs.tag }}
+          VER: ${{ steps.fetch.outputs.ver }}
+          WORKDIR: ${{ steps.fetch.outputs.workdir }}
+          REPO: ${{ steps.fetch.outputs.repo }}
         run: |
           set -euo pipefail
-          TAG="${{ steps.fetch.outputs.tag }}"
-          VER="${{ steps.fetch.outputs.ver }}"
-          WORKDIR="${{ steps.fetch.outputs.workdir }}"
           WIN_ASSET="outpace-${VER}-x86_64-pc-windows-msvc.zip"
-          REPO="${{ steps.fetch.outputs.repo }}"
 
           if ! grep -q " ${WIN_ASSET}$" "$WORKDIR/SHA256SUMS"; then
             echo "win_vcruntime_free=false" >> "$GITHUB_OUTPUT"
@@ -64,7 +83,7 @@ jobs:
             exit 0
           fi
 
-          curl -fsSL "https://github.com/${REPO}/releases/download/${TAG}/${WIN_ASSET}" -o "$WORKDIR/${WIN_ASSET}"
+          curl -fsSL --proto '=https' "https://github.com/${REPO}/releases/download/${TAG}/${WIN_ASSET}" -o "$WORKDIR/${WIN_ASSET}"
           (cd "$WORKDIR" && grep " ${WIN_ASSET}$" SHA256SUMS | sha256sum -c -)
           WIN_DIR="$WORKDIR/win-extract"
           mkdir -p "$WIN_DIR"
@@ -102,13 +121,13 @@ jobs:
               return None
 
           def cstr(off):
-              end = data.find(b"\x00", off)
-              return data[off:end].decode("ascii", "replace")
+              end = data.find(b"\x00", off, off + 256)
+              return data[off:end].decode("ascii", "replace") if end != -1 else ""
 
           dlls = set()
           if imp_rva:
               off = rva_to_off(imp_rva)
-              while off is not None and off + 20 <= len(data):
+              while off is not None and off + 20 <= len(data) and len(dlls) < 256:
                   ilt, _, _, name_rva, iat = struct.unpack_from("<IIIII", data, off)
                   if ilt == 0 and name_rva == 0 and iat == 0:
                       break
@@ -119,7 +138,7 @@ jobs:
                   off += 20
           if delay_rva:
               off = rva_to_off(delay_rva)
-              while off is not None and off + 32 <= len(data):
+              while off is not None and off + 32 <= len(data) and len(dlls) < 256:
                   attrs, name_rva, _, iat = struct.unpack_from("<IIII", data, off)
                   if attrs == 0 and name_rva == 0 and iat == 0:
                       break
@@ -129,51 +148,18 @@ jobs:
                           dlls.add(cstr(noff))
                   off += 32
 
-          sorted_dlls = sorted(dlls, key=str.lower)
+          # Import names come from an upstream binary: only plain DLL file names are reported.
+          plain = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+          unexpected = any(not plain.match(d) for d in dlls)
+          sorted_dlls = sorted((d for d in dlls if plain.match(d)), key=str.lower)
           bad = [
               d for d in sorted_dlls
               if re.match(r"^(vcruntime|msvcp|msvcr|concrt|vcomp|mfc)", d, re.I)
           ]
-          print(f"win_vcruntime_free={'false' if bad else 'true'}")
+          free = not bad and not unexpected
+          print(f"win_vcruntime_free={'true' if free else 'false'}")
           print("win_imports=" + ", ".join(sorted_dlls))
           PY
-
-      - name: Notify if upstream Windows binary drops VCRUNTIME
-        if: steps.win_pe.outputs.win_vcruntime_free == 'true'
-        uses: actions/github-script@v9
-        with:
-          script: |
-            const tag = "${{ steps.fetch.outputs.tag }}" || "unknown";
-            const imports = "${{ steps.win_pe.outputs.win_imports }}" || "";
-            const title = `Upstream Outpace Windows binary no longer depends on VCRUNTIME (${tag})`;
-            const existing = await github.rest.issues.listForRepo({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              state: "open"
-            });
-            const match = existing.data.find(i => i.title === title);
-            const body = [
-              `The official Windows \`outpace.exe\` archive in \`${{ steps.fetch.outputs.repo }}\` \`${tag}\` no longer imports \`VCRUNTIME*\` or \`MSVCP*\` DLLs.`,
-              ``,
-              `- **Verified imports:** \`${imports}\``,
-              `- **Action:** Consider reverting Windows Outpace staging back to the official release asset in \`third-party.toml\` / \`scripts/fetch-third-party.ps1\` and removing \`scripts/build-outpace-windows.ps1\`.`,
-              `- **Workflow run:** ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`
-            ].join("\n");
-            if (match) {
-              await github.rest.issues.createComment({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                issue_number: match.number,
-                body
-              });
-            } else {
-              await github.rest.issues.create({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                title,
-                body
-              });
-            }
 
       - name: Run Outpace contract checks
         id: contract
@@ -221,12 +207,68 @@ jobs:
           # Run Swarmplay's Outpace binary contract tests against the latest release.
           cargo test --test engine_contract
 
-      - name: Open issue on failure
-        if: steps.fetch.outcome == 'failure' || steps.contract.outcome == 'failure'
-        uses: actions/github-script@v9
+  # Only this job can write issues. It never checks out code or runs upstream binaries.
+  report:
+    name: Report results
+    needs: check
+    if: always()
+    runs-on: ubuntu-24.04
+    permissions:
+      issues: write
+    steps:
+      - name: Notify if upstream Windows binary drops VCRUNTIME
+        if: needs.check.outputs.win_vcruntime_free == 'true'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          TAG: ${{ needs.check.outputs.tag }}
+          REPO: ${{ needs.check.outputs.repo }}
+          IMPORTS: ${{ needs.check.outputs.win_imports }}
         with:
           script: |
-            const tag = "${{ steps.fetch.outputs.tag }}" || "unknown";
+            const tag = process.env.TAG || "unknown";
+            const imports = process.env.IMPORTS || "";
+            const title = `Upstream Outpace Windows binary no longer depends on VCRUNTIME (${tag})`;
+            const existing = await github.rest.issues.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: "open"
+            });
+            const match = existing.data.find(i => i.title === title);
+            const body = [
+              `The official Windows \`outpace.exe\` archive in \`${process.env.REPO}\` \`${tag}\` no longer imports \`VCRUNTIME*\` or \`MSVCP*\` DLLs.`,
+              ``,
+              `- **Verified imports:** \`${imports}\``,
+              `- **Action:** Consider reverting Windows Outpace staging back to the official release asset in \`third-party.toml\` / \`scripts/fetch-third-party.ps1\` and removing \`scripts/build-outpace-windows.ps1\`.`,
+              `- **Workflow run:** ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`
+            ].join("\n");
+            if (match) {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: match.number,
+                body
+              });
+            } else {
+              await github.rest.issues.create({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                title,
+                body
+              });
+            }
+
+      - name: Open issue on failure
+        if: >-
+          needs.check.result != 'success' ||
+          needs.check.outputs.fetch_outcome == 'failure' ||
+          needs.check.outputs.contract_outcome == 'failure'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          TAG: ${{ needs.check.outputs.tag }}
+          REPO: ${{ needs.check.outputs.repo }}
+        with:
+          script: |
+            const tag = process.env.TAG || "unknown";
             const title = `Latest Outpace compatibility check failed (${tag})`;
             const existing = await github.rest.issues.listForRepo({
               owner: context.repo.owner,
@@ -236,7 +278,7 @@ jobs:
             });
             const match = existing.data.find(i => i.title === title);
             const body = [
-              `The weekly contract check against the latest \`${{ steps.fetch.outputs.repo }}\` release failed.`,
+              `The weekly contract check against the latest \`${process.env.REPO || "upstream"}\` release failed.`,
               ``,
               `- **Latest upstream tag:** \`${tag}\``,
               `- **Workflow run:** ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,

@@ -31,13 +31,14 @@ linux_x64_url = "https://github.com/{repository}/releases/download/{tag}/outpace
 linux_x64_sha256 = "6c3fd3015e27c7adc4c3a50bd741e26d7999405ae4f07487989a0ca629af3c0b"
 
 [uosc]
+# URLs are templates expanded with {version}, so a Renovate bump of `version` changes them too.
 # renovate: datasource=github-releases depName=tomasklaen/uosc
 version = "5.13.0"
 license = "LGPL-2.1-or-later"
-source_url = "https://github.com/tomasklaen/uosc/archive/refs/tags/5.13.0.tar.gz"
-zip_url = "https://github.com/tomasklaen/uosc/releases/download/5.13.0/uosc.zip"
+source_url = "https://github.com/tomasklaen/uosc/archive/refs/tags/{version}.tar.gz"
+zip_url = "https://github.com/tomasklaen/uosc/releases/download/{version}/uosc.zip"
 zip_sha256 = "4be9da3289285300fa374496c3f1bfd7bb20ac08e890d25bd5a06b28eebe4882"
-conf_url = "https://github.com/tomasklaen/uosc/releases/download/5.13.0/uosc.conf"
+conf_url = "https://github.com/tomasklaen/uosc/releases/download/{version}/uosc.conf"
 conf_sha256 = "d956aea5d2e90f7690ede41c6a23f855d045f3aa9b05932df27d8045fa3b3396"
 
 [mpv_windows]
@@ -60,7 +61,7 @@ exe_sha256 = "4339290369818126ff221b40c32b59ea768678418ca66e9cfce9ff4c478b3571"
 version = "1.9.1"
 bundled = false
 license = "MIT"
-url = "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage"
+url = "https://github.com/AppImage/appimagetool/releases/download/{version}/appimagetool-x86_64.AppImage"
 sha256 = "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"
 
 [appimage_runtime]
@@ -70,11 +71,11 @@ sha256 = "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"
 version = "20251108"
 bundled = true
 license = "MIT"
-url = "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64"
+url = "https://github.com/AppImage/type2-runtime/releases/download/{version}/runtime-x86_64"
 sha256 = "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d"
 # Attached to every release that ships the AppImage (LGPL-2.1 section 6: the runtime statically
 # links libfuse, so both the library source and the work that uses it are offered).
-source_url = "https://github.com/AppImage/type2-runtime/archive/refs/tags/20251108.tar.gz"
+source_url = "https://github.com/AppImage/type2-runtime/archive/refs/tags/{version}.tar.gz"
 source_sha256 = "4c4f6df4647c9f01f871d7edd3716d8aeeffda9d22ffbebe3fccd95a6ab52c95"
 # libfuse version and checksum as pinned by the runtime's own build script at this tag.
 libfuse_version = "3.15.0"

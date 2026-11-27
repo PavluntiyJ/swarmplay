@@ -102,3 +102,53 @@ fn renovate_tracks_the_configured_repository() {
         "the renovate depName comment above [outpace].version must match `repository`"
     );
 }
+
+/// Audit F-14: Renovate only edits `version = "..."`. A URL that spells out the version would
+/// keep downloading (and labelling) the old release after a bump, with CI still green.
+#[test]
+fn renovate_managed_urls_use_the_version_template() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("third-party.toml");
+    let text = std::fs::read_to_string(path).expect("read third-party.toml");
+    let manifest: toml::Value = toml::from_str(&text).expect("parse third-party.toml");
+    // Sections whose `version` line carries a `# renovate:` comment.
+    let mut managed = Vec::new();
+    let mut current = String::new();
+    let mut renovate_comment = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            current = name.to_owned();
+        } else if line.starts_with("# renovate:") {
+            renovate_comment = true;
+        } else if renovate_comment && line.starts_with("version") {
+            managed.push(current.clone());
+            renovate_comment = false;
+        }
+    }
+    assert!(
+        managed.len() >= 4,
+        "expected outpace, uosc, appimagetool and appimage_runtime: {managed:?}"
+    );
+    for name in managed {
+        let section = manifest[name.as_str()].as_table().expect("section");
+        let version = section["version"].as_str().expect("version");
+        for (key, value) in section {
+            let Some(url) = value.as_str() else { continue };
+            if !key.ends_with("_url") && key != "url" {
+                continue;
+            }
+            // Keys of a different component (`libfuse_*`) have their own version.
+            if key.starts_with("libfuse_") {
+                continue;
+            }
+            assert!(
+                !url.contains(version),
+                "[{name}].{key} hard-codes version {version}; use {{version}}: {url}"
+            );
+            assert!(
+                url.contains("{version}") || url.contains("{tag}"),
+                "[{name}].{key} must follow the version: {url}"
+            );
+        }
+    }
+}

@@ -16,9 +16,11 @@ concurrency:
 jobs:
   hygiene:
     name: Identifier hygiene
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Check 40-hex identifier hygiene
         run: bash scripts/check-hygiene.sh
       - name: Check agent MCP config parity
@@ -26,29 +28,33 @@ jobs:
 
   deny:
     name: Cargo deny
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
-      - uses: EmbarkStudios/cargo-deny-action@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
 
   check-and-test:
     name: Build, unit, and contract tests (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest]
+        os: [windows-latest, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Ensure pinned Rust toolchain
         run: rustup show active-toolchain
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Cache static-CRT Outpace build (Windows)
         if: runner.os == 'Windows'
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/outpace-cache
-          key: outpace-win-${{ runner.os }}-${{ hashFiles('third-party.toml') }}
+          key: outpace-win-${{ runner.os }}-${{ hashFiles('third-party.toml', 'rust-toolchain.toml') }}
       - name: Install Linux build and test dependencies
         if: runner.os == 'Linux'
         run: |
@@ -104,15 +110,17 @@ jobs:
     needs: check-and-test
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Ensure pinned Rust toolchain
         run: rustup show active-toolchain
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Cache static-CRT Outpace build (Windows)
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/outpace-cache
-          key: outpace-win-${{ runner.os }}-${{ hashFiles('third-party.toml') }}
+          key: outpace-win-${{ runner.os }}-${{ hashFiles('third-party.toml', 'rust-toolchain.toml') }}
       - name: Install Inno Setup 7.1.1 (pinned, SHA-256 verified)
         shell: pwsh
         env:
@@ -178,28 +186,30 @@ jobs:
           if (-not (Test-Path -LiteralPath (Join-Path $configDir "config.toml"))) { throw "Silent uninstall deleted user settings" }
       - name: Upload Windows portable artifact
         continue-on-error: true
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-x64-portable
           path: dist/swarmplay-*-windows-x64-portable.zip
-          retention-days: 3
+          retention-days: 1
       - name: Upload Windows installer artifact
         continue-on-error: true
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-x64-installer
           path: dist/swarmplay-*-windows-x64-setup.exe
-          retention-days: 3
+          retention-days: 1
 
   linux-packages:
     name: Linux packages (build, install, and smoke test)
     needs: check-and-test
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Ensure pinned Rust toolchain
         run: rustup show active-toolchain
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Install packaging tools
         run: |
           sudo apt-get update
@@ -211,12 +221,16 @@ jobs:
           appimage="$(echo dist/swarmplay-*-x86_64.AppImage)"
           APPIMAGE_EXTRACT_AND_RUN=1 "$appimage" --version
           APPIMAGE_EXTRACT_AND_RUN=1 "$appimage" --check-link "acestream://0123456789abcdef0123456789abcdef01234567"
+          # The bundled engine starts from inside the AppImage (mpv itself is not needed here).
+          diag="$(SWARMPLAY_NO_DIALOGS=1 APPIMAGE_EXTRACT_AND_RUN=1 "$appimage" --diagnose 2>&1 || true)"
+          echo "$diag"
+          grep -q 'Trial engine /healthz.*OK' <<<"$diag"
       # Install smoke tests run in throwaway containers on this runner, so testing the
       # packages needs no artifact upload (Actions artifact storage is quota-limited).
-      - name: Install, play headless, check orphans, uninstall (fedora:latest, rpm)
+      - name: Install, play headless, check orphans, uninstall (fedora:45, rpm)
         run: |
           rpm_file="$(echo dist/swarmplay-*.x86_64.rpm)"
-          docker run --rm -v "$PWD":/src:ro -w /src fedora:latest \
+          docker run --rm -v "$PWD":/src:ro -w /src fedora:45 \
             bash scripts/smoke-linux-package.sh "$rpm_file"
       - name: Install, play headless, check orphans, uninstall (ubuntu:24.04, deb)
         run: |

@@ -198,8 +198,13 @@ try {
     $uoscCfg = $manifest["uosc"]
     $uoscZip = Join-Path $workDir "uosc.zip"
     $uoscExtract = Join-Path $workDir "uosc-extract"
+    # `{version}` template (third-party.toml), so a version bump changes the URL too.
+    $uoscZipUrl = ([string]$uoscCfg["zip_url"]).Replace("{version}", [string]$uoscCfg["version"])
+    if ($uoscZipUrl -match '[{}]') {
+        throw "Unresolved template in [uosc].zip_url: $uoscZipUrl"
+    }
     Invoke-VerifiedDownload `
-        -Url $uoscCfg["zip_url"] `
+        -Url $uoscZipUrl `
         -ExpectedSha256 $uoscCfg["zip_sha256"] `
         -DestPath $uoscZip
 

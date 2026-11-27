@@ -43,9 +43,15 @@ for f in /usr/lib/swarmplay/outpace /usr/lib/swarmplay/mpv-config/mpv.conf \
          /usr/lib/swarmplay/mpv-config/scripts/uosc/main.lua \
          /usr/share/icons/hicolor/256x256/apps/swarmplay.png \
          /usr/share/licenses/swarmplay/THIRD_PARTY_NOTICES.md \
-         /usr/share/licenses/swarmplay/AGPL-3.0.txt; do
+         /usr/share/licenses/swarmplay/LICENSE \
+         /usr/share/licenses/swarmplay/AGPL-3.0.txt \
+         /usr/share/licenses/swarmplay/LGPL-2.1.txt; do
   [[ -e "$f" ]] || fail "missing $f"
 done
+# uosc's helper (clipboard, file dialogs); only the Linux build is shipped.
+[[ -x /usr/lib/swarmplay/mpv-config/scripts/uosc/bin/ziggy-linux ]] || fail "ziggy-linux missing or not executable"
+[[ -z "$(find /usr/lib/swarmplay/mpv-config/scripts/uosc/bin -type f ! -name ziggy-linux)" ]] \
+  || fail "non-Linux ziggy binaries shipped"
 desktop-file-validate /usr/share/applications/swarmplay.desktop
 command -v mpv >/dev/null || fail "mpv dependency not installed"
 command -v curl >/dev/null || fail "curl dependency not installed"
@@ -62,6 +68,19 @@ echo "$diag"
 grep -q 'outpace binary: /usr/lib/swarmplay/outpace' <<<"$diag" || fail "outpace not resolved from the app dir"
 grep -q 'mpv-config dir: /usr/lib/swarmplay/mpv-config' <<<"$diag" || fail "mpv-config not resolved"
 grep -q 'Trial engine /healthz.*OK' <<<"$diag" || fail "trial engine did not answer /healthz"
+
+step "Link registration (per-user, in the throwaway HOME)"
+swarmplay --register
+grep -q '^x-scheme-handler/acestream=swarmplay.desktop;' "${HOME}/.config/mimeapps.list" \
+  || fail "--register did not set the default handler"
+grep -q '^StartupWMClass=swarmplay$' "${HOME}/.local/share/applications/swarmplay.desktop" \
+  || fail "registered desktop entry lacks StartupWMClass"
+# The package ships the icon, so registration must not copy one into the user's data.
+[[ ! -e "${HOME}/.local/share/icons/hicolor/256x256/apps/swarmplay.png" ]] \
+  || fail "--register copied an icon although the package provides it"
+[[ "$(swarmplay --link-status)" == on ]] || fail "--link-status is not 'on' after --register"
+swarmplay --unregister
+[[ ! -e "${HOME}/.local/share/applications/swarmplay.desktop" ]] || fail "--unregister left the desktop entry"
 
 step "Headless playback of the synthetic ID under Xvfb"
 Xvfb :99 -screen 0 1280x720x24 -nolisten tcp >/dev/null 2>&1 &

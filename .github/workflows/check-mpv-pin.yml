@@ -13,9 +13,11 @@ permissions:
 jobs:
   verify-mpv-pin:
     name: Verify pinned SourceForge mpv archive
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Download and verify pinned mpv archive
         id: verify
@@ -31,7 +33,7 @@ jobs:
           TMP_FILE=$(mktemp)
           trap 'rm -f "$TMP_FILE"' EXIT
 
-          curl -fsSL --retry 3 --max-time 180 "$URL" -o "$TMP_FILE"
+          curl -fsSL --proto '=https' --retry 3 --max-time 180 "$URL" -o "$TMP_FILE"
           ACTUAL_SHA=$(sha256sum "$TMP_FILE" | awk '{print $1}')
 
           if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
@@ -42,11 +44,15 @@ jobs:
 
       - name: Open issue on failure
         if: steps.verify.outcome == 'failure'
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        # Values reach the script through the environment, never interpolated into its source.
+        env:
+          VERSION: ${{ steps.verify.outputs.version }}
+          URL: ${{ steps.verify.outputs.url }}
         with:
           script: |
-            const version = "${{ steps.verify.outputs.version }}";
-            const url = "${{ steps.verify.outputs.url }}";
+            const version = process.env.VERSION || "unknown";
+            const url = process.env.URL || "";
             const title = `Pinned Windows mpv archive check failed (${version})`;
             const existing = await github.rest.issues.listForRepo({
               owner: context.repo.owner,

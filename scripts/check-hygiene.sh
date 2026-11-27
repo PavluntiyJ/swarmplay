@@ -29,6 +29,9 @@ fi
 
 status=0
 REGEX='(^|[^0-9a-fA-F])([0-9a-fA-F]{40})([^0-9a-fA-F]|$)'
+# GitHub Actions pinned by commit (`uses: owner/repo@<sha> # vX.Y.Z`) are the only other
+# 40-hex tokens allowed, and only on that exact line shape inside .github/workflows/.
+ACTION_PIN_REGEX='^[[:space:]]*(- )?uses:[[:space:]]+[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}[[:space:]]+#[[:space:]]+v[0-9][0-9A-Za-z.-]*[[:space:]]*$'
 
 for file in "${FILES[@]}"; do
   [[ -f "$file" ]] || continue
@@ -41,6 +44,10 @@ for file in "${FILES[@]}"; do
   lineno=0
   while IFS= read -r line || [[ -n "$line" ]]; do
     ((lineno++)) || true
+    if [[ "$file" == .github/workflows/* || "$file" == ./.github/workflows/* ]] \
+      && [[ "$line" =~ $ACTION_PIN_REGEX ]]; then
+      continue
+    fi
     rest="$line"
     while [[ "$rest" =~ $REGEX ]]; do
       token="${BASH_REMATCH[2]}"

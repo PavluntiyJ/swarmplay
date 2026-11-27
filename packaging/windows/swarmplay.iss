@@ -128,8 +128,13 @@ Name: "{autodesktop}\Swarmplay"; Filename: "{app}\swarmplay.exe"; WorkingDir: "{
 ; registration is never touched.
 Filename: "{app}\swarmplay.exe"; Parameters: "--register"; Flags: runhidden waituntilterminated; Tasks: registerlinks
 
+[InstallDelete]
+; Upgrades replace the player scripts completely, so files a newer uosc dropped never linger.
+Type: filesandordirs; Name: "{app}\mpv-config"
+
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\mpv"
+Type: files; Name: "{app}\mpv.download.part"
 Type: filesandordirs; Name: "{app}\mpv.staging"
 Type: filesandordirs; Name: "{app}\mpv.old"
 Type: dirifempty; Name: "{app}"
@@ -194,9 +199,15 @@ end;
 
 procedure InitializeWizard;
 begin
-  // /MPVURL= and /MPVSHA256= exist only for CI/offline mirrors; defaults are the pins.
+#ifdef AllowMpvOverride
+  // Test builds only (ISCC /DAllowMpvOverride): /MPVURL= and /MPVSHA256= point at a mirror.
+  // A release installer always uses the pins from third-party.toml.
   MpvUrl := ExpandConstant('{param:MPVURL|{#MpvUrl}}');
   MpvSha256 := Lowercase(ExpandConstant('{param:MPVSHA256|{#MpvSha256}}'));
+#else
+  MpvUrl := '{#MpvUrl}';
+  MpvSha256 := Lowercase('{#MpvSha256}');
+#endif
   MpvExeSha256 := Lowercase('{#MpvExeSha256}');
   NeedMpvExtract := False;
   DownloadPage := CreateDownloadPage(SetupMessage(msgWizardPreparing), CustomMessage('DownloadingMpv'), @OnDownloadProgress);

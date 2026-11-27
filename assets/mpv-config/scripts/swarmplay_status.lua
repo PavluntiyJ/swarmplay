@@ -639,6 +639,12 @@ function poll_status()
         end
 
         if http_code >= 200 and http_code < 300 and body ~= "" then
+            -- Playback may have started before this first answer arrived (a slow first `curl`,
+            -- typical on Windows); `mark_playing` then stopped polling. Start the watchdog now,
+            -- or a session the engine closes mid-playback would go unnoticed.
+            if not saw_active_status and state == "playing" and not poll_timer then
+                schedule_polling(WATCHDOG_INTERVAL_SECS)
+            end
             saw_active_status = true
             local data = utils.parse_json(body)
             if opts.api_mode == "compat" then

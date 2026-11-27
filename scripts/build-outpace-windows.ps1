@@ -105,7 +105,17 @@ function Invoke-VerifiedSourceDownload {
         $ProgressPreference = "SilentlyContinue"
         try {
             Write-Host "Downloading Outpace source archive $Url ..."
-            Invoke-WebRequest -Uri $Url -OutFile $tempFile -Headers @{ "User-Agent" = "Swarmplay/0.1.0" } -UseBasicParsing
+            # Retries with a timeout: a stalled connection must not hang the CI job.
+            for ($attempt = 1; ; $attempt++) {
+                try {
+                    Invoke-WebRequest -Uri $Url -OutFile $tempFile -Headers @{ "User-Agent" = "Swarmplay/0.1.0" } -UseBasicParsing -TimeoutSec 120
+                    break
+                } catch {
+                    if ($attempt -ge 3) { throw }
+                    Write-Host "Download attempt $attempt failed ($($_.Exception.Message)); retrying..."
+                    Start-Sleep -Seconds (5 * $attempt)
+                }
+            }
         } finally {
             $ProgressPreference = $prevProgress
         }
@@ -232,7 +242,9 @@ try {
     }
     $workspaceDir = $cargoToml.Directory.FullName
 
-    $cargoTargetDir = Join-Path $CacheRoot "target"
+    # Build output stays in the temporary work directory: only the finished outpace.exe goes
+    # into the cache (the full target/ directory would be hundreds of megabytes).
+    $cargoTargetDir = Join-Path $workDir "target"
     New-Item -ItemType Directory -Path $cargoTargetDir -Force | Out-Null
 
     Write-Host "Building unmodified Outpace v$version from verified source ($targetTriple, +crt-static)..."
