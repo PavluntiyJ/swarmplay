@@ -1,0 +1,9 @@
+# Project-scoped Codex configuration.
+# Codex loads this file only for trusted projects: approve the trust prompt, or set
+# [projects.'<absolute path>'] trust_level = "trusted" in ~/.codex/config.toml.
+
+[mcp_servers.context7]
+url = "https://mcp.context7.com/mcp"
+
+[mcp_servers."microsoft-learn"]
+url = "https://learn.microsoft.com/api/mcp"

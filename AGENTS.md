@@ -25,7 +25,7 @@ Follow these repository rules whenever working on `PavluntiyJ/swarmplay`:
 - Mask content IDs and infohashes in all log output.
 
 ## 4. Verification & Dependencies
-- Check `docs/engine-notes.md` and `docs/adr/` before changing engine or player behavior; consult Context7 (`context7`) and Microsoft Learn (`microsoft-learn`) MCP servers for crate/Windows API details instead of guessing.
+- Check `docs/engine-notes.md` and `docs/adr/` before changing engine or player behavior; consult Context7 (`context7`) and Microsoft Learn (`microsoft-learn`) MCP servers for crate/Windows API details instead of guessing (per-client setup: `docs/agent-mcp.md`).
 - Never add non-permissive crates to Swarmplay's Rust code (`cargo deny check` enforces `deny.toml`).
 - Every change must pass `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `cargo deny check`, and `bash scripts/check-hygiene.sh`.
 - Never push to `main`, create the public GitHub repository, or publish a GitHub Release without explicit maintainer approval.
