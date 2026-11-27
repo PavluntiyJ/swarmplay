@@ -59,11 +59,54 @@ fn second_link_replaces_stream_in_existing_window_and_closes_previous_session() 
     );
 }
 
-/// A crashed or `kill -9`ed launcher must not leave its mpv window running (AGENTS.md:
-/// no orphan child processes). Linux relies on `PR_SET_PDEATHSIG` for this.
-#[cfg(target_os = "linux")]
+/// Two links opened at the same moment with no window open must end up in one window
+/// (window.lock), not two players fighting over the IPC socket.
+#[test]
+fn simultaneous_cold_start_links_share_one_window() {
+    let Some(mpv_bin) = find_mpv() else { return };
+    let mut h = Harness::new("cold-start-race", false, mpv_bin);
+
+    let first = h.launch(&format!("acestream://{ID}"));
+    let second = h.launch(&format!("acestream:?infohash={ID}"));
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(40);
+    let mut exited = None;
+    while exited.is_none() && std::time::Instant::now() < deadline {
+        for idx in [first, second] {
+            if !h.is_running(idx) {
+                exited = Some(idx);
+            }
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    let exited = exited.unwrap_or_else(|| {
+        panic!(
+            "neither launcher handed off; two windows are open\n{}",
+            h.diagnostics()
+        )
+    });
+    let status = h.wait_exit(exited, Duration::from_secs(1));
+    assert!(
+        matches!(status, Some(s) if s.success()),
+        "the launcher that found the window should hand off and exit, got {status:?}\n{}",
+        h.diagnostics()
+    );
+    let other = if exited == first { second } else { first };
+    thread::sleep(Duration::from_secs(1));
+    assert!(
+        h.is_running(other),
+        "the window owner must keep running\n{}",
+        h.diagnostics()
+    );
+}
+
+/// A crashed or killed launcher must not leave its mpv window running (AGENTS.md: no orphan
+/// child processes). Linux relies on `PR_SET_PDEATHSIG`, Windows on a kill-on-close Job Object.
+#[cfg(any(target_os = "linux", windows))]
 #[test]
 fn killed_launcher_takes_its_player_window_down() {
+    use common::player_harness::{kill_pid, process_alive};
+
     let Some(mpv_bin) = find_mpv() else { return };
     let mut h = Harness::new("killed-launcher", false, mpv_bin);
 
@@ -76,33 +119,17 @@ fn killed_launcher_takes_its_player_window_down() {
     let mpv_pid = h
         .mpv_pid(Duration::from_secs(10))
         .unwrap_or_else(|| panic!("could not read mpv pid over IPC\n{}", h.diagnostics()));
+    assert!(process_alive(mpv_pid), "mpv pid {mpv_pid} is not running");
 
     h.kill_launcher_only(launcher);
 
-    let proc_dir = std::path::PathBuf::from(format!("/proc/{mpv_pid}"));
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    // Reparented to init/subreaper, which reaps it; a lingering zombie also counts as gone.
-    let alive = || {
-        std::fs::read_to_string(proc_dir.join("stat"))
-            .map(|stat| {
-                !stat
-                    .rsplit(')')
-                    .next()
-                    .unwrap_or("")
-                    .trim_start()
-                    .starts_with('Z')
-            })
-            .unwrap_or(false)
-    };
-    while alive() && std::time::Instant::now() < deadline {
+    while process_alive(mpv_pid) && std::time::Instant::now() < deadline {
         thread::sleep(Duration::from_millis(100));
     }
-    let still_alive = alive();
+    let still_alive = process_alive(mpv_pid);
     if still_alive {
-        // Safety: clean up the orphan so it does not outlive the test run.
-        unsafe {
-            libc::kill(mpv_pid as i32, libc::SIGKILL);
-        }
+        kill_pid(mpv_pid);
     }
     assert!(
         !still_alive,

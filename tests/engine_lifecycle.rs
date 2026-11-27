@@ -80,6 +80,7 @@ fn ensure_engine_reuses_healthy_running_engine() {
             port: fake.port(),
             started_at_unix: 1_700_000_000,
             version: "0.1.0".to_owned(),
+            engine: swarmplay::engine::state::ENGINE_KIND_OUTPACE.to_owned(),
         },
     )
     .expect("write engine.json");

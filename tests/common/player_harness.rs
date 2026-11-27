@@ -310,17 +310,24 @@ impl Harness {
     }
 
     /// Asks the single-window player for its process id over JSON IPC.
-    #[cfg(unix)]
     pub fn mpv_pid(&self, timeout: Duration) -> Option<u32> {
         use std::io::{BufRead, BufReader};
         let endpoint = swarmplay::player::single_window::ipc_endpoint(&self.root.join("data"));
         let deadline = Instant::now() + timeout;
         while Instant::now() < deadline {
-            if let Ok(mut conn) = std::os::unix::net::UnixStream::connect(&endpoint) {
-                let _ = conn.set_read_timeout(Some(Duration::from_secs(2)));
+            #[cfg(unix)]
+            let conn = std::os::unix::net::UnixStream::connect(&endpoint).inspect(|c| {
+                let _ = c.set_read_timeout(Some(Duration::from_secs(2)));
+            });
+            #[cfg(windows)]
+            let conn = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&endpoint);
+            if let Ok(mut conn) = conn {
                 let req = "{\"command\":[\"get_property\",\"pid\"],\"request_id\":7}\n";
                 if conn.write_all(req.as_bytes()).is_ok() {
-                    for line in BufReader::new(conn).lines().map_while(Result::ok) {
+                    for line in BufReader::new(&mut conn).lines().map_while(Result::ok) {
                         let Ok(reply) = serde_json::from_str::<serde_json::Value>(&line) else {
                             continue;
                         };
@@ -335,14 +342,17 @@ impl Harness {
         None
     }
 
-    /// Sends `SIGKILL` to the launcher process only (not its process group), like a crash.
-    #[cfg(unix)]
+    /// Kills the launcher process only (not its process group or children), like a crash:
+    /// `SIGKILL` on Unix, `TerminateProcess` on Windows.
     pub fn kill_launcher_only(&mut self, idx: usize) {
         let child = &mut self.launchers[idx];
+        #[cfg(unix)]
         // Safety: plain `kill(2)` on a child pid we own and have not reaped yet.
         unsafe {
             libc::kill(child.id() as i32, libc::SIGKILL);
         }
+        #[cfg(windows)]
+        let _ = child.kill();
         let _ = child.wait();
     }
 
@@ -354,8 +364,11 @@ impl Harness {
         let swarmplay_log =
             fs::read_to_string(self.root.join("data").join("logs").join("swarmplay.log"))
                 .unwrap_or_default();
+        let supervisor_log =
+            fs::read_to_string(self.root.join("data").join("logs").join("supervisor.log"))
+                .unwrap_or_default();
         format!(
-            "requests:\n{}\nswarmplay.log:\n{swarmplay_log}\nmpv.log:\n{}",
+            "requests:\n{}\nswarmplay.log:\n{swarmplay_log}\nsupervisor.log:\n{supervisor_log}\nmpv.log:\n{}",
             self.requests().join("\n"),
             self.mpv_log()
         )
@@ -390,4 +403,49 @@ impl Drop for Harness {
         thread::sleep(Duration::from_millis(1500));
         let _ = fs::remove_dir_all(&self.root);
     }
+}
+
+/// `true` while process `pid` is running (a zombie counts as gone).
+pub fn process_alive(pid: u32) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        fs::read_to_string(format!("/proc/{pid}/stat"))
+            .map(|stat| {
+                !stat
+                    .rsplit(')')
+                    .next()
+                    .unwrap_or("")
+                    .trim_start()
+                    .starts_with('Z')
+            })
+            .unwrap_or(false)
+    }
+    #[cfg(windows)]
+    {
+        Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+            .output()
+            .map(|out| String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\"")))
+            .unwrap_or(false)
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
+/// Force-kills `pid` (test cleanup).
+pub fn kill_pid(pid: u32) {
+    #[cfg(unix)]
+    // Safety: plain `kill(2)`; a stale pid at worst fails with ESRCH.
+    unsafe {
+        libc::kill(pid as i32, libc::SIGKILL);
+    }
+    #[cfg(windows)]
+    let _ = Command::new("taskkill")
+        .args(["/F", "/PID", &pid.to_string()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
 }

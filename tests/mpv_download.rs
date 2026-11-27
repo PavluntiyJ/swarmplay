@@ -10,7 +10,21 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
 
-use swarmplay::mpv_download::{DownloadError, download_and_install_mpv};
+use swarmplay::mpv_download::{DownloadError, download_and_install_mpv_with_agent};
+
+/// The production agent is HTTPS-only; these tests serve plain HTTP from a local mock.
+fn download_and_install_mpv<F>(
+    url: &str,
+    expected_sha256: &str,
+    dest_dir: &std::path::Path,
+    on_progress: F,
+) -> Result<std::path::PathBuf, DownloadError>
+where
+    F: FnMut(u64, Option<u64>),
+{
+    let agent = ureq::AgentBuilder::new().build();
+    download_and_install_mpv_with_agent(&agent, url, expected_sha256, dest_dir, on_progress)
+}
 
 fn unique_temp_dir(name: &str) -> PathBuf {
     let nanos = SystemTime::now()

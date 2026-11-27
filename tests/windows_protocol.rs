@@ -6,8 +6,10 @@ mod windows_tests {
     use winreg::RegKey;
     use winreg::enums::{HKEY_CURRENT_USER, KEY_READ};
 
+    use swarmplay::protocol::RegistrationStatus;
     use swarmplay::protocol::windows::{
-        is_registered, is_registered_under, register, register_under, unregister, unregister_under,
+        is_registered, is_registered_under, register, register_under, registration_status_under,
+        unregister, unregister_under,
     };
 
     struct RegistryCleanup(String);
@@ -151,6 +153,15 @@ mod windows_tests {
             .set_value("", &other_cmd)
             .expect("overwrite command");
         drop(cmd_key);
+
+        // The leftover marker must not make Swarmplay claim the scheme.
+        assert!(!is_registered_under(&subkey).expect("is_registered_under"));
+        assert_eq!(
+            registration_status_under(&subkey).expect("status"),
+            RegistrationStatus::Other {
+                command: other_cmd.to_owned()
+            }
+        );
 
         unregister_under(&subkey).expect("unregister_under");
         let kept = hkcu

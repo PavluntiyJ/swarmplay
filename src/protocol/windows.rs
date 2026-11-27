@@ -33,7 +33,6 @@ pub fn registration_status_under(base_subkey: &str) -> Result<RegistrationStatus
         Err(err) => return Err(ProtocolError::Io(err)),
     };
 
-    let managed = key.get_value::<u32, _>(MANAGED_VALUE_NAME).ok() == Some(1u32);
     let cmd_key = match key.open_subkey_with_flags(SHELL_OPEN_COMMAND_SUBKEY, KEY_READ) {
         Ok(key) => key,
         Err(err) if err.kind() == ErrorKind::NotFound => {
@@ -51,7 +50,9 @@ pub fn registration_status_under(base_subkey: &str) -> Result<RegistrationStatus
         Err(err) => return Err(ProtocolError::Io(err)),
     };
 
-    if managed || command_targets_swarmplay(&command) {
+    // What the command launches decides ownership: another program may take the scheme over
+    // and leave our `SwarmplayManaged` marker behind (the same rule as `unregister_under`).
+    if command_targets_swarmplay(&command) {
         Ok(RegistrationStatus::Swarmplay { command })
     } else {
         Ok(RegistrationStatus::Other { command })
@@ -93,7 +94,7 @@ pub fn is_registered_under(base_subkey: &str) -> Result<bool, ProtocolError> {
     };
 
     match cmd_key.get_value::<String, _>("") {
-        Ok(cmd) => Ok(!cmd.trim().is_empty()),
+        Ok(cmd) => Ok(command_targets_swarmplay(&cmd)),
         Err(err) if err.kind() == ErrorKind::NotFound => Ok(false),
         Err(err) => Err(ProtocolError::Io(err)),
     }

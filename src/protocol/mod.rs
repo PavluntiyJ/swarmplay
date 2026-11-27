@@ -150,7 +150,8 @@ pub fn command_launches(command: &str, exe_path: &Path) -> bool {
             .to_ascii_lowercase()
             .starts_with(&ours.to_ascii_lowercase())
     } else {
-        command.starts_with(&ours)
+        // Desktop entries escape `%` as `%%` in `Exec` (`src/protocol/linux.rs`).
+        command.replace("%%", "%").starts_with(&ours)
     }
 }
 
@@ -189,6 +190,11 @@ mod tests {
             exe
         ));
         assert!(!command_launches("/usr/bin/swarmplay %u", exe));
+        #[cfg(not(windows))]
+        assert!(command_launches(
+            "\"/opt/100%%/swarmplay\" %u",
+            Path::new("/opt/100%/swarmplay")
+        ));
         assert_eq!(
             command_launches("\"/OPT/Swarm Play/swarmplay\" %u", exe),
             cfg!(windows)

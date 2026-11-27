@@ -12,7 +12,8 @@ use crate::logging::format_utc_filename_now;
 /// invalid (month 0) and makes some archivers show garbage timestamps.
 const DOS_DATE_1980_01_01: u16 = (1 << 5) | 1;
 
-/// Collects `diagnose.txt` and all masked `swarmplay.log*`, `outpace.log*`, and `mpv.log*` files
+/// Collects `diagnose.txt` and all masked `swarmplay.log*`, `supervisor.log*`, `outpace.log*`,
+/// and `mpv.log*` files
 /// into `<dest_dir>/swarmplay-logs-<YYYYMMDD-HHMMSS>.zip`.
 pub fn collect_logs_bundle(
     dest_dir: &Path,
@@ -79,6 +80,7 @@ pub fn collect_logs_bundle(
 
 fn is_collectible_log_name(name: &str) -> bool {
     name.starts_with("swarmplay.log")
+        || name.starts_with("supervisor.log")
         || name.starts_with("outpace.log")
         || name.starts_with("mpv.log")
 }

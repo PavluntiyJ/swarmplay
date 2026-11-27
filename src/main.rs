@@ -8,7 +8,7 @@ use std::process::{Command, ExitCode, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use swarmplay::collect_logs;
 use swarmplay::config::{AppConfig, AppPaths};
@@ -16,7 +16,7 @@ use swarmplay::diagnose::{self, DiagnoseContext};
 use swarmplay::dialogs;
 use swarmplay::engine::{self, SessionGuard};
 use swarmplay::engine::{EngineApi, OutpaceApi};
-use swarmplay::http::{HttpTimeouts, build_http_agent};
+use swarmplay::http::{HttpTimeouts, build_loopback_agent};
 use swarmplay::input::{self, mask_sensitive};
 use swarmplay::logging::{LogTailer, Logger, pipe_mpv_stream_to_logger};
 use swarmplay::mpv_download;
@@ -279,7 +279,7 @@ impl StatusMonitorGuard {
         let stop_flag = Arc::new(AtomicBool::new(false));
         let thread_stop = Arc::clone(&stop_flag);
         let handle = thread::spawn(move || {
-            let agent = build_http_agent(HttpTimeouts::download(
+            let agent = build_loopback_agent(HttpTimeouts::download(
                 STATUS_POLL_TIMEOUT,
                 STATUS_POLL_TIMEOUT,
             ));
@@ -512,6 +512,20 @@ fn handle_open_window(
     let _session_guard = SessionGuard::acquire(&paths.sessions_dir)
         .map_err(|e| format!("Failed to acquire playback session lock: {e}"))?;
 
+    // Taken after the first-run dialog (never hold it across a dialog), so check again.
+    let start_lock = ipc_endpoint
+        .as_deref()
+        .and_then(|endpoint| lock_window_start(paths, endpoint, logger));
+    if let Some(endpoint) = &ipc_endpoint
+        && let Ok(Some(pid)) = single_window::existing_window_pid(endpoint, IPC_HANDOFF_TIMEOUT)
+    {
+        let focused = single_window::bring_window_to_front(pid);
+        logger.info(&format!(
+            "Swarmplay window opened meanwhile; brought to front: {focused}"
+        ));
+        return Ok(());
+    }
+
     let mut args = player::build_idle_mpv_args(&mpv_config_dir, debug_mode);
     if let Some(endpoint) = &ipc_endpoint {
         single_window::insert_before_separator(&mut args, single_window::ipc_server_arg(endpoint));
@@ -526,6 +540,7 @@ fn handle_open_window(
         logger,
         debug_mode,
         None,
+        start_lock,
     )
 }
 
@@ -606,6 +621,47 @@ fn resolve_mpv_config_dir_or_err(exe_dir: &Path, logger: &Logger) -> Result<Path
 /// Starts mpv with `args`, pipes its output into `mpv.log`, and waits for the window to close.
 /// The overlay script reaches the launcher (paste, drag-and-drop, menu) through the
 /// `SWARMPLAY_LAUNCHER` / `SWARMPLAY_UI_LANG` / `SWARMPLAY_VERSION` environment variables.
+/// How long a new single-window player gets to open its IPC socket before other launchers may
+/// look for it again.
+const WINDOW_START_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Single-window mode: held from "is a window open?" until the new window answers on IPC, so
+/// two links opened at the same moment end up in one window instead of two.
+struct WindowStartLock {
+    _lock: engine::EngineLock,
+    endpoint: String,
+}
+
+fn lock_window_start(paths: &AppPaths, endpoint: &str, logger: &Logger) -> Option<WindowStartLock> {
+    match engine::EngineLock::acquire(&paths.data_dir.join("window.lock")) {
+        Ok(lock) => Some(WindowStartLock {
+            _lock: lock,
+            endpoint: endpoint.to_owned(),
+        }),
+        Err(err) => {
+            logger.warn(&format!("Could not take window.lock: {err}"));
+            None
+        }
+    }
+}
+
+/// Waits until the new player answers on IPC (or exits, or the timeout passes).
+fn wait_for_window_ipc(endpoint: &str, child: &mut std::process::Child) {
+    let deadline = Instant::now() + WINDOW_START_TIMEOUT;
+    while Instant::now() < deadline {
+        if !matches!(child.try_wait(), Ok(None)) {
+            return;
+        }
+        if matches!(
+            single_window::existing_window_pid(endpoint, Duration::from_millis(500)),
+            Ok(Some(_))
+        ) {
+            return;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_player_window(
     mpv_bin: &player::MpvProgram,
@@ -616,6 +672,7 @@ fn run_player_window(
     logger: &Arc<Logger>,
     debug_mode: bool,
     status_url: Option<&str>,
+    start_lock: Option<WindowStartLock>,
 ) -> Result<(), String> {
     logger.debug(&format!("mpv args: {}", args.join(" ")));
     let mpv_logger = Arc::new(
@@ -641,6 +698,16 @@ fn run_player_window(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("Failed to launch mpv ({}): {e}", mpv_bin.describe()))?;
+    // Windows: mpv dies with this launcher (Job Object); Linux uses PR_SET_PDEATHSIG above.
+    let _death_guard = match engine::process::bind_child_to_parent(&child) {
+        Ok(guard) => Some(guard),
+        Err(err) => {
+            logger.warn(&format!(
+                "Could not bind mpv to the launcher's lifetime: {err}"
+            ));
+            None
+        }
+    };
     // Swarmplay icon on mpv's window and taskbar button (Windows) while mpv runs.
     let window_icon = player::window_icon::WindowIconGuard::start(child.id());
 
@@ -666,6 +733,11 @@ fn run_player_window(
         )),
         _ => None,
     };
+
+    if let Some(lock) = start_lock {
+        wait_for_window_ipc(&lock.endpoint, &mut child);
+        drop(lock);
+    }
 
     let status = child
         .wait()
@@ -724,6 +796,9 @@ fn handle_play(
     let health_url = api.health_url();
 
     let ipc_endpoint = (!config.multi_window).then(|| single_window::ipc_endpoint(&paths.data_dir));
+    let start_lock = ipc_endpoint
+        .as_deref()
+        .and_then(|endpoint| lock_window_start(paths, endpoint, logger));
     if let Some(endpoint) = &ipc_endpoint {
         let request = SwitchRequest {
             stream_url: &endpoints.stream_url,
@@ -802,6 +877,7 @@ fn handle_play(
         logger,
         debug_mode,
         Some(&endpoints.status_url),
+        start_lock,
     );
     if let Some(tailer) = engine_tailer {
         tailer.stop();
@@ -903,7 +979,10 @@ fn run(opts: &CliOptions, debug_mode: bool) -> Result<(), String> {
         CliAction::SuperviseEngine { port } => {
             let paths = AppPaths::resolve();
             let config = AppConfig::load(&paths).map_err(|e| format!("Config error: {e}"))?;
-            let logger = Logger::new(&paths.logs_dir).map_err(|e| format!("Logger error: {e}"))?;
+            // Own file: the supervisor outlives launchers, and two processes rotating one
+            // file would lose lines.
+            let logger = Logger::new_named(&paths.logs_dir, "supervisor.log")
+                .map_err(|e| format!("Logger error: {e}"))?;
             engine::run_supervisor(*port, &paths, &config, &logger)
                 .map_err(|e| format!("Engine supervisor error: {e}"))
         }
@@ -963,7 +1042,13 @@ fn run(opts: &CliOptions, debug_mode: bool) -> Result<(), String> {
 
 fn main() -> ExitCode {
     let debug_env = env_is_truthy("SWARMPLAY_DEBUG");
-    let opts = match parse_cli_args(env::args().skip(1)) {
+    // `args_os` + lossy conversion: a non-UTF-8 argument (for example a pasted text cut in the
+    // middle of a character) becomes U+FFFD, which link validation rejects with a normal error
+    // instead of `env::args` panicking.
+    let args = env::args_os()
+        .skip(1)
+        .map(|arg| arg.to_string_lossy().into_owned());
+    let opts = match parse_cli_args(args) {
         Ok(opts) => opts,
         Err(err) => {
             if debug_env {

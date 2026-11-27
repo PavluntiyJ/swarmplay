@@ -523,6 +523,7 @@ mod tests {
                 port,
                 started_at_unix: 0,
                 version: "test".into(),
+                engine: crate::engine::state::ENGINE_KIND_OUTPACE.to_owned(),
             },
         )
         .expect("write engine.json");

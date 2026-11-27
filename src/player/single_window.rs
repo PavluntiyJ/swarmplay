@@ -183,7 +183,10 @@ fn connect(endpoint: &str) -> io::Result<std::fs::File> {
 
 #[cfg(unix)]
 fn connect(endpoint: &str) -> io::Result<std::os::unix::net::UnixStream> {
-    std::os::unix::net::UnixStream::connect(endpoint)
+    let stream = std::os::unix::net::UnixStream::connect(endpoint)?;
+    // Reader threads give up on their own instead of blocking for the rest of the session.
+    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+    Ok(stream)
 }
 
 fn is_no_listener(err: &io::Error) -> bool {
@@ -210,26 +213,32 @@ pub fn existing_window_pid(endpoint: &str, timeout: Duration) -> Result<Option<u
 
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
-        let mut pid = None;
+        // `None`: the connection closed without a reply (the window is closing).
+        let mut reply = None;
         for line in BufReader::new(conn).lines() {
             let Ok(line) = line else { break };
             let Ok(value) = serde_json::from_str::<Value>(&line) else {
                 continue;
             };
             if value.get("request_id").and_then(Value::as_u64) == Some(REQ_PID) {
-                pid = value
-                    .get("data")
-                    .and_then(Value::as_u64)
-                    .and_then(|p| u32::try_from(p).ok());
+                reply = Some(
+                    value
+                        .get("data")
+                        .and_then(Value::as_u64)
+                        .and_then(|p| u32::try_from(p).ok()),
+                );
                 break;
             }
         }
-        let _ = tx.send(pid);
+        let _ = tx.send(reply);
     });
-    rx.recv_timeout(timeout)
-        .map_err(|_| "timed out waiting for mpv IPC reply".to_owned())
+    match rx.recv_timeout(timeout) {
+        Err(_) => Err("timed out waiting for mpv IPC reply".to_owned()),
+        // Closed without answering: treat as no window, so a new one opens.
+        Ok(None) => Ok(None),
         // A listener that answers without a pid is still an open window.
-        .map(|pid| pid.or(Some(0)))
+        Ok(Some(pid)) => Ok(Some(pid.unwrap_or(0))),
+    }
 }
 
 /// Tries to hand the new stream to an existing single-window `mpv`.

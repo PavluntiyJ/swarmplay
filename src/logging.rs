@@ -8,6 +8,10 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+/// Longest child-process output line kept in one piece; longer output is split into chunks so
+/// a child printing without newlines cannot grow memory without bound.
+const MAX_CHILD_LINE_BYTES: u64 = 64 * 1024;
+
 use crate::input::{mask_sensitive, mask_sensitive_with};
 use crate::ip_mask::IpAliases;
 
@@ -157,9 +161,11 @@ impl Logger {
 
     fn write_raw_line(&self, line: &str) {
         let line_bytes = line.as_bytes();
-        let Ok(mut guard) = self.state.lock() else {
-            return;
-        };
+        // A panic while logging must not silence every later log line.
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         if guard.current_bytes > 0
             && guard.current_bytes.saturating_add(line_bytes.len() as u64) > self.max_bytes
@@ -195,11 +201,13 @@ impl Logger {
                 fs::copy(&self.path, &first_backup)?;
             }
         }
+        // Append mode: if another process also writes this file, every write still lands at
+        // the current end instead of overwriting from a stale offset.
         let file = OpenOptions::new()
             .create(true)
-            .write(true)
-            .truncate(true)
+            .append(true)
             .open(&self.path)?;
+        file.set_len(0)?;
         Ok((BufWriter::new(file), 0))
     }
 }
@@ -238,7 +246,10 @@ pub fn pipe_stream_to_logger<R: Read + Send + 'static>(
         let mut raw = Vec::with_capacity(256);
         loop {
             raw.clear();
-            match buf_reader.read_until(b'\n', &mut raw) {
+            match (&mut buf_reader)
+                .take(MAX_CHILD_LINE_BYTES)
+                .read_until(b'\n', &mut raw)
+            {
                 Ok(0) | Err(_) => break,
                 Ok(_) => {
                     let text = String::from_utf8_lossy(&raw);
@@ -265,7 +276,10 @@ pub fn pipe_mpv_stream_to_logger<R: Read + Send + 'static>(
         let mut last_status_echo: Option<Instant> = None;
         loop {
             raw.clear();
-            match buf_reader.read_until(b'\n', &mut raw) {
+            match (&mut buf_reader)
+                .take(MAX_CHILD_LINE_BYTES)
+                .read_until(b'\n', &mut raw)
+            {
                 Ok(0) | Err(_) => break,
                 Ok(_) => {
                     let text = String::from_utf8_lossy(&raw);

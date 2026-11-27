@@ -13,14 +13,17 @@ use crate::engine::EngineError;
 use crate::engine::port::{probe_healthz, probe_healthz_detailed, select_loopback_port};
 use crate::engine::process::{ManagedChild, build_outpace_command, resolve_outpace_binary};
 use crate::engine::state::{
-    EngineLock, EngineState, count_active_sessions, read_engine_state, remove_engine_state,
-    write_engine_state_atomic,
+    ENGINE_KIND_OUTPACE, EngineLock, EngineState, count_active_sessions, read_engine_state,
+    remove_engine_state, remove_engine_state_if_owned, write_engine_state_atomic,
 };
 use crate::logging::Logger;
 
 const DEFAULT_STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
 const DEFAULT_POLL_INTERVAL: Duration = Duration::from_millis(250);
 const REUSE_PROBE_TIMEOUT: Duration = Duration::from_millis(300);
+/// A supervisor that exits during startup most likely lost its port to another process between
+/// the probe and `outpace serve` binding it; the launcher retries with a new port.
+const MAX_SUPERVISOR_ATTEMPTS: u32 = 3;
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -100,6 +103,13 @@ pub fn ensure_engine_running(
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS);
         }
+        // Own process group: Ctrl+C in the terminal that started a launcher must not kill
+        // the shared engine other windows are using (it stops after its grace period).
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
 
         cmd
     })
@@ -110,10 +120,10 @@ pub fn ensure_engine_with_supervisor_cmd<F>(
     paths: &AppPaths,
     config: &AppConfig,
     logger: &Logger,
-    build_supervisor_cmd: F,
+    mut build_supervisor_cmd: F,
 ) -> Result<EngineHandle, EngineError>
 where
-    F: FnOnce(u16) -> Command,
+    F: FnMut(u16) -> Command,
 {
     paths.ensure_dirs().map_err(|source| EngineError::Io {
         context: "failed to create Swarmplay directories",
@@ -126,6 +136,21 @@ where
     })?;
 
     if let Ok(Some(state)) = read_engine_state(&paths.engine_state_file) {
+        if state.engine != ENGINE_KIND_OUTPACE {
+            logger.warn(&format!(
+                "engine.json describes an unsupported engine ({}); starting Outpace instead",
+                state.engine
+            ));
+        } else if state.version != APP_VERSION {
+            logger.info(&format!(
+                "Reusing an engine started by Swarmplay {} (this is {APP_VERSION})",
+                state.version
+            ));
+        }
+    }
+    if let Ok(Some(state)) = read_engine_state(&paths.engine_state_file)
+        && state.engine == ENGINE_KIND_OUTPACE
+    {
         match probe_healthz_detailed(state.port, REUSE_PROBE_TIMEOUT) {
             Ok(detail) => {
                 logger.info(&format!(
@@ -147,6 +172,34 @@ where
         }
     }
 
+    let mut attempt = 1;
+    loop {
+        match start_supervisor(paths, config, logger, &mut build_supervisor_cmd) {
+            Err(EngineError::PrematureExit { status }) if attempt < MAX_SUPERVISOR_ATTEMPTS => {
+                logger.warn(&format!(
+                    "Supervisor exited early (status={status:?}); retrying with a new port \
+                     (attempt {} of {MAX_SUPERVISOR_ATTEMPTS})",
+                    attempt + 1
+                ));
+                attempt += 1;
+            }
+            result => return result,
+        }
+    }
+}
+
+/// One attempt: pick a port, start the supervisor, and wait until it published `engine.json`
+/// and `/healthz` answers. A supervisor that exits during startup is reported as
+/// [`EngineError::PrematureExit`], so the caller can retry with another port.
+fn start_supervisor<F>(
+    paths: &AppPaths,
+    config: &AppConfig,
+    logger: &Logger,
+    build_supervisor_cmd: &mut F,
+) -> Result<EngineHandle, EngineError>
+where
+    F: FnMut(u16) -> Command,
+{
     let port = select_loopback_port(config.preferred_port).map_err(|source| EngineError::Io {
         context: "failed to select loopback port for Outpace",
         source,
@@ -293,7 +346,7 @@ pub fn run_supervisor_with_options(
 
         match child.try_wait() {
             Ok(Some(status)) => {
-                remove_engine_state(&paths.engine_state_file);
+                remove_engine_state_if_owned(&paths.engine_state_file, child.id(), port);
                 logger.error(&format!(
                     "Outpace exited before becoming healthy (status={status})"
                 ));
@@ -304,7 +357,7 @@ pub fn run_supervisor_with_options(
             Ok(None) => {}
             Err(source) => {
                 child.stop_gracefully();
-                remove_engine_state(&paths.engine_state_file);
+                remove_engine_state_if_owned(&paths.engine_state_file, child.id(), port);
                 return Err(EngineError::Io {
                     context: "failed to poll Outpace process",
                     source,
@@ -315,7 +368,7 @@ pub fn run_supervisor_with_options(
         let now = Instant::now();
         if now >= startup_deadline {
             child.stop_gracefully();
-            remove_engine_state(&paths.engine_state_file);
+            remove_engine_state_if_owned(&paths.engine_state_file, child.id(), port);
             logger.error(&format!(
                 "Outpace did not pass /healthz on 127.0.0.1:{port} within {}s",
                 options.startup_timeout.as_secs()
@@ -338,6 +391,7 @@ pub fn run_supervisor_with_options(
         port,
         started_at_unix: unix_now(),
         version: APP_VERSION.to_owned(),
+        engine: crate::engine::state::ENGINE_KIND_OUTPACE.to_owned(),
     };
     write_engine_state_atomic(&paths.engine_state_file, &state).map_err(|source| {
         child.stop_gracefully();
@@ -353,7 +407,7 @@ pub fn run_supervisor_with_options(
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
-                remove_engine_state(&paths.engine_state_file);
+                remove_engine_state_if_owned(&paths.engine_state_file, child.id(), port);
                 logger.error(&format!("Outpace exited unexpectedly (status={status})"));
                 return Err(EngineError::PrematureExit {
                     status: status.code(),
@@ -362,7 +416,7 @@ pub fn run_supervisor_with_options(
             Ok(None) => {}
             Err(source) => {
                 child.stop_gracefully();
-                remove_engine_state(&paths.engine_state_file);
+                remove_engine_state_if_owned(&paths.engine_state_file, child.id(), port);
                 return Err(EngineError::Io {
                     context: "failed to monitor Outpace process",
                     source,
@@ -370,11 +424,17 @@ pub fn run_supervisor_with_options(
             }
         }
 
-        let active_sessions =
-            count_active_sessions(&paths.sessions_dir).map_err(|source| EngineError::Io {
-                context: "failed to inspect active session locks",
-                source,
-            })?;
+        let active_sessions = match count_active_sessions(&paths.sessions_dir) {
+            Ok(count) => count,
+            Err(source) => {
+                child.stop_gracefully();
+                remove_engine_state_if_owned(&paths.engine_state_file, child.id(), port);
+                return Err(EngineError::Io {
+                    context: "failed to inspect active session locks",
+                    source,
+                });
+            }
+        };
 
         if active_sessions > 0 {
             if grace_started.take().is_some() {
@@ -392,9 +452,24 @@ pub fn run_supervisor_with_options(
             });
 
             if started.elapsed() >= grace_duration {
+                // Under engine.lock, so no launcher can pick this engine between the final
+                // count and the stop: a launcher holding the lock has already created its
+                // session file and is counted here.
+                let lock = EngineLock::acquire(&paths.engine_lock_file);
+                if let Err(err) = &lock {
+                    logger.warn(&format!("Could not take engine.lock for shutdown: {err}"));
+                }
+                if count_active_sessions(&paths.sessions_dir).is_ok_and(|count| count > 0) {
+                    logger.debug("A session started during shutdown; keeping Outpace running");
+                    grace_started = None;
+                    drop(lock);
+                    thread::sleep(options.poll_interval);
+                    continue;
+                }
                 logger.info("Grace period elapsed with 0 active sessions; stopping Outpace");
+                remove_engine_state_if_owned(&paths.engine_state_file, child.id(), port);
                 child.stop_gracefully();
-                remove_engine_state(&paths.engine_state_file);
+                drop(lock);
                 return Ok(());
             }
         }

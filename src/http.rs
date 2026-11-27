@@ -48,16 +48,23 @@ impl HttpTimeouts {
     }
 }
 
+/// TLS settings with the OS trust store. If the OS verifier cannot be set up (for example no
+/// CA certificates on a minimal system), HTTPS falls back to an empty trust store: requests
+/// then fail with a certificate error instead of crashing the launcher.
 fn default_tls_config() -> Arc<ClientConfig> {
     static TLS_CONFIG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
     Arc::clone(TLS_CONFIG.get_or_init(|| {
         let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let config = ClientConfig::builder_with_provider(provider)
+        let builder = ClientConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
-            .expect("ring provider supports safe default TLS versions")
-            .with_platform_verifier()
-            .expect("initialize OS TLS platform certificate verifier")
-            .with_no_client_auth();
+            // Invariant: the ring provider always supports TLS 1.2 and 1.3.
+            .expect("ring provider supports safe default TLS versions");
+        let config = match builder.clone().with_platform_verifier() {
+            Ok(verified) => verified.with_no_client_auth(),
+            Err(_) => builder
+                .with_root_certificates(RootCertStore::empty())
+                .with_no_client_auth(),
+        };
         Arc::new(config)
     }))
 }
@@ -78,10 +85,20 @@ fn apply_timeouts(mut builder: ureq::AgentBuilder, timeouts: HttpTimeouts) -> ur
     builder
 }
 
-/// Builds a `ureq::Agent` configured with `rustls` (`ring`) and the OS trust store verifier.
+/// Builds a `ureq::Agent` for Internet HTTPS (`rustls` with the OS trust store verifier).
+/// Plain `http://` requests and HTTPS-to-HTTP redirects are refused.
 pub fn build_http_agent(timeouts: HttpTimeouts) -> ureq::Agent {
     apply_timeouts(ureq::AgentBuilder::new(), timeouts)
         .tls_config(default_tls_config())
+        .https_only(true)
+        .build()
+}
+
+/// Builds a `ureq::Agent` for the local engine (`http://127.0.0.1:<port>`): no OS trust store
+/// is loaded and redirects are not followed, so engine calls cannot be sent elsewhere.
+pub fn build_loopback_agent(timeouts: HttpTimeouts) -> ureq::Agent {
+    apply_timeouts(ureq::AgentBuilder::new(), timeouts)
+        .redirects(0)
         .build()
 }
 

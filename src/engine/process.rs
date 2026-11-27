@@ -137,7 +137,9 @@ pub fn terminate_with_parent(cmd: &mut Command) {
         // Safety: `prctl`, `getppid` and `raise` are async-signal-safe.
         unsafe {
             cmd.pre_exec(move || {
-                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0 {
+                // `prctl` is variadic and the kernel reads `unsigned long` arguments.
+                let signal = libc::SIGTERM as libc::c_ulong;
+                if libc::prctl(libc::PR_SET_PDEATHSIG, signal, 0 as libc::c_ulong) != 0 {
                     return Err(io::Error::last_os_error());
                 }
                 if libc::getppid() != parent {
@@ -221,6 +223,32 @@ mod job {
             return Err(io::Error::last_os_error());
         }
         Ok(())
+    }
+}
+
+/// Keeps a spawned child from outliving this process; hold it for as long as the child runs.
+///
+/// Windows: the child is assigned to a `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` Job Object whose
+/// only handle is this guard, so the kernel kills the child when this process exits for any
+/// reason. Linux: empty, because [`terminate_with_parent`] (set before spawning) already does it.
+#[derive(Debug, Default)]
+pub struct ParentDeathGuard {
+    #[cfg(windows)]
+    _job: Option<job::JobHandle>,
+}
+
+/// Binds `child` to this process's lifetime (see [`ParentDeathGuard`]).
+pub fn bind_child_to_parent(child: &Child) -> io::Result<ParentDeathGuard> {
+    #[cfg(windows)]
+    {
+        let job = job::create_kill_on_close_job()?;
+        job::assign_child(&job, child)?;
+        Ok(ParentDeathGuard { _job: Some(job) })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = child;
+        Ok(ParentDeathGuard::default())
     }
 }
 
@@ -313,9 +341,12 @@ impl ManagedChild {
             use std::time::{Duration, Instant};
 
             let pid = self.child.id() as libc::pid_t;
-            // Safety: sending `SIGTERM` to a child PID we still own (not yet waited).
-            unsafe {
-                let _ = libc::kill(pid, libc::SIGTERM);
+            // `kill` with pid <= 0 signals process groups; a child pid is always positive.
+            if pid > 0 {
+                // Safety: sending `SIGTERM` to a child PID we still own (not yet waited).
+                unsafe {
+                    let _ = libc::kill(pid, libc::SIGTERM);
+                }
             }
 
             let deadline = Instant::now() + Duration::from_secs(2);

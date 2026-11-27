@@ -19,7 +19,7 @@ use serde::Deserialize;
 
 use crate::config::{AppConfig, AppPaths};
 use crate::engine::process::build_outpace_command;
-use crate::http::{HttpTimeouts, build_http_agent};
+use crate::http::{HttpTimeouts, build_loopback_agent};
 use crate::input::StreamSelector;
 use crate::logging::Logger;
 
@@ -151,6 +151,28 @@ pub fn parse_lease_json(body: &str) -> Result<Option<(String, String)>, String> 
         .map(|resp| (resp.playback_url, resp.stat_url.unwrap_or_default())))
 }
 
+/// Interprets a compat lease body for the engine at `base` (`http://127.0.0.1:<port>`).
+///
+/// `Err` only for an engine error carried in valid JSON. A body that is not lease JSON, or a
+/// lease whose URLs do not point at this engine, gives `Ok(None)`: the caller plays the direct
+/// compat URL instead.
+fn lease_from_body(body: &str, base: &str) -> Result<Option<(String, String)>, String> {
+    let Ok(envelope) = serde_json::from_str::<LeaseEnvelope>(body) else {
+        return Ok(None);
+    };
+    if let Some(err) = envelope.error
+        && !err.trim().is_empty()
+    {
+        return Err(err);
+    }
+    let prefix = format!("{base}/");
+    let ours = |url: &str| url.starts_with(&prefix) && !url.contains(['@', '\\']);
+    Ok(envelope
+        .response
+        .map(|resp| (resp.playback_url, resp.stat_url.unwrap_or_default()))
+        .filter(|(playback, stat)| ours(playback) && (stat.is_empty() || ours(stat))))
+}
+
 impl EngineApi for OutpaceApi {
     fn port(&self) -> u16 {
         self.port
@@ -165,7 +187,7 @@ impl EngineApi for OutpaceApi {
     }
 
     fn probe_health(&self, timeout: Duration) -> Result<String, String> {
-        let agent = build_http_agent(HttpTimeouts::all(timeout));
+        let agent = build_loopback_agent(HttpTimeouts::all(timeout));
         let response = agent
             .get(&self.health_url())
             .call()
@@ -242,14 +264,14 @@ impl EngineApi for OutpaceApi {
         };
         let lease_url = format!("{base}{lease_path}");
         logger.debug(&format!("Requesting compat lease: {lease_url}"));
-        let agent = build_http_agent(HttpTimeouts::total(LEASE_TIMEOUT));
+        let agent = build_loopback_agent(HttpTimeouts::total(LEASE_TIMEOUT));
         match agent.get(&lease_url).call() {
             Ok(resp) => {
                 let status = resp.status();
                 match resp.into_string() {
                     Ok(body) => {
                         logger.debug(&format!("Compat lease HTTP {status}: {body}"));
-                        match parse_lease_json(&body)? {
+                        match lease_from_body(&body, &base)? {
                             Some((playback_url, stat_url)) => Ok(StreamEndpoints {
                                 stream_url: playback_url,
                                 status_url: stat_url,
@@ -268,7 +290,9 @@ impl EngineApi for OutpaceApi {
             Err(ureq::Error::Status(code, resp)) => {
                 let body = resp.into_string().unwrap_or_default();
                 logger.debug(&format!("Compat lease error HTTP {code}: {body}"));
-                parse_lease_json(&body)?;
+                // An engine error in JSON is reported; anything else (plain-text or empty
+                // error pages) falls back to the direct URL below.
+                lease_from_body(&body, &base)?;
                 logger.warn(&format!(
                     "compat lease returned HTTP {code}; falling back to direct compat URL"
                 ));
@@ -301,7 +325,7 @@ impl EngineApi for OutpaceApi {
     }
 
     fn close_session(&self, session_url: &str) -> Result<u16, String> {
-        let agent = build_http_agent(HttpTimeouts::total(CLOSE_TIMEOUT));
+        let agent = build_loopback_agent(HttpTimeouts::total(CLOSE_TIMEOUT));
         match agent.delete(session_url).call() {
             Ok(resp) => Ok(resp.status()),
             Err(ureq::Error::Status(404, _)) => Ok(404),
@@ -383,5 +407,47 @@ mod tests {
             parse_lease_json(err_json).unwrap_err(),
             "stream metadata unavailable"
         );
+    }
+
+    #[test]
+    fn lease_body_falls_back_on_non_json_and_foreign_urls() {
+        let base = "http://127.0.0.1:20000";
+        // F-27: plain-text error pages (HTTP 503 "busy") mean "play the direct URL".
+        assert_eq!(lease_from_body("busy", base), Ok(None));
+        assert_eq!(lease_from_body("", base), Ok(None));
+        // An engine error in JSON is still reported.
+        assert_eq!(
+            lease_from_body(r#"{"response":null,"error":"no peers"}"#, base),
+            Err("no peers".to_owned())
+        );
+        let lease = |playback: &str, stat: &str| {
+            format!(
+                r#"{{"response":{{"playback_url":"{playback}","stat_url":"{stat}"}},"error":null}}"#
+            )
+        };
+        assert_eq!(
+            lease_from_body(
+                &lease("http://127.0.0.1:20000/p", "http://127.0.0.1:20000/s"),
+                base
+            ),
+            Ok(Some((
+                "http://127.0.0.1:20000/p".to_owned(),
+                "http://127.0.0.1:20000/s".to_owned()
+            )))
+        );
+        // Lease URLs must point at this engine.
+        for (playback, stat) in [
+            ("http://example.invalid/p", ""),
+            ("http://127.0.0.1:20001/p", ""),
+            ("http://127.0.0.1:20000@example.invalid/p", ""),
+            ("http://127.0.0.1:20000/p", "http://example.invalid/s"),
+            ("-o/etc/x", ""),
+        ] {
+            assert_eq!(
+                lease_from_body(&lease(playback, stat), base),
+                Ok(None),
+                "{playback}"
+            );
+        }
     }
 }

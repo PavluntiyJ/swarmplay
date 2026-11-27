@@ -47,7 +47,7 @@ To inspect a browser-triggered launch:
 
 ## 4. Exporting Masked Logs & Windows Sandbox (`--collect-logs`)
 
-To export all masked logs (`swarmplay.log*`, `outpace.log*`, `mpv.log*`) together with `diagnose.txt` into a single `.zip` archive:
+To export all masked logs (`swarmplay.log*`, `supervisor.log*`, `outpace.log*`, `mpv.log*`) together with `diagnose.txt` into a single `.zip` archive:
 
 ```powershell
 .\swarmplay.exe --collect-logs C:\Users\WDAGUtilityAccount\Desktop\sandbox-out
@@ -60,7 +60,8 @@ Inside **Windows Sandbox** (launched via `dist\swarmplay-sandbox.wsb`), `Desktop
 Swarmplay writes rotating UTF-8 logs (`1 MiB` max per file, up to 3 rotations: `.log.1`..`.log.3`) in the per-user logs directory:
 - Windows: `%LOCALAPPDATA%\swarmplay\Swarmplay\data\logs\`
 - Files:
-  - `swarmplay.log` — launcher and engine supervisor events
+  - `swarmplay.log` — launcher events
+  - `supervisor.log` — engine supervisor events (start, reuse, grace period, shutdown)
   - `outpace.log` — masked `outpace` stdout/stderr
   - `mpv.log` — masked `mpv` logs (`AV:/V:/A:` status-line spam filtered from disk; 10 s `[stats]` snapshots in `--debug`)
 
