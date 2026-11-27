@@ -2,9 +2,15 @@
 
 use std::env;
 use std::error::Error;
+use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
+#[cfg(all(unix, not(target_os = "macos")))]
+pub mod flatpak;
+#[cfg(all(unix, not(target_os = "macos")))]
+pub mod install_hint;
 pub mod single_window;
 pub mod window_icon;
 
@@ -30,6 +36,77 @@ impl fmt::Display for PlayerError {
 }
 
 impl Error for PlayerError {}
+
+/// How the player is started.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MpvProgram {
+    /// An `mpv` executable on disk.
+    Native(PathBuf),
+    /// Flatpak `io.mpv.Mpv`, started through this `flatpak` executable.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    Flatpak { flatpak: PathBuf },
+}
+
+impl MpvProgram {
+    /// Short description for logs and `--diagnose`.
+    pub fn describe(&self) -> String {
+        match self {
+            Self::Native(path) => path.display().to_string(),
+            #[cfg(all(unix, not(target_os = "macos")))]
+            Self::Flatpak { flatpak } => {
+                format!("Flatpak {} (via {})", flatpak::APP_ID, flatpak.display())
+            }
+        }
+    }
+
+    /// A `Command` that starts the player; the caller appends the mpv arguments.
+    /// `envs` reach mpv (forwarded into the sandbox for Flatpak).
+    pub fn command(
+        &self,
+        data_dir: &Path,
+        config_dir: &Path,
+        mpv_config_dir: &Path,
+        envs: &[(&str, OsString)],
+    ) -> Result<Command, PlayerError> {
+        match self {
+            Self::Native(path) => {
+                let _ = (data_dir, config_dir, mpv_config_dir);
+                let mut cmd = Command::new(path);
+                cmd.envs(envs.iter().map(|(k, v)| (*k, v)));
+                Ok(cmd)
+            }
+            #[cfg(all(unix, not(target_os = "macos")))]
+            Self::Flatpak { flatpak: bin } => flatpak::command(
+                bin,
+                flatpak::SandboxDirs {
+                    data_dir,
+                    config_dir,
+                    mpv_config_dir,
+                },
+                envs,
+            ),
+        }
+    }
+}
+
+/// Resolves the player: `SWARMPLAY_MPV_BIN`, then the platform's `mpv` executable, then
+/// (Linux) Flatpak `io.mpv.Mpv`. An explicit `SWARMPLAY_MPV_BIN` never falls back.
+pub fn resolve_mpv(exe_dir: &Path, data_dir: &Path) -> Result<MpvProgram, PlayerError> {
+    match resolve_mpv_binary(exe_dir, data_dir) {
+        Ok(path) => Ok(MpvProgram::Native(path)),
+        #[cfg(all(unix, not(target_os = "macos")))]
+        Err(err) if env::var_os("SWARMPLAY_MPV_BIN").is_none_or(|v| v.is_empty()) => {
+            match flatpak::find(env::var_os("PATH")) {
+                Some(bin) => Ok(MpvProgram::Flatpak { flatpak: bin }),
+                None => Err(PlayerError::MpvNotFound(format!(
+                    "{err}; Flatpak {} is not installed either",
+                    flatpak::APP_ID
+                ))),
+            }
+        }
+        Err(err) => Err(err),
+    }
+}
 
 /// Resolves the `mpv` binary path for the current platform.
 ///
@@ -95,7 +172,7 @@ where
                 }
             }
         }
-        // Phase 3 will add Flatpak (`io.mpv.Mpv`) and distro-aware install guidance here.
+        // Flatpak `io.mpv.Mpv` is the next fallback (`resolve_mpv`).
         Err(PlayerError::MpvNotFound(
             "no `mpv` executable found on PATH".to_owned(),
         ))

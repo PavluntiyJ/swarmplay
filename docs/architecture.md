@@ -15,7 +15,7 @@ flowchart TD
     C -->|Valid| D{"mpv available?"}
     D -->|"Windows missing"| D1["Download pinned SourceForge mpv + verify SHA-256 (temp -> atomic move)"]
     D1 -->|Error / Mismatch| D2["Error dialog with Retry button"]
-    D -->|"Linux missing"| D3["Error dialog: install mpv (distro-specific command planned, see roadmap)"]
+    D -->|"Linux missing"| D3["Detect distro & show exact install command dialog"]
     D -->|Ready| E["Acquire engine.lock; check engine.json + GET /healthz"]
     E -->|Running| F["Reuse existing engine port"]
     E -->|Not running| G["Probe port (16878..16898 -> ephemeral); spawn hidden supervisor"]

@@ -17,7 +17,7 @@ Download the latest release for your platform from **[GitHub Releases](https://g
 | --- | --- | --- |
 | **Windows x64** | `swarmplay-<version>-windows-x64-setup.exe` | Recommended per-user installer (no administrator rights required). Requires internet access during installation to download and verify `mpv`. |
 | **Windows x64 (Portable)** | `swarmplay-<version>-windows-x64-portable.zip` | No installer. Downloads and verifies `mpv` on first run. |
-| **Linux x86_64** | `swarmplay-<version>-x86_64.AppImage` | Single-file executable for current distributions; uses the system `mpv`. |
+| **Linux x86_64** | `swarmplay-<version>-x86_64.AppImage` | Single-file executable for current distributions; uses the system `mpv`, or Flatpak `io.mpv.Mpv` when no system `mpv` is installed. |
 | **Debian / Ubuntu** | `swarmplay_<version>_amd64.deb` | Depends on the system `mpv` package. |
 | **Fedora** | `swarmplay-<version>-1.x86_64.rpm` | Requires the system `mpv` package (`sudo dnf install ./swarmplay-<version>-1.x86_64.rpm`). |
 | **Arch Linux** | AppImage | Use the AppImage; an AUR package is undecided. |
@@ -56,7 +56,7 @@ Early releases of Swarmplay are **unsigned**. When running the installer or port
 ## Troubleshooting
 
 - **"Connecting..." takes 20–60 s or shows "No peers found"**: Public P2P swarms need time to locate peers via DHT/trackers. If zero peers respond, the stream may currently have no active seeders.
-- **Linux says `mpv` is missing**: Install `mpv` with your package manager (`sudo apt install mpv`, `sudo dnf install mpv`, `sudo pacman -S mpv`) or from Flatpak (`flatpak install flathub io.mpv.Mpv`, for example on Fedora Atomic / Bazzite). The `.deb` and `.rpm` packages install it automatically.
+- **Linux says `mpv` is missing**: Run the command shown in the dialog. It is one of: install `mpv` with your package manager (`sudo apt install mpv`, `sudo dnf install mpv`, `sudo pacman -S mpv`) or, for the AppImage, from Flatpak (`flatpak install flathub io.mpv.Mpv`, for example on Fedora Atomic / Bazzite). The `.deb` and `.rpm` packages install it automatically. With Flatpak mpv, turn link handling on with `swarmplay --register` (the player menu hides that item).
 - **Links do not open on Linux**: Turn link handling on in the player menu (right click → **Swarmplay**) or run `swarmplay --register`. It writes a per-user `swarmplay.desktop` and sets it as the default in `~/.config/mimeapps.list`; `swarmplay --unregister` removes it again. The first-run question needs `zenity` or `kdialog` (`zenity` is a recommended package dependency); without either, the question is skipped and `swarmplay --register` does the same.
 - **Logs**: Rotating logs are stored in your per-user Swarmplay data directory (with content IDs masked). Check them before opening a bug report.
 

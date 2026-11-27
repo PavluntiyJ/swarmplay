@@ -4,7 +4,7 @@ use std::env;
 use std::fs;
 use std::io::Read;
 use std::net::{Ipv4Addr, TcpListener};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -127,21 +127,29 @@ pub fn run_diagnostics(ctx: &DiagnoseContext<'_>) -> DiagnoseReport {
     ));
 
     // 1. Resolve mpv binary & verify SHA-256 on Windows
-    let resolved_mpv = match ctx.mpv_bin_override {
+    // `Ok(None)`: a player without a binary on disk (Flatpak), reported but not hashed.
+    let resolved_mpv: Result<Option<PathBuf>, String> = match ctx.mpv_bin_override {
         Some(path) => {
             if path.is_file() {
-                Ok(path.to_path_buf())
+                Ok(Some(path.to_path_buf()))
             } else {
                 Err(format!("mpv override does not exist: {}", path.display()))
             }
         }
-        None => {
-            player::resolve_mpv_binary(ctx.exe_dir, &ctx.paths.data_dir).map_err(|e| e.to_string())
-        }
+        None => match player::resolve_mpv(ctx.exe_dir, &ctx.paths.data_dir) {
+            Ok(player::MpvProgram::Native(path)) => Ok(Some(path)),
+            #[cfg(all(unix, not(target_os = "macos")))]
+            Ok(program @ player::MpvProgram::Flatpak { .. }) => {
+                lines.push(format!("  mpv: {}", program.describe()));
+                Ok(None)
+            }
+            Err(e) => Err(e.to_string()),
+        },
     };
 
     let mpv_bin_for_pe = match &resolved_mpv {
-        Ok(mpv_path) => {
+        Ok(None) => None,
+        Ok(Some(mpv_path)) => {
             lines.push(format!("  mpv binary: {}", mpv_path.display()));
             if let Some(ver) = probe_binary_version(mpv_path, "--version") {
                 lines.push(format!("  mpv --version: {ver}"));

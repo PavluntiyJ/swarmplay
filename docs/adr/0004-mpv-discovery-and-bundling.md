@@ -27,8 +27,12 @@ Swarmplay uses `mpv` as the entire player and UI (with `uosc` OSC and Swarmplay'
 
 Do not bundle `mpv` on Linux. Discover in this exact order:
 1. `mpv` executable on `PATH`.
-2. Flatpak `io.mpv.Mpv` (checking `flatpak info io.mpv.Mpv` when `flatpak` is present, passing `--filesystem=<swarmplay_mpv_config_dir>:ro` before `--config-dir=...`).
-3. If neither is found, inspect `/etc/os-release` and `/run/ostree-booted` to detect the distribution family and present a native dialog (`rfd`) with the exact install command:
+2. Flatpak `io.mpv.Mpv` (checking `flatpak info io.mpv.Mpv` when `flatpak` is on `PATH`; `src/player/flatpak.rs`). Not used when `SWARMPLAY_MPV_BIN` is set. Started as `flatpak run --die-with-parent --filesystem=<data_dir> --filesystem=<mpv_config_dir>:ro --filesystem=<config_dir>:ro --env=… io.mpv.Mpv <mpv args>`:
+   - `--die-with-parent` keeps the no-orphan guarantee: `PR_SET_PDEATHSIG` on the `flatpak` process alone does not reach mpv inside `bwrap` (verified: without it, mpv survives `kill -9` of the launcher).
+   - The data directory is shared read-write because the IPC socket lives there and a link pasted into the window runs `swarmplay <link>` inside the sandbox. Flatpak redirects `XDG_*` to `~/.var/app/io.mpv.Mpv`, so `SWARMPLAY_DATA_DIR` and `SWARMPLAY_CONFIG_DIR` are passed explicitly; that inside launcher then finds the same engine and window.
+   - `SWARMPLAY_MPV_SANDBOX=flatpak` makes the overlay hide the link-handling menu item, whose settings live outside the sandbox. The first-run question and `swarmplay --register` run on the host and still work.
+   - Flatpak cannot share paths under `/usr`, so this fallback is for the AppImage (its config is under `/tmp/.mount_*`). The `.rpm` and `.deb` depend on the system `mpv`.
+3. If neither is found, inspect `/etc/os-release` (`ID`, `ID_LIKE`) and `/run/ostree-booted` to detect the distribution family and present a native dialog (`rfd`) with the exact install command (`src/player/install_hint.rs`):
    - Debian / Ubuntu / derivatives: `sudo apt update && sudo apt install mpv`
    - Fedora standard: `sudo dnf install mpv`
    - Fedora Atomic / Silverblue / Kinoite / Bazzite (`/run/ostree-booted` present): `flatpak install flathub io.mpv.Mpv`

@@ -32,6 +32,10 @@ end
 
 -- Set by the launcher for every Swarmplay window (see run_player_window in src/main.rs).
 local LAUNCHER = os.getenv("SWARMPLAY_LAUNCHER") or ""
+-- Set when mpv runs sandboxed (Flatpak io.mpv.Mpv). Launcher actions then run inside the
+-- sandbox, where the desktop's link handler settings are not reachable, so link handling is
+-- hidden from the menu (the first-run question and `swarmplay --register` run on the host).
+local SANDBOXED = (os.getenv("SWARMPLAY_MPV_SANDBOX") or "") ~= ""
 local APP_VERSION = os.getenv("SWARMPLAY_VERSION") or ""
 local UI_LANG = (os.getenv("SWARMPLAY_UI_LANG") == "ru") and "ru" or "en"
 
@@ -977,20 +981,25 @@ local function build_menu(current)
             value = { "script-message-to", "swarmplay_status", "swarmplay-menu", action },
         }
     end
+    local items = {}
+    if not SANDBOXED then
+        items[#items + 1] = item("link_handling", "toggle-links", link_state_label(current))
+    end
+    items[#items + 1] = item("check_updates", "check-updates")
+    items[#items + 1] = item("open_logs", "open-logs")
+    items[#items + 1] = item("about", "about")
     return {
         type = "swarmplay",
         title = tr("menu_title"),
-        items = {
-            item("link_handling", "toggle-links", link_state_label(current)),
-            item("check_updates", "check-updates"),
-            item("open_logs", "open-logs"),
-            item("about", "about"),
-        },
+        items = items,
     }
 end
 
 local function open_swarmplay_menu()
     mp.commandv("script-message-to", "uosc", "open-menu", utils.format_json(build_menu(link_state or "checking")))
+    if SANDBOXED then
+        return
+    end
     run_launcher({ "--link-status" }, function(ok, out)
         link_state = ok and out or "unsupported"
         mp.commandv("script-message-to", "uosc", "update-menu", utils.format_json(build_menu(link_state)))
@@ -999,7 +1008,7 @@ end
 
 local function on_menu_action(action)
     if action == "toggle-links" then
-        if link_state == "unsupported" then
+        if SANDBOXED or link_state == "unsupported" then
             show_notice(tr("links_failed"), true)
             return
         end

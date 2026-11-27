@@ -345,11 +345,15 @@ fn current_exe_and_dir() -> Result<(PathBuf, PathBuf), String> {
     Ok((exe, dir))
 }
 
-fn ensure_mpv_ready(exe_dir: &Path, paths: &AppPaths, logger: &Logger) -> Result<PathBuf, String> {
-    match player::resolve_mpv_binary(exe_dir, &paths.data_dir) {
-        Ok(path) => {
-            logger.debug(&format!("Resolved mpv binary: {}", path.display()));
-            Ok(path)
+fn ensure_mpv_ready(
+    exe_dir: &Path,
+    paths: &AppPaths,
+    logger: &Logger,
+) -> Result<player::MpvProgram, String> {
+    match player::resolve_mpv(exe_dir, &paths.data_dir) {
+        Ok(program) => {
+            logger.debug(&format!("Resolved mpv: {}", program.describe()));
+            Ok(program)
         }
         Err(err) => {
             #[cfg(windows)]
@@ -364,13 +368,18 @@ fn ensure_mpv_ready(exe_dir: &Path, paths: &AppPaths, logger: &Logger) -> Result
                     install_dir.display()
                 ));
                 mpv_download::ensure_windows_mpv_interactive(&install_dir, logger)
+                    .map(player::MpvProgram::Native)
                     .map_err(|dl_err| format!("Failed to prepare mpv player: {dl_err}"))
             }
             #[cfg(not(windows))]
             {
-                let _ = logger;
+                logger.warn(&format!("mpv not found: {err}"));
+                #[cfg(target_os = "macos")]
+                let hint = "Please install mpv.".to_owned();
+                #[cfg(not(target_os = "macos"))]
+                let hint = player::install_hint::mpv_install_hint();
                 Err(format!(
-                    "mpv is required to play streams.\n\nDetails: {err}\n\nPlease install mpv via your system package manager or Flatpak (io.mpv.Mpv)."
+                    "Swarmplay needs the mpv player, which is not installed.\n\n{hint}"
                 ))
             }
         }
@@ -508,7 +517,16 @@ fn handle_open_window(
         single_window::insert_before_separator(&mut args, single_window::ipc_server_arg(endpoint));
     }
     logger.info("Opening the Swarmplay window (waiting for a link)");
-    run_player_window(&mpv_bin, &args, exe_path, paths, logger, debug_mode, None)
+    run_player_window(
+        &mpv_bin,
+        &mpv_config_dir,
+        &args,
+        exe_path,
+        paths,
+        logger,
+        debug_mode,
+        None,
+    )
 }
 
 /// Link-handling state for the player menu: `on` (this copy), `off`, `other-copy` (another
@@ -588,8 +606,10 @@ fn resolve_mpv_config_dir_or_err(exe_dir: &Path, logger: &Logger) -> Result<Path
 /// Starts mpv with `args`, pipes its output into `mpv.log`, and waits for the window to close.
 /// The overlay script reaches the launcher (paste, drag-and-drop, menu) through the
 /// `SWARMPLAY_LAUNCHER` / `SWARMPLAY_UI_LANG` / `SWARMPLAY_VERSION` environment variables.
+#[allow(clippy::too_many_arguments)]
 fn run_player_window(
-    mpv_bin: &Path,
+    mpv_bin: &player::MpvProgram,
+    mpv_config_dir: &Path,
     args: &[String],
     exe_path: &Path,
     paths: &AppPaths,
@@ -604,19 +624,23 @@ fn run_player_window(
             .with_optional_console_echo(debug_mode.then_some("[mpv]")),
     );
 
-    let mut cmd = Command::new(mpv_bin);
+    let envs = [
+        ("SWARMPLAY_LAUNCHER", exe_path.as_os_str().to_owned()),
+        ("SWARMPLAY_UI_LANG", ui_language().into()),
+        ("SWARMPLAY_VERSION", APP_VERSION.into()),
+    ];
+    let mut cmd = mpv_bin
+        .command(&paths.data_dir, &paths.config_dir, mpv_config_dir, &envs)
+        .map_err(|e| format!("Failed to prepare mpv: {e}"))?;
     // No orphan mpv if the launcher crashes or is killed (called on the main thread).
     engine::process::terminate_with_parent(&mut cmd);
     let mut child = cmd
         .args(args)
-        .env("SWARMPLAY_LAUNCHER", exe_path)
-        .env("SWARMPLAY_UI_LANG", ui_language())
-        .env("SWARMPLAY_VERSION", APP_VERSION)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("Failed to launch mpv ({}): {e}", mpv_bin.display()))?;
+        .map_err(|e| format!("Failed to launch mpv ({}): {e}", mpv_bin.describe()))?;
     // Swarmplay icon on mpv's window and taskbar button (Windows) while mpv runs.
     let window_icon = player::window_icon::WindowIconGuard::start(child.id());
 
@@ -765,12 +789,13 @@ fn handle_play(
     }
     logger.info(&format!(
         "Launching mpv ({}) for {}",
-        mpv_bin.display(),
+        mpv_bin.describe(),
         mask_sensitive(target.display_id())
     ));
 
     let result = run_player_window(
         &mpv_bin,
+        &mpv_config_dir,
         &args,
         exe_path,
         paths,

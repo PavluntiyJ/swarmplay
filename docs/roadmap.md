@@ -15,8 +15,8 @@ Items below track pre-release Windows and Linux verification before `v0.1.0` and
 - ~~No orphan `mpv` after the launcher is killed~~ (done: `PR_SET_PDEATHSIG` on the mpv child as well as on `outpace`).
 - ~~`mpv` under Wayland and XWayland~~ (done: `waylandvk` and `x11vk` contexts).
 - Click a stream link in **Firefox** on KDE and confirm the browser's "open with" prompt starts Swarmplay (Firefox was not installed on the test machine; the OS-level openers it relies on are verified).
-- Flatpak `io.mpv.Mpv` fallback for the AppImage: not implemented yet (discovery stops at `mpv` on `PATH`). Manually verified that it can work: config under the AppImage mount is readable, host IPC works, and `flatpak run --die-with-parent` prevents orphans.
-- Show the distro-specific `mpv` install command when `mpv` is missing, as [ADR 0004](adr/0004-mpv-discovery-and-bundling.md) describes (the launcher currently shows a generic message).
+- ~~Flatpak `io.mpv.Mpv` fallback for the AppImage~~ (done: used when no `mpv` is on `PATH`; playback, single-window handoff from the host and from a link pasted inside the sandbox, and cleanup after `kill -9` verified with `io.mpv.Mpv` 0.42.0; the in-player link-handling toggle is hidden in this mode).
+- ~~Show the distro-specific `mpv` install command when `mpv` is missing ([ADR 0004](adr/0004-mpv-discovery-and-bundling.md))~~ (done: `src/player/install_hint.rs`).
 - Release workflow (draft release, `SHA256SUMS`, source archives, see [releasing.md](releasing.md)): needs maintainer sign-off. An AUR `swarmplay-bin` package is undecided (the AppImage covers Arch-based distributions).
 - Supported Linux distributions are current releases only (no builds for older glibc).
 

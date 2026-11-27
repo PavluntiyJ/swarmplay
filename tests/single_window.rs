@@ -111,6 +111,85 @@ fn killed_launcher_takes_its_player_window_down() {
     );
 }
 
+/// Flatpak `io.mpv.Mpv` fallback (no `mpv` on `PATH`): the window plays, a second link is
+/// handed to it over IPC across the sandbox boundary, and `kill -9` of the launcher tears
+/// the sandbox down (`flatpak run --die-with-parent`).
+#[cfg(target_os = "linux")]
+#[test]
+fn flatpak_mpv_plays_switches_and_dies_with_launcher() {
+    let Some(mut h) = Harness::new_flatpak("flatpak-mpv", false) else {
+        return;
+    };
+
+    let launcher = h.launch(&format!("acestream://{ID}"));
+    assert!(
+        h.wait_for_request(&format!("GET /streams/ace/{ID}"), Duration::from_secs(60)),
+        "Flatpak mpv never requested its stream\n{}",
+        h.diagnostics()
+    );
+    assert!(
+        h.swarmplay_log()
+            .contains("Launching mpv (Flatpak io.mpv.Mpv"),
+        "launcher did not pick Flatpak mpv\n{}",
+        h.diagnostics()
+    );
+
+    let second = h.launch(&format!("acestream:?infohash={ID}"));
+    let status = h.wait_exit(second, Duration::from_secs(30));
+    assert!(
+        matches!(status, Some(s) if s.success()),
+        "second launcher should hand off to the sandboxed window, got {status:?}\n{}",
+        h.diagnostics()
+    );
+    assert!(
+        h.wait_for_request(
+            &format!("GET /streams/ace/ih:{ID}"),
+            Duration::from_secs(15)
+        ),
+        "sandboxed window did not switch streams\n{}",
+        h.diagnostics()
+    );
+
+    // mpv's own pid is namespaced inside the sandbox; find it by its unique config dir.
+    let marker = h.root.join("mpv-config").display().to_string();
+    let mpv_pids = || -> Vec<u32> {
+        std::fs::read_dir("/proc")
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
+            .filter(|pid| {
+                std::fs::read(format!("/proc/{pid}/cmdline"))
+                    .map(|c| String::from_utf8_lossy(&c).contains(&marker))
+                    .unwrap_or(false)
+            })
+            .collect()
+    };
+    assert!(
+        !mpv_pids().is_empty(),
+        "no sandboxed player found\n{}",
+        h.diagnostics()
+    );
+
+    h.kill_launcher_only(launcher);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !mpv_pids().is_empty() && std::time::Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(200));
+    }
+    let left = mpv_pids();
+    for pid in &left {
+        // Safety: clean up leftovers so they do not outlive the test run.
+        unsafe {
+            libc::kill(*pid as i32, libc::SIGKILL);
+        }
+    }
+    assert!(
+        left.is_empty(),
+        "sandboxed player processes {left:?} outlived the killed launcher\n{}",
+        h.diagnostics()
+    );
+}
+
 #[test]
 fn multi_window_mode_opens_a_second_player_window() {
     let Some(mpv_bin) = find_mpv() else { return };

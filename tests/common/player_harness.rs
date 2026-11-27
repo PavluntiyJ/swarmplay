@@ -135,6 +135,8 @@ pub fn copy_dir(src: &Path, dst: &Path) {
 pub struct Harness {
     pub root: PathBuf,
     mpv_bin: PathBuf,
+    /// Flatpak mode: `PATH` for the launcher (no `mpv` on it) and no `SWARMPLAY_MPV_BIN`.
+    path_without_mpv: Option<std::ffi::OsString>,
     launchers: Vec<Child>,
 }
 
@@ -172,8 +174,26 @@ impl Harness {
         Self {
             root,
             mpv_bin,
+            path_without_mpv: None,
             launchers: Vec::new(),
         }
+    }
+
+    /// Like [`Harness::new`], but the launcher must find Flatpak `io.mpv.Mpv` itself: it gets a
+    /// `PATH` that has `flatpak` and no `mpv`. `None` when Flatpak mpv is not installed.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    pub fn new_flatpak(name: &str, multi_window: bool) -> Option<Self> {
+        let flatpak = swarmplay::player::flatpak::find(env::var_os("PATH"));
+        let Some(flatpak) = flatpak else {
+            eprintln!("SKIPPING flatpak test: flatpak or io.mpv.Mpv not installed");
+            return None;
+        };
+        let mut h = Self::new(name, multi_window, PathBuf::new());
+        let bin = h.root.join("path-without-mpv");
+        fs::create_dir_all(&bin).expect("mkdir path dir");
+        std::os::unix::fs::symlink(&flatpak, bin.join("flatpak")).expect("link flatpak");
+        h.path_without_mpv = Some(bin.into_os_string());
+        Some(h)
     }
 
     pub fn requests_log(&self) -> PathBuf {
@@ -225,6 +245,9 @@ impl Harness {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
+        if let Some(path) = &self.path_without_mpv {
+            cmd.env_remove("SWARMPLAY_MPV_BIN").env("PATH", path);
+        }
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
