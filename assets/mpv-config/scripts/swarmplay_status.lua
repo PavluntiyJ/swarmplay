@@ -429,6 +429,10 @@ local function handle_native_payload(data)
     end
 
     if state == "reconnecting" and (phase == "connecting" or phase == "buffering" or phase == "playing") then
+        if reconnect_started and (mp.get_time() - reconnect_started) >= RECONNECT_TIMEOUT_SECS then
+            give_up("Stream timed out while waiting for data.")
+            return
+        end
         trigger_reopen("status phase=" .. tostring(phase), false)
     end
 end
@@ -500,6 +504,10 @@ local function handle_compat_payload(data)
     end
 
     if state == "reconnecting" then
+        if reconnect_started and (mp.get_time() - reconnect_started) >= RECONNECT_TIMEOUT_SECS then
+            give_up("Stream timed out while waiting for data.")
+            return
+        end
         trigger_reopen("compat status=" .. tostring(status), false)
     end
 end
@@ -523,7 +531,16 @@ local function check_startup_or_reconnect_timeout()
 end
 
 function poll_status()
-    if shutting_down or state == "failed" or poll_in_flight then
+    if shutting_down or state == "failed" then
+        return
+    end
+    if state == "reconnecting" then
+        check_startup_or_reconnect_timeout()
+        if state == "failed" then
+            return
+        end
+    end
+    if poll_in_flight then
         return
     end
     if state == "playing" and not saw_active_status then

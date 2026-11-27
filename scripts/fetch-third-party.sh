@@ -140,7 +140,7 @@ download_and_verify() {
 
   local tmp="${dest}.tmp.$$"
   echo "Downloading ${url} ..."
-  curl -fsSL "$url" -o "$tmp"
+  curl -fsSL --retry 3 --retry-delay 3 "$url" -o "$tmp"
 
   local actual_sha
   actual_sha="$(sha256_file "$tmp")"

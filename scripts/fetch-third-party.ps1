@@ -106,8 +106,23 @@ function Invoke-VerifiedDownload {
         $prevProgress = $ProgressPreference
         $ProgressPreference = "SilentlyContinue"
         try {
-            Write-Host "Downloading $Url ..."
-            Invoke-WebRequest -Uri $Url -OutFile $tempFile -Headers @{ "User-Agent" = "Swarmplay/0.1.0 (curl-compatible)" } -UseBasicParsing
+            $maxAttempts = 3
+            for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
+                try {
+                    Write-Host "Downloading $Url (attempt $attempt/$maxAttempts)..."
+                    Invoke-WebRequest -Uri $Url -OutFile $tempFile -Headers @{ "User-Agent" = "Swarmplay/0.1.0 (curl-compatible)" } -UseBasicParsing
+                    break
+                } catch {
+                    if (Test-Path -LiteralPath $tempFile) {
+                        Remove-Item -LiteralPath $tempFile -Force -ErrorAction SilentlyContinue
+                    }
+                    if ($attempt -ge $maxAttempts) {
+                        throw
+                    }
+                    Write-Warning "Download failed ($($_.Exception.Message)); retrying in 3s..."
+                    Start-Sleep -Seconds 3
+                }
+            }
         } finally {
             $ProgressPreference = $prevProgress
         }
