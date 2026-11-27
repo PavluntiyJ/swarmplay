@@ -286,6 +286,43 @@ impl Harness {
         thread::sleep(Duration::from_millis(200));
     }
 
+    /// Asks the single-window player for its process id over JSON IPC.
+    #[cfg(unix)]
+    pub fn mpv_pid(&self, timeout: Duration) -> Option<u32> {
+        use std::io::{BufRead, BufReader};
+        let endpoint = swarmplay::player::single_window::ipc_endpoint(&self.root.join("data"));
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            if let Ok(mut conn) = std::os::unix::net::UnixStream::connect(&endpoint) {
+                let _ = conn.set_read_timeout(Some(Duration::from_secs(2)));
+                let req = "{\"command\":[\"get_property\",\"pid\"],\"request_id\":7}\n";
+                if conn.write_all(req.as_bytes()).is_ok() {
+                    for line in BufReader::new(conn).lines().map_while(Result::ok) {
+                        let Ok(reply) = serde_json::from_str::<serde_json::Value>(&line) else {
+                            continue;
+                        };
+                        if reply["request_id"] == 7 {
+                            return reply["data"].as_u64().map(|pid| pid as u32);
+                        }
+                    }
+                }
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        None
+    }
+
+    /// Sends `SIGKILL` to the launcher process only (not its process group), like a crash.
+    #[cfg(unix)]
+    pub fn kill_launcher_only(&mut self, idx: usize) {
+        let child = &mut self.launchers[idx];
+        // Safety: plain `kill(2)` on a child pid we own and have not reaped yet.
+        unsafe {
+            libc::kill(child.id() as i32, libc::SIGKILL);
+        }
+        let _ = child.wait();
+    }
+
     pub fn mpv_log(&self) -> String {
         fs::read_to_string(self.root.join("data").join("logs").join("mpv.log")).unwrap_or_default()
     }

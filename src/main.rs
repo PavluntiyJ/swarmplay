@@ -605,7 +605,10 @@ fn run_player_window(
             .with_optional_console_echo(debug_mode.then_some("[mpv]")),
     );
 
-    let mut child = Command::new(mpv_bin)
+    let mut cmd = Command::new(mpv_bin);
+    // No orphan mpv if the launcher crashes or is killed (called on the main thread).
+    engine::process::terminate_with_parent(&mut cmd);
+    let mut child = cmd
         .args(args)
         .env("SWARMPLAY_LAUNCHER", exe_path)
         .env("SWARMPLAY_UI_LANG", ui_language())

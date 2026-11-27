@@ -115,21 +115,42 @@ pub fn build_outpace_command(
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
 
-    #[cfg(unix)]
+    terminate_with_parent(&mut cmd);
+
+    cmd
+}
+
+/// Makes the spawned child receive `SIGTERM` when the spawning thread's process dies
+/// (Linux `PR_SET_PDEATHSIG`), so a crashed or `kill -9`ed parent leaves no orphan.
+///
+/// The signal fires when the *thread* that called `spawn` exits, so spawn from a thread that
+/// lives as long as the child (the launcher's and supervisor's main threads do).
+/// No-op on other platforms; Windows uses a Job Object instead.
+pub fn terminate_with_parent(cmd: &mut Command) {
+    #[cfg(target_os = "linux")]
     {
         use std::os::unix::process::CommandExt;
-        // Safety: `prctl(PR_SET_PDEATHSIG, SIGTERM)` is async-signal-safe.
+        // Captured before fork: if the parent dies between fork and prctl, the child would
+        // already be reparented and never get the signal, so it checks and exits itself.
+        // Safety: `getpid` has no preconditions.
+        let parent = unsafe { libc::getpid() };
+        // Safety: `prctl`, `getppid` and `raise` are async-signal-safe.
         unsafe {
-            cmd.pre_exec(|| {
+            cmd.pre_exec(move || {
                 if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0 {
                     return Err(io::Error::last_os_error());
+                }
+                if libc::getppid() != parent {
+                    libc::raise(libc::SIGTERM);
                 }
                 Ok(())
             });
         }
     }
-
-    cmd
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = cmd;
+    }
 }
 
 #[cfg(windows)]

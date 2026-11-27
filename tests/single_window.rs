@@ -59,6 +59,58 @@ fn second_link_replaces_stream_in_existing_window_and_closes_previous_session() 
     );
 }
 
+/// A crashed or `kill -9`ed launcher must not leave its mpv window running (AGENTS.md:
+/// no orphan child processes). Linux relies on `PR_SET_PDEATHSIG` for this.
+#[cfg(target_os = "linux")]
+#[test]
+fn killed_launcher_takes_its_player_window_down() {
+    let Some(mpv_bin) = find_mpv() else { return };
+    let mut h = Harness::new("killed-launcher", false, mpv_bin);
+
+    let launcher = h.launch(&format!("acestream://{ID}"));
+    assert!(
+        h.wait_for_request(&format!("GET /streams/ace/{ID}"), Duration::from_secs(30)),
+        "window never requested its stream\n{}",
+        h.diagnostics()
+    );
+    let mpv_pid = h
+        .mpv_pid(Duration::from_secs(10))
+        .unwrap_or_else(|| panic!("could not read mpv pid over IPC\n{}", h.diagnostics()));
+
+    h.kill_launcher_only(launcher);
+
+    let proc_dir = std::path::PathBuf::from(format!("/proc/{mpv_pid}"));
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    // Reparented to init/subreaper, which reaps it; a lingering zombie also counts as gone.
+    let alive = || {
+        std::fs::read_to_string(proc_dir.join("stat"))
+            .map(|stat| {
+                !stat
+                    .rsplit(')')
+                    .next()
+                    .unwrap_or("")
+                    .trim_start()
+                    .starts_with('Z')
+            })
+            .unwrap_or(false)
+    };
+    while alive() && std::time::Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(100));
+    }
+    let still_alive = alive();
+    if still_alive {
+        // Safety: clean up the orphan so it does not outlive the test run.
+        unsafe {
+            libc::kill(mpv_pid as i32, libc::SIGKILL);
+        }
+    }
+    assert!(
+        !still_alive,
+        "mpv (pid {mpv_pid}) outlived its killed launcher\n{}",
+        h.diagnostics()
+    );
+}
+
 #[test]
 fn multi_window_mode_opens_a_second_player_window() {
     let Some(mpv_bin) = find_mpv() else { return };
