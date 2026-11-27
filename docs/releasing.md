@@ -21,7 +21,7 @@ Swarmplay ships **no silent self-updates**. Users always run the exact, tested c
    - Installer & package smoke tests.
 4. **Manual live verification**: Before merging a dependency bump or cutting a release, the maintainer manually tests playback on one real public live stream end-to-end.
 5. **Merge & Tag**: Merge to `main`, create and push a `vX.Y.Z` tag.
-6. **Draft GitHub Release**: The release workflow builds all Windows/Linux artifacts, `SHA256SUMS`, `THIRD_PARTY_NOTICES.md`, and matching source archives for bundled copyleft binaries (`outpace` and `uosc`), creating a **draft** GitHub Release.
+6. **Draft GitHub Release**: The release workflow builds all Windows/Linux artifacts, `SHA256SUMS`, `THIRD_PARTY_NOTICES.md`, and matching source archives for bundled copyleft components (`outpace` and `uosc`; with the AppImage also `type2-runtime` and `libfuse`, pinned in `third-party.toml` `[appimage_runtime]`), creating a **draft** GitHub Release.
 7. **Publish**: Only publish the draft release after explicit maintainer review and approval.
 
 ## 3. Manual Procedure for Updating the Windows `mpv` Pin
@@ -48,8 +48,8 @@ SourceForge does not have a built-in Renovate datasource. Rather than maintainin
 
 - [ ] `Cargo.toml` version matches the `vX.Y.Z` tag.
 - [ ] `third-party.toml` pins and SHA-256 digests are up to date and verified.
-- [ ] `THIRD_PARTY_NOTICES.md` and `licenses/` match the bundled components (`outpace`, `uosc`).
+- [ ] `THIRD_PARTY_NOTICES.md` and `licenses/` match the bundled components (`outpace`, `uosc`, and the AppImage runtime with libfuse).
 - [ ] `README.md` download links/table and `docs/engine-notes.md` reflect the current release.
 - [ ] Full CI suite passes on `main` (Windows + Linux + Fedora RPM container + `cargo-deny` + hygiene).
 - [ ] Maintainer confirmed one live public stream manually.
-- [ ] Draft release inspected (`SHA256SUMS`, artifacts, `outpace` + `uosc` source archives attached) before explicit maintainer approval to publish.
+- [ ] Draft release inspected (`SHA256SUMS`, artifacts, `outpace` + `uosc` source archives attached, plus `type2-runtime` + `fuse-3.15.0.tar.xz` when the AppImage is attached) before explicit maintainer approval to publish.

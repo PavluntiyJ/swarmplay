@@ -191,12 +191,35 @@ jobs:
           path: dist/swarmplay-*-windows-x64-setup.exe
           retention-days: 3
 
-  fedora-container-smoke:
-    name: Fedora container baseline
+  linux-packages:
+    name: Linux packages (build, install, and smoke test)
+    needs: check-and-test
     runs-on: ubuntu-latest
-    container:
-      image: fedora:latest
     steps:
       - uses: actions/checkout@v7
-      - name: Verify Fedora container environment (Phase 3 .rpm smoke placeholder)
-        run: cat /etc/os-release
+      - name: Ensure pinned Rust toolchain
+        run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@v2
+      - name: Install packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y rpm desktop-file-utils pkg-config libwayland-dev
+      - name: Build rpm, deb, and AppImage (pinned, SHA-256 verified inputs)
+        run: bash scripts/build-linux-packages.sh all
+      - name: AppImage starts (extract-and-run; runners have no FUSE)
+        run: |
+          appimage="$(echo dist/swarmplay-*-x86_64.AppImage)"
+          APPIMAGE_EXTRACT_AND_RUN=1 "$appimage" --version
+          APPIMAGE_EXTRACT_AND_RUN=1 "$appimage" --check-link "acestream://0123456789abcdef0123456789abcdef01234567"
+      # Install smoke tests run in throwaway containers on this runner, so testing the
+      # packages needs no artifact upload (Actions artifact storage is quota-limited).
+      - name: Install, play headless, check orphans, uninstall (fedora:latest, rpm)
+        run: |
+          rpm_file="$(echo dist/swarmplay-*.x86_64.rpm)"
+          docker run --rm -v "$PWD":/src:ro -w /src fedora:latest \
+            bash scripts/smoke-linux-package.sh "$rpm_file"
+      - name: Install, play headless, check orphans, uninstall (ubuntu:24.04, deb)
+        run: |
+          deb_file="$(echo dist/swarmplay_*_amd64.deb)"
+          docker run --rm -v "$PWD":/src:ro -w /src ubuntu:24.04 \
+            bash scripts/smoke-linux-package.sh "$deb_file"

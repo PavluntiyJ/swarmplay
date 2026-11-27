@@ -1,0 +1,16 @@
+Package: swarmplay
+Version: @VERSION@
+Architecture: amd64
+Maintainer: Swarmplay Maintainers <PavluntiyJ@users.noreply.github.com>
+Installed-Size: @INSTALLED_SIZE@
+Depends: libc6, libgcc-s1, mpv
+Recommends: zenity
+Section: video
+Priority: optional
+Homepage: https://github.com/PavluntiyJ/swarmplay
+Description: plays P2P live stream links in mpv
+ Swarmplay is a small native launcher that opens stream links from the browser
+ or the command line, starts the bundled Outpace engine on 127.0.0.1 only, and
+ plays the stream in mpv with the uosc interface and a live status overlay.
+ .
+ Bundled: Outpace (AGPL-3.0-or-later) and uosc (LGPL-2.1-or-later).

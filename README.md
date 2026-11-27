@@ -17,10 +17,10 @@ Download the latest release for your platform from **[GitHub Releases](https://g
 | --- | --- | --- |
 | **Windows x64** | `swarmplay-<version>-windows-x64-setup.exe` | Recommended per-user installer (no administrator rights required). Requires internet access during installation to download and verify `mpv`. |
 | **Windows x64 (Portable)** | `swarmplay-<version>-windows-x64-portable.zip` | No installer. Downloads and verifies `mpv` on first run. |
-| **Linux x86_64** | `swarmplay-<version>-x86_64.AppImage` | Single-file executable; uses system `mpv` or Flatpak `io.mpv.Mpv`. |
+| **Linux x86_64** | `swarmplay-<version>-x86_64.AppImage` | Single-file executable for current distributions; uses the system `mpv`. |
 | **Debian / Ubuntu** | `swarmplay_<version>_amd64.deb` | Depends on the system `mpv` package. |
-| **Fedora** | `swarmplay-<version>-1.x86_64.rpm` | Requires the system `mpv` package. |
-| **Arch Linux** | `packaging/aur/swarmplay-bin/PKGBUILD` | AUR `swarmplay-bin` package (`depends=('mpv')`). |
+| **Fedora** | `swarmplay-<version>-1.x86_64.rpm` | Requires the system `mpv` package (`sudo dnf install ./swarmplay-<version>-1.x86_64.rpm`). |
+| **Arch Linux** | AppImage | Use the AppImage; an AUR package is undecided. |
 
 > [!IMPORTANT]
 > **Windows internet requirement**: To keep Swarmplay's own release archives minimal and fully compliant with open-source source distribution obligations, `mpv` is **not** bundled inside the Windows installer or portable `.zip`. Both download the pinned `mpv` archive from SourceForge and verify its SHA-256 checksum automatically. **Offline installation on Windows is not supported.**
@@ -29,7 +29,7 @@ Download the latest release for your platform from **[GitHub Releases](https://g
 
 ## How It Works (3 Steps)
 
-1. **Install**: Run the installer (or extract the portable `.zip` / AppImage). When asked whether Swarmplay should open stream links, confirm **Yes** (enabled by default).
+1. **Install**: Run the installer (or extract the portable `.zip` / AppImage). When asked whether Swarmplay should open stream links, confirm **Yes** (enabled by default). With the Linux `.deb` / `.rpm`, start Swarmplay once from the application menu after installing: installing the package does not take over stream links, and the first start asks.
 2. **Click a link**: Click a stream link in your browser and confirm opening Swarmplay. You can also start Swarmplay from the Start menu and paste a link into its window (**Ctrl+V**) or drag it there. Settings such as link handling are in the window's menu (right click → **Swarmplay**).
 3. **Watch**: `mpv` opens **immediately** and displays connection progress on screen (`Connecting... peers: N, buffer: X%`) during the 20–60 s cold start, then plays the stream. When you close `mpv`, the background engine shuts down shortly after — nothing lingers in the background.
 
@@ -56,7 +56,8 @@ Early releases of Swarmplay are **unsigned**. When running the installer or port
 ## Troubleshooting
 
 - **"Connecting..." takes 20–60 s or shows "No peers found"**: Public P2P swarms need time to locate peers via DHT/trackers. If zero peers respond, the stream may currently have no active seeders.
-- **Linux says `mpv` is missing**: Install `mpv` using the command shown in the dialog (e.g., `sudo apt install mpv`, `sudo dnf install mpv`, `flatpak install flathub io.mpv.Mpv` on Fedora Atomic / Bazzite, or `sudo pacman -S mpv`).
+- **Linux says `mpv` is missing**: Install `mpv` with your package manager (`sudo apt install mpv`, `sudo dnf install mpv`, `sudo pacman -S mpv`) or from Flatpak (`flatpak install flathub io.mpv.Mpv`, for example on Fedora Atomic / Bazzite). The `.deb` and `.rpm` packages install it automatically.
+- **Links do not open on Linux**: Turn link handling on in the player menu (right click → **Swarmplay**) or run `swarmplay --register`. It writes a per-user `swarmplay.desktop` and sets it as the default in `~/.config/mimeapps.list`; `swarmplay --unregister` removes it again. The first-run question needs `zenity` or `kdialog` (`zenity` is a recommended package dependency); without either, the question is skipped and `swarmplay --register` does the same.
 - **Logs**: Rotating logs are stored in your per-user Swarmplay data directory (with content IDs masked). Check them before opening a bug report.
 
 ---
@@ -76,6 +77,8 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 bash scripts/check-hygiene.sh
 ```
+
+Linux packages (`.rpm`, `.deb`, AppImage) are built with `bash scripts/build-linux-packages.sh all`; see [docs/packaging.md](docs/packaging.md#linux-packages).
 
 See [docs/architecture.md](docs/architecture.md), [docs/engine-notes.md](docs/engine-notes.md), [docs/packaging.md](docs/packaging.md), [docs/releasing.md](docs/releasing.md), and [CONTRIBUTING.md](CONTRIBUTING.md) for architecture details, ADRs, and contribution rules.
 

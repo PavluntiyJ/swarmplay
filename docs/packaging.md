@@ -9,7 +9,41 @@ Swarmplay produces the following release artifacts per tagged version (`vX.Y.Z`)
 | Linux x86_64 | `swarmplay-<ver>-x86_64.AppImage` | `swarmplay`, `outpace`, `uosc`, `mpv-config/`, `.desktop`, notices & licenses | Uses system `mpv` on `PATH` or Flatpak `io.mpv.Mpv`; prompts with distro install command if missing |
 | Linux x86_64 | `swarmplay_<ver>_amd64.deb` | `swarmplay`, `outpace`, `uosc`, `mpv-config/`, `.desktop`, notices & licenses | `Depends: mpv` |
 | Linux x86_64 | `swarmplay-<ver>-1.x86_64.rpm` | `swarmplay`, `outpace`, `uosc`, `mpv-config/`, `.desktop`, notices & licenses | `Requires: mpv` |
-| Arch Linux | `packaging/aur/swarmplay-bin/PKGBUILD` | Installs release binary / assets | `depends=('mpv')` |
+| Arch Linux | AUR `swarmplay-bin` (undecided; the AppImage already runs on Arch-based distributions) | Would install the release binary / assets | `depends=('mpv')` |
+
+## Linux Packages
+
+`scripts/build-linux-packages.sh` builds all three Linux artifacts into `dist/` from one staged
+tree, so they install the same files:
+
+```bash
+bash scripts/build-linux-packages.sh all            # cargo build --release --locked + pinned fetch
+bash scripts/build-linux-packages.sh rpm            # or: stage | rpm | deb | appimage
+bash scripts/build-linux-packages.sh --binary target/release/swarmplay --vendor build/linux/vendor deb
+```
+
+| Path | Contents |
+| --- | --- |
+| `/usr/lib/swarmplay/swarmplay` | Launcher |
+| `/usr/lib/swarmplay/outpace` | Official `x86_64-unknown-linux-musl` engine (static) |
+| `/usr/lib/swarmplay/mpv-config/` | Swarmplay's mpv config + uosc (only the `ziggy-linux` helper) |
+| `/usr/bin/swarmplay` | Symlink to `../lib/swarmplay/swarmplay`; `current_exe()` resolves it, so `outpace` and `mpv-config` are found next to the real file |
+| `/usr/share/applications/swarmplay.desktop` | Menu entry (`packaging/linux/swarmplay.desktop`, `Icon=swarmplay`, no `MimeType`) |
+| `/usr/share/icons/hicolor/<N>x<N>/apps/swarmplay.png` | Icons |
+| `/usr/share/licenses/swarmplay/` | `LICENSE`, `THIRD_PARTY_NOTICES.md`, `AGPL-3.0.txt`, `LGPL-2.1.txt` |
+
+- **`.rpm`** (`packaging/linux/rpm/swarmplay.spec`): binary package from the staged tree, `Requires: mpv`, `Recommends: zenity` (native dialogs). Notices are `%license` files, so they install even with `tsflags=nodocs`. Build host needs `rpmbuild`.
+- **`.deb`** (`packaging/linux/deb/control.in`): `Depends: libc6, libgcc-s1, mpv`, `Recommends: zenity`; built with `dpkg-deb --root-owner-group`. On Fedora, build it in a Debian/Ubuntu container.
+- **AppImage**: the same tree as `AppDir/usr`, `AppRun` → `usr/lib/swarmplay/swarmplay`. Built with `appimagetool` `1.9.1` and the type 2 runtime `20251108`, both pinned with SHA-256 in `third-party.toml` and fetched by `scripts/fetch-third-party.sh --appimage-tools`. The script always passes `--runtime-file`, because without it `appimagetool` downloads the runtime from a rolling tag. Link registration writes `$APPIMAGE` (the real file), not the temporary mount path.
+- **Supported distributions**: current releases only (for example Fedora 40+, Ubuntu 24.04+, Debian 13+). The launcher links only `libc` and `libgcc_s` and needs the build host's glibc (`GLIBC_2.39` when built on Ubuntu 24.04 or Fedora 45); older releases are not supported.
+- **Link handling** is not part of package installation: the packaged desktop file has no `MimeType=`. The first-run question (or `swarmplay --register`, or the player menu) writes the per-user handler; see [ADR 0007](adr/0007-linux-link-registration.md).
+
+`scripts/smoke-linux-package.sh <package>` installs a package as root in a throwaway container, checks the layout and `--diagnose`, plays the synthetic ID headless under Xvfb against the real engine, asserts a loopback-only bind and that no `mpv`, `outpace` or supervisor survives `kill -9` of the launcher, then uninstalls. CI runs it on `fedora:latest` (rpm) and `ubuntu:24.04` (deb):
+
+```bash
+podman run --rm --security-opt label=disable -v "$PWD":/src:ro fedora:latest \
+  bash /src/scripts/smoke-linux-package.sh /src/dist/swarmplay-<version>-1.x86_64.rpm
+```
 
 ## Application Icon
 
@@ -32,7 +66,7 @@ into noise; replacing the main source without `--small` removes it.
 | --- | --- | --- |
 | `assets/icon/png/swarmplay-<N>.png` | 16, 24, 32, 48, 64, 128, 256, 512, 1024 | Docs, store listings, future packages |
 | `assets/icon/swarmplay.ico` | 16, 24, 32, 48, 64, 128, 256 (BMP entries, PNG at 256) | `swarmplay.exe` resource (`build.rs`), Inno Setup `SetupIconFile` (setup and uninstaller) |
-| `packaging/linux/icons/hicolor/<N>x<N>/apps/swarmplay.png` | 16 … 512 | Phase 3 AppImage / `.deb` / `.rpm` (`Icon=swarmplay` in the `.desktop` file) |
+| `packaging/linux/icons/hicolor/<N>x<N>/apps/swarmplay.png` | 16 … 512 | AppImage / `.deb` / `.rpm` (`Icon=swarmplay` in the `.desktop` file) |
 
 On Windows the icon embedded in `swarmplay.exe` (resource ID 1, index 0) is also used by the
 Start menu and desktop shortcuts, the uninstall entry (`UninstallDisplayIcon`), and the
@@ -46,5 +80,6 @@ sized for the window's DPI), which the title bar, taskbar button, and Alt+Tab sh
 - Swarmplay's own Rust code and Lua/config files are licensed under **MIT** (`LICENSE`).
 - Bundled third-party binaries keep their original licenses (`Outpace` `AGPL-3.0-or-later`, `uosc` `LGPL-2.1-or-later`).
 - Every artifact includes `THIRD_PARTY_NOTICES.md` and `licenses/` (`AGPL-3.0.txt`, `LGPL-2.1.txt`).
-- Every GitHub Release attaches `SHA256SUMS` and the exact upstream source archives for bundled copyleft components (`outpace-v1.3.0-src.tar.gz`, `uosc-5.13.0-src.tar.gz`), alongside permanent source links and a 3-year written offer in `THIRD_PARTY_NOTICES.md`.
+- The AppImage also contains the AppImage type 2 runtime (MIT; statically links libfuse under the LGPL v2.1); see `THIRD_PARTY_NOTICES.md`.
+- Every GitHub Release attaches `SHA256SUMS` and the exact upstream source archives for bundled copyleft components (`outpace-v1.3.0-src.tar.gz`, `uosc-5.13.0-src.tar.gz`, and with the AppImage also `type2-runtime-20251108-src.tar.gz` and `fuse-3.15.0.tar.xz`; URLs and SHA-256 in `third-party.toml` `[appimage_runtime]`), alongside permanent source links and a 3-year written offer in `THIRD_PARTY_NOTICES.md`.
 - Windows `mpv` (`GPL-3.0-or-later`) is not bundled in Swarmplay archives; see [ADR 0004](adr/0004-mpv-discovery-and-bundling.md).

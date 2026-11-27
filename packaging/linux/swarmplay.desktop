@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Swarmplay
+GenericName=P2P live stream player
+Comment=Play stream links with mpv
+Exec=swarmplay
+TryExec=swarmplay
+Icon=swarmplay
+Terminal=false
+Categories=AudioVideo;Video;Player;
+Keywords=stream;live;p2p;mpv;

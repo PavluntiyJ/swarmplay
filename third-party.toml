@@ -51,3 +51,32 @@ url = "https://downloads.sourceforge.net/project/mpv-player-windows/64bit/mpv-x8
 sha256 = "465faafbf90527421ccc304870f02e59f3f47d3361a6f526ef95f40f8f2c2459"
 size_bytes = 34145102
 exe_sha256 = "4339290369818126ff221b40c32b59ea768678418ca66e9cfce9ff4c478b3571"
+
+[appimagetool]
+# Build-time tool for the Linux AppImage (scripts/build-linux-packages.sh); not shipped.
+# Always run with --runtime-file (below): without it, appimagetool downloads the runtime from
+# the rolling "continuous" tag.
+# renovate: datasource=github-releases depName=AppImage/appimagetool
+version = "1.9.1"
+bundled = false
+license = "MIT"
+url = "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage"
+sha256 = "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"
+
+[appimage_runtime]
+# Type 2 runtime prepended to the AppImage (shipped inside it). Statically linked; see
+# THIRD_PARTY_NOTICES.md for the libraries it contains.
+# renovate: datasource=github-releases depName=AppImage/type2-runtime
+version = "20251108"
+bundled = true
+license = "MIT"
+url = "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64"
+sha256 = "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d"
+# Attached to every release that ships the AppImage (LGPL-2.1 section 6: the runtime statically
+# links libfuse, so both the library source and the work that uses it are offered).
+source_url = "https://github.com/AppImage/type2-runtime/archive/refs/tags/20251108.tar.gz"
+source_sha256 = "4c4f6df4647c9f01f871d7edd3716d8aeeffda9d22ffbebe3fccd95a6ab52c95"
+# libfuse version and checksum as pinned by the runtime's own build script at this tag.
+libfuse_version = "3.15.0"
+libfuse_source_url = "https://github.com/libfuse/libfuse/releases/download/fuse-3.15.0/fuse-3.15.0.tar.xz"
+libfuse_source_sha256 = "70589cfd5e1cff7ccd6ac91c86c01be340b227285c5e200baa284e401eea2ca0"

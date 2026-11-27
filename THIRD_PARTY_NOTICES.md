@@ -23,9 +23,17 @@ Every Swarmplay release artifact bundles the following unmodified third-party co
 - **License text**: [licenses/LGPL-2.1.txt](licenses/LGPL-2.1.txt)
 - **Corresponding source archive**: https://github.com/tomasklaen/uosc/archive/refs/tags/5.13.0.tar.gz (also attached to each Swarmplay GitHub Release)
 
+### AppImage type 2 runtime (Linux AppImage only)
+
+- **Version**: `20251108` (prepended unmodified to `swarmplay-<version>-x86_64.AppImage`; not part of the `.rpm` or `.deb`)
+- **Upstream project**: https://github.com/AppImage/type2-runtime
+- **License**: MIT
+- **Statically linked libraries** (per the upstream build scripts at that tag): libfuse `3.15.0` (library under the GNU LGPL v2.1; source https://github.com/libfuse/libfuse/releases/download/fuse-3.15.0/fuse-3.15.0.tar.xz), squashfuse `0.5.2` (`BSD-2-Clause`), and musl libc (`MIT`), built in Alpine Linux.
+- **Corresponding source**: https://github.com/AppImage/type2-runtime/archive/refs/tags/20251108.tar.gz and https://github.com/libfuse/libfuse/releases/download/fuse-3.15.0/fuse-3.15.0.tar.xz (both pinned with SHA-256 in `third-party.toml` and attached to each Swarmplay GitHub Release that includes the AppImage)
+
 ## 2. Written Offer for Corresponding Source Code
 
-To comply with Section 6 of the GNU General Public License / GNU Affero General Public License and Section 4 of the GNU Lesser General Public License, Swarmplay attaches the exact corresponding source archives for all bundled copyleft binaries (`outpace` and `uosc`) to every GitHub Release at:
+To comply with Section 6 of the GNU General Public License / GNU Affero General Public License and Sections 4 and 6 of the GNU Lesser General Public License, Swarmplay attaches the exact corresponding source archives for all bundled copyleft components to every GitHub Release: `outpace` and `uosc`, and, for releases that include the AppImage, the AppImage type 2 runtime (`type2-runtime` tag `20251108`) together with the libfuse `3.15.0` source it statically links (`fuse-3.15.0.tar.xz`), at:
 
 https://github.com/PavluntiyJ/swarmplay/releases
 

@@ -1,12 +1,24 @@
 # Roadmap
 
-Items below track pre-release Windows installer verification before `v0.1.0` and deferred features explicitly **out of scope for v0.1**.
+Items below track pre-release Windows and Linux verification before `v0.1.0` and deferred features explicitly **out of scope for v0.1**.
 
 ## 0. Pre-Release (Before v0.1.0 Release)
 
 - ~~Finalize the Windows installer decision in [ADR 0001](adr/0001-windows-installer.md) after portable testing in Windows Sandbox~~ (done: Accepted, implemented with Inno Setup 7.1.1).
 - ~~Build the Windows installer (`swarmplay-<version>-windows-x64-setup.exe`) and verify install, `mpv` download/SHA-256 check, `acestream://` browser launch, upgrade-in-place, and full uninstall cleanup inside **Windows Sandbox**~~ (done: verified install, `mpv` download/SHA-256, `acestream://` launch, upgrade, and uninstall; rebuilt with application icons for final visual check).
 - ~~Add Russian localization to the Windows installer~~ (done: `Russian.isl` + localized `[CustomMessages]`, selected automatically from the Windows UI language).
+
+### Linux (verified on Fedora 45 KDE Plasma, 2026-11-27)
+
+- ~~Per-user stream-link registration (`src/protocol/linux.rs`, [ADR 0007](adr/0007-linux-link-registration.md)) wired into the first-run question and the player menu~~ (done: `kde-open`, `xdg-open` and `gio open` launch Swarmplay; `gio mime` and `xdg-mime query default` agree with `--link-status`).
+- ~~`.rpm`, `.deb` and AppImage builds (`scripts/build-linux-packages.sh`) with install/play/uninstall smoke tests in CI~~ (done: rpm on `fedora:45`, deb on `ubuntu:24.04` and `debian:trixie`, AppImage on the host).
+- ~~No orphan `mpv` after the launcher is killed~~ (done: `PR_SET_PDEATHSIG` on the mpv child as well as on `outpace`).
+- ~~`mpv` under Wayland and XWayland~~ (done: `waylandvk` and `x11vk` contexts).
+- Click a stream link in **Firefox** on KDE and confirm the browser's "open with" prompt starts Swarmplay (Firefox was not installed on the test machine; the OS-level openers it relies on are verified).
+- Flatpak `io.mpv.Mpv` fallback for the AppImage: not implemented yet (discovery stops at `mpv` on `PATH`). Manually verified that it can work: config under the AppImage mount is readable, host IPC works, and `flatpak run --die-with-parent` prevents orphans.
+- Show the distro-specific `mpv` install command when `mpv` is missing, as [ADR 0004](adr/0004-mpv-discovery-and-bundling.md) describes (the launcher currently shows a generic message).
+- Release workflow (draft release, `SHA256SUMS`, source archives, see [releasing.md](releasing.md)): needs maintainer sign-off. An AUR `swarmplay-bin` package is undecided (the AppImage covers Arch-based distributions).
+- Supported Linux distributions are current releases only (no builds for older glibc).
 
 ## 1. Local `.acelive` / `.torrent` Transport File Double-Click Support (Deferred)
 

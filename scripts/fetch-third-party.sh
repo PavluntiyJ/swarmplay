@@ -6,15 +6,17 @@ set -euo pipefail
 #   - outpace -> <out_dir>/outpace
 #   - uosc (scripts/uosc/, fonts/, keeping only ziggy-linux in scripts/uosc/bin/) -> <out_dir>/mpv-config/
 #     while keeping Swarmplay's assets/mpv-config/script-opts/uosc.conf authoritative.
+#   - with --appimage-tools: appimagetool + type 2 runtime -> <out_dir>/appimage/
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 MANIFEST_PATH="${REPO_ROOT}/third-party.toml"
 OUT_DIR="vendor"
+APPIMAGE_TOOLS=0
 
 usage() {
   cat <<'EOF'
-Usage: fetch-third-party.sh [--out-dir <dir>] [--manifest <path>]
+Usage: fetch-third-party.sh [--out-dir <dir>] [--manifest <path>] [--appimage-tools]
 EOF
 }
 
@@ -29,6 +31,10 @@ while [[ $# -gt 0 ]]; do
       [[ $# -ge 2 ]] || { echo "Missing value for --manifest" >&2; exit 2; }
       MANIFEST_PATH="$2"
       shift 2
+      ;;
+    --appimage-tools)
+      APPIMAGE_TOOLS=1
+      shift
       ;;
     -h|--help)
       usage
@@ -237,3 +243,16 @@ if [[ -f "$REPO_UOSC_CONF" ]]; then
 fi
 
 echo "Staged uosc -> ${MPV_CONFIG_DEST}"
+
+# 3. Optional: pinned AppImage build tools (build-time only; the runtime ends up in the AppImage).
+if [[ "$APPIMAGE_TOOLS" -eq 1 ]]; then
+  APPIMAGE_DEST="${OUT_DIR}/appimage"
+  mkdir -p "$APPIMAGE_DEST"
+  download_and_verify "$(read_toml_value appimagetool url)" "$(read_toml_value appimagetool sha256)" \
+    "${WORK_DIR}/appimagetool"
+  install -m 0755 "${WORK_DIR}/appimagetool" "${APPIMAGE_DEST}/appimagetool"
+  download_and_verify "$(read_toml_value appimage_runtime url)" "$(read_toml_value appimage_runtime sha256)" \
+    "${WORK_DIR}/runtime-x86_64"
+  install -m 0644 "${WORK_DIR}/runtime-x86_64" "${APPIMAGE_DEST}/runtime-x86_64"
+  echo "Staged AppImage tools -> ${APPIMAGE_DEST}"
+fi
