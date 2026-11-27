@@ -79,6 +79,7 @@ If a live stream hits EOF or drops temporarily while peers are scarce, `mpv` sta
 
 - Starting Swarmplay without a link (Start menu shortcut, double-clicking `swarmplay.exe`) opens the player window with the hint *"Click a stream link in your browser, or paste it here (Ctrl+V)"*. If a Swarmplay window is already open, it is brought to the front instead.
 - **Ctrl+V** or **dragging a link into the window** opens it through exactly the same path as a click in the browser (`swarmplay <link>`: same validation, same single-window behavior). Text that is not a stream link shows an error in the window; the window stays open and the current stream (if any) continues.
+- Ctrl+V works in any keyboard layout (for example Russian, where the key arrives as `Ctrl+м`) and with Caps Lock on. Besides stream links, a bare 40-character id and playback URLs of another local engine (`http://127.0.0.1:<port>/ace/getstream?id=...`) are accepted; when text is rejected, the reason is shown in the window and written to `mpv.log`.
 - **Menu** (right click, or the menu button) → **Swarmplay**:
   - **Link handling: on / off** — turns opening `acestream://` links in this Swarmplay copy on or off (per user, no administrator rights). "off (another Swarmplay copy)" / "off (another program)" means links currently open elsewhere; choosing the item makes them open here.
   - **Check for updates** — checks GitHub Releases and opens the download page when a newer version exists.

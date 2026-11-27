@@ -263,6 +263,8 @@ local function remove_retry_bindings()
     retry_bindings_active = false
     mp.remove_key_binding("swarmplay-retry-lower")
     mp.remove_key_binding("swarmplay-retry-upper")
+    mp.remove_key_binding("swarmplay-retry-lower-ru")
+    mp.remove_key_binding("swarmplay-retry-upper-ru")
     mp.remove_key_binding("swarmplay-retry-mouse")
 end
 
@@ -341,6 +343,13 @@ local function give_up(message)
             manual_retry()
         end)
         mp.add_forced_key_binding("R", "swarmplay-retry-upper", function()
+            manual_retry()
+        end)
+        -- mpv reports keys as typed in the active layout: R is `к` in a Russian layout.
+        mp.add_forced_key_binding("к", "swarmplay-retry-lower-ru", function()
+            manual_retry()
+        end)
+        mp.add_forced_key_binding("К", "swarmplay-retry-upper-ru", function()
             manual_retry()
         end)
         mp.add_forced_key_binding("MBTN_LEFT", "swarmplay-retry-mouse", function()
@@ -1029,7 +1038,8 @@ local function submit_link(raw, resume_url)
         if reason == "" then
             reason = "?"
         end
-        mp.msg.info("[link] rejected pasted or dropped text")
+        -- The reason never contains the text itself (only what is wrong with it).
+        mp.msg.info("[link] rejected pasted or dropped text: " .. reason)
         show_notice(string.format(tr("link_invalid"), reason), true, 8)
         if resume_url and resume_url ~= "" then
             mp.commandv("loadfile", resume_url, "replace")
@@ -1194,7 +1204,12 @@ local function on_menu_action(action)
     end
 end
 
-mp.add_forced_key_binding("ctrl+v", "swarmplay-paste", paste_link)
+-- mpv reports keys as typed in the active layout, so Ctrl+V is also bound for Caps Lock
+-- (`Ctrl+V`) and for a Russian layout (`Ctrl+м`, `Ctrl+М`), where the same physical key
+-- arrives with another letter.
+for i, key in ipairs({ "ctrl+v", "ctrl+V", "ctrl+м", "ctrl+М" }) do
+    mp.add_forced_key_binding(key, "swarmplay-paste-" .. i, paste_link)
+end
 mp.add_hook("on_load", 10, on_load_hook)
 mp.register_script_message("swarmplay-open-menu", open_swarmplay_menu)
 mp.register_script_message("swarmplay-menu", on_menu_action)

@@ -235,13 +235,14 @@ Swarmplay follows an **omnivorous input policy**: the launcher validates untrust
 | Input Form | Safety Check in Launcher | Mapped Outpace API Playback URL | Status Endpoint for Lua Overlay |
 | --- | --- | --- | --- |
 | `acestream://<id>` (optional `?index=0` or query) | Scheme `acestream://`, safe path/query chars, max length, `<id>` exactly 40 hex (the engine plays no other content id; other ids are rejected by the launcher) | Native `GET /streams/ace/<id>` (with no query or only `index=0`), else Compat `GET /ace/getstream?id=<id>&<query>&format=` | Native `GET /streams/ace/<id>/status` (or compat `stat_url`) |
-| `<40-hex>` (bare CLI arg) | Exact 40 ASCII hex digits | Native `GET /streams/ace/<id>` | Native `GET /streams/ace/<id>/status` |
+| `<40-hex>` (bare CLI arg or pasted text) | Exact 40 ASCII hex digits (invisible spacing such as a no-break or zero-width space around a pasted value is trimmed) | Native `GET /streams/ace/<id>` | Native `GET /streams/ace/<id>/status` |
 | `acestream:?content_id=<id>` | Safe query encoding, no duplicate/forbidden keys | Native `GET /streams/ace/<id>` (when 40-hex; same route as a bare content id, see ADR 0006) | Native `GET /streams/ace/<id>/status` |
 | `acestream:?infohash=<hash>` | Safe query encoding | Native `GET /streams/ace/ih:<hash>` (when 40-hex) | Native `GET /streams/ace/ih:<hash>/status` |
 | `acestream:?magnet=<encoded>` | Safe query encoding | Compat `GET /ace/getstream?magnet=<url-encoded>&format=` (or `format=json` lease -> `playback_url`) | Compat `stat_url` (or `ih:<hex>/status` when decoded) |
 | `magnet:?xt=urn:btih:...` | `magnet:` scheme, safe ASCII chars | Compat `GET /ace/getstream?magnet=<url-encoded>&format=` | Compat `stat_url` |
 | `acestream:?url=<encoded HTTP(S)>` | Safe query encoding, `http://` or `https://` target | Compat `GET /ace/getstream?url=<url-encoded>&format=` | Compat `stat_url` (or `GET /streams/ace/turl-.../status` once active) |
-| `http://...` or `https://...` (transport-file URL on CLI) | `http://` or `https://` scheme, safe URL chars | Compat `GET /ace/getstream?url=<url-encoded>&format=` | Compat `stat_url` |
+| `http://127.0.0.1:<port>/ace/getstream?id=<id>&pid=...` (or `/ace/manifest.m3u8`, `localhost`, `infohash=`) — playback URLs from playlists made for another local P2P engine | Loopback host and exactly these paths; one 40-hex `id`/`content_id` or `infohash`, optional numeric `index`; host, port and all other parameters (`pid`, ...) are dropped, the URL itself is never fetched | Same as the matching `<40-hex>` / `infohash` / `index` form above | Same as that form |
+| `http://...` or `https://...` (transport-file URL on CLI) | `http://` or `https://` scheme, safe URL chars, public host (no loopback, private or link-local address, no credentials) | Compat `GET /ace/getstream?url=<url-encoded>&format=` | Compat `stat_url` |
 | Any other `acestream:?<params>` | Safe scheme & bounded printable ASCII | Forwarded safely URL-encoded to Compat `GET /ace/getstream?<params>&format=` | Compat `stat_url` / `/streams` |
 
 ### Local Transport Files (`.acelive` / `.torrent`) — Not Registered in v0.1

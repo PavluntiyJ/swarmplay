@@ -180,3 +180,43 @@ fn flatpak_paste_runs_the_launcher_on_the_host() {
     );
     assert!(h.is_running(first), "window closed after paste");
 }
+
+/// A bare id copied from a web page (with invisible spacing) and a local engine playback URL
+/// (`http://127.0.0.1:<port>/ace/getstream?id=...`) both play like a stream link.
+#[test]
+fn pasted_bare_id_and_local_engine_url_play() {
+    let Some((mut h, first)) = open_idle_window("idle-paste-forms") else {
+        return;
+    };
+    h.send_ipc(&[
+        "script-message-to",
+        "swarmplay_status",
+        "swarmplay-submit-link",
+        &format!("\u{a0}{ID}\u{200b}"),
+    ]);
+    assert!(
+        h.wait_for_request(&format!("GET /streams/ace/{ID}"), Duration::from_secs(30)),
+        "pasted bare id did not start playback\n{}",
+        h.diagnostics()
+    );
+    h.send_ipc(&[
+        "script-message-to",
+        "swarmplay_status",
+        "swarmplay-submit-link",
+        &format!("http://127.0.0.1:6878/ace/getstream?infohash={ID}&pid=1"),
+    ]);
+    assert!(
+        h.wait_for_request(
+            &format!("GET /streams/ace/ih:{ID}"),
+            Duration::from_secs(30)
+        ),
+        "pasted local engine URL did not switch the stream\n{}",
+        h.diagnostics()
+    );
+    assert!(
+        !h.mpv_log().contains("[link] rejected"),
+        "{}",
+        h.diagnostics()
+    );
+    assert!(h.is_running(first), "window closed after paste");
+}

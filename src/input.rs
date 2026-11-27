@@ -103,7 +103,15 @@ pub fn parse_playback_input(raw: &str) -> Result<PlaybackTarget, InputError> {
         return Err(InputError::ControlCharacter);
     }
 
-    let trimmed = raw.trim_matches(' ');
+    // Text copied from a web page often carries invisible spacing at its ends (no-break
+    // space, zero-width space, byte order mark); inside the link it is still rejected.
+    let trimmed = raw.trim_matches(|c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '\u{200b}' | '\u{200c}' | '\u{200d}' | '\u{2060}' | '\u{feff}'
+            )
+    });
     if trimmed.is_empty() {
         return Err(InputError::Empty);
     }
@@ -132,7 +140,10 @@ pub fn parse_playback_input(raw: &str) -> Result<PlaybackTarget, InputError> {
     } else if strip_prefix_ignore_ascii_case(trimmed, "http://").is_some()
         || strip_prefix_ignore_ascii_case(trimmed, "https://").is_some()
     {
-        parse_bare_http(trimmed)?
+        match parse_local_engine_url(trimmed) {
+            Some(parsed) => parsed?,
+            None => parse_bare_http(trimmed)?,
+        }
     } else if let Some(scheme) = extract_scheme(trimmed) {
         return Err(InputError::UnsupportedScheme(scheme.to_ascii_lowercase()));
     } else {
@@ -293,6 +304,70 @@ fn parse_bare_magnet(raw: &str) -> Parsed {
     let mut ser = form_urlencoded::Serializer::new(String::new());
     ser.append_pair("magnet", raw);
     forward(ser.finish(), "compat:magnet".to_owned())
+}
+
+/// Playback URLs of a local P2P engine, as found in playlists made for another local engine:
+/// `http://127.0.0.1:<port>/ace/getstream?id=<40 hex>` or `/ace/manifest.m3u8?...`. Only the
+/// stream selector is used (`id` / `content_id` / `infohash`, plus `index`); the host, the port
+/// and any other parameter (`pid`, ...) are dropped, so nothing is ever fetched from that
+/// address. `None` when `raw` is not such a URL.
+fn parse_local_engine_url(raw: &str) -> Option<Parsed> {
+    let url = Url::parse(raw).ok()?;
+    let loopback = match url.host()? {
+        Host::Domain(domain) => domain.eq_ignore_ascii_case("localhost"),
+        Host::Ipv4(ip) => ip.is_loopback(),
+        Host::Ipv6(ip) => ip.is_loopback(),
+    };
+    let path = url.path().trim_end_matches('/');
+    if !loopback
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || !(path.eq_ignore_ascii_case("/ace/getstream")
+            || path.eq_ignore_ascii_case("/ace/manifest.m3u8"))
+    {
+        return None;
+    }
+    Some(local_engine_selector(url.query().unwrap_or("")))
+}
+
+fn local_engine_selector(query: &str) -> Parsed {
+    let pairs = parse_unique_query_pairs(query)?;
+    let get = |key: &str| {
+        pairs
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
+    };
+    let index = match get("index") {
+        None | Some("0") => None,
+        Some(i) if !i.is_empty() && i.len() <= 4 && i.bytes().all(|b| b.is_ascii_digit()) => {
+            Some(i)
+        }
+        Some(_) => {
+            return Err(InputError::InvalidSelector(
+                "index must be a small number".to_owned(),
+            ));
+        }
+    };
+    let (key, hex) = match (get("id").or(get("content_id")), get("infohash")) {
+        (Some(id), None) if is_hex40(id) => ("id", id),
+        (None, Some(ih)) if is_hex40(ih) => ("infohash", ih),
+        _ => {
+            return Err(InputError::InvalidSelector(
+                "local engine link needs one 40-hex id or infohash".to_owned(),
+            ));
+        }
+    };
+    match (key, index) {
+        ("id", None) => Ok(content_id(hex)),
+        (_, None) => Ok(infohash(hex)),
+        (key, Some(index)) => {
+            let mut ser = form_urlencoded::Serializer::new(String::new());
+            ser.append_pair(key, &hex.to_ascii_lowercase());
+            ser.append_pair("index", index);
+            forward(ser.finish(), format!("compat:{}", mask_sensitive(hex)))
+        }
+    }
 }
 
 fn parse_bare_http(raw: &str) -> Parsed {
@@ -1048,6 +1123,54 @@ mod tests {
             )),
             Err(InputError::InvalidSelector(_))
         ));
+    }
+
+    #[test]
+    fn local_engine_urls_and_invisible_spacing_are_accepted() {
+        let cid = StreamSelector::ContentId(SAMPLE_HEX_LOWER.to_owned());
+        for link in [
+            format!("http://127.0.0.1:6878/ace/getstream?id={SAMPLE_HEX_LOWER}&pid=4571"),
+            format!("http://127.0.0.1:6878/ace/getstream?id={SAMPLE_HEX_UPPER}"),
+            format!("http://localhost:6878/ace/manifest.m3u8?id={SAMPLE_HEX_LOWER}&pid=1"),
+            format!("http://127.0.0.1:6878/ace/getstream/?content_id={SAMPLE_HEX_LOWER}"),
+            format!("\u{a0}{SAMPLE_HEX_LOWER}\u{200b}"),
+            format!("\u{feff}acestream://{SAMPLE_HEX_LOWER} "),
+        ] {
+            let target = parse_playback_input(&link).unwrap_or_else(|e| panic!("{link:?}: {e}"));
+            assert_eq!(target.selector, cid, "{link:?}");
+            assert!(!target.raw_masked.contains(SAMPLE_HEX_LOWER));
+        }
+        assert_eq!(
+            parse_playback_input(&format!(
+                "http://127.0.0.1:6878/ace/getstream?infohash={SAMPLE_HEX_LOWER}"
+            ))
+            .unwrap()
+            .selector,
+            StreamSelector::Infohash(SAMPLE_HEX_LOWER.to_owned())
+        );
+        assert_eq!(
+            parse_playback_input(&format!(
+                "http://127.0.0.1:6878/ace/getstream?id={SAMPLE_HEX_LOWER}&index=2&pid=9"
+            ))
+            .unwrap()
+            .selector,
+            StreamSelector::Forward(format!("id={SAMPLE_HEX_LOWER}&index=2"))
+        );
+        for bad in [
+            // No usable selector, or one that is not 40 hex.
+            "http://127.0.0.1:6878/ace/getstream?pid=1".to_owned(),
+            "http://127.0.0.1:6878/ace/getstream?id=abc".to_owned(),
+            format!(
+                "http://127.0.0.1:6878/ace/getstream?id={SAMPLE_HEX_LOWER}&infohash={SAMPLE_HEX_LOWER}"
+            ),
+            format!("http://127.0.0.1:6878/ace/getstream?url=x&id={SAMPLE_HEX_LOWER}&index=a"),
+            // Other paths on this computer stay rejected.
+            format!("http://127.0.0.1:6878/server/api?id={SAMPLE_HEX_LOWER}"),
+            // Invisible characters inside the link.
+            format!("acestream://{SAMPLE_HEX_LOWER}\u{a0}x"),
+        ] {
+            assert!(parse_playback_input(&bad).is_err(), "must reject {bad:?}");
+        }
     }
 
     /// Audit F-18: bypasses found by fuzzing the parser.
