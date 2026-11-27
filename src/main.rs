@@ -75,11 +75,13 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
 {
+    // `--debug` only counts before the command, never in the middle of its arguments (a link
+    // or a path given as `--debug` must not be dropped).
     let mut debug = false;
     let mut rest: Vec<String> = Vec::new();
     for item in args {
         let s = item.as_ref();
-        if s == "--debug" {
+        if rest.is_empty() && s == "--debug" {
             debug = true;
         } else {
             rest.push(s.to_owned());
@@ -514,10 +516,14 @@ fn handle_open_window(
 
     // Taken after the first-run dialog (never hold it across a dialog), so check again.
     let start_lock = ipc_endpoint
-        .as_deref()
-        .and_then(|endpoint| lock_window_start(paths, endpoint, logger));
-    if let Some(endpoint) = &ipc_endpoint
-        && let Ok(Some(pid)) = single_window::existing_window_pid(endpoint, IPC_HANDOFF_TIMEOUT)
+        .is_some()
+        .then(|| lock_window_start(paths, logger))
+        .flatten();
+    if ipc_endpoint.is_some()
+        && let Ok(Some(pid)) = single_window::existing_window_pid(
+            &single_window::ipc_endpoint(&paths.data_dir),
+            IPC_HANDOFF_TIMEOUT,
+        )
     {
         let focused = single_window::bring_window_to_front(pid);
         logger.info(&format!(
@@ -527,9 +533,7 @@ fn handle_open_window(
     }
 
     let mut args = player::build_idle_mpv_args(&mpv_config_dir, debug_mode);
-    if let Some(endpoint) = &ipc_endpoint {
-        single_window::insert_before_separator(&mut args, single_window::ipc_server_arg(endpoint));
-    }
+    let start_lock = prepare_new_window_ipc(ipc_endpoint.is_some(), start_lock, paths, &mut args)?;
     logger.info("Opening the Swarmplay window (waiting for a link)");
     run_player_window(
         &mpv_bin,
@@ -632,17 +636,34 @@ struct WindowStartLock {
     endpoint: String,
 }
 
-fn lock_window_start(paths: &AppPaths, endpoint: &str, logger: &Logger) -> Option<WindowStartLock> {
+fn lock_window_start(paths: &AppPaths, logger: &Logger) -> Option<engine::EngineLock> {
     match engine::EngineLock::acquire(&paths.data_dir.join("window.lock")) {
-        Ok(lock) => Some(WindowStartLock {
-            _lock: lock,
-            endpoint: endpoint.to_owned(),
-        }),
+        Ok(lock) => Some(lock),
         Err(err) => {
             logger.warn(&format!("Could not take window.lock: {err}"));
             None
         }
     }
+}
+
+/// Single-window mode: a fresh IPC endpoint for the window about to start, added to `args`.
+/// Returns the start lock bound to that endpoint (see [`WindowStartLock`]).
+fn prepare_new_window_ipc(
+    single_window_mode: bool,
+    lock: Option<engine::EngineLock>,
+    paths: &AppPaths,
+    args: &mut Vec<String>,
+) -> Result<Option<WindowStartLock>, String> {
+    if !single_window_mode {
+        return Ok(None);
+    }
+    let endpoint = single_window::new_ipc_endpoint(&paths.data_dir)
+        .map_err(|e| format!("Failed to prepare the player IPC endpoint: {e}"))?;
+    single_window::insert_before_separator(args, single_window::ipc_server_arg(&endpoint));
+    Ok(lock.map(|lock| WindowStartLock {
+        _lock: lock,
+        endpoint,
+    }))
 }
 
 /// Waits until the new player answers on IPC (or exits, or the timeout passes).
@@ -795,10 +816,11 @@ fn handle_play(
     let endpoints = api.open_stream(&target.selector, logger)?;
     let health_url = api.health_url();
 
+    // Lock first, then read the endpoint: a window that started meanwhile is found.
+    let start_lock = (!config.multi_window)
+        .then(|| lock_window_start(paths, logger))
+        .flatten();
     let ipc_endpoint = (!config.multi_window).then(|| single_window::ipc_endpoint(&paths.data_dir));
-    let start_lock = ipc_endpoint
-        .as_deref()
-        .and_then(|endpoint| lock_window_start(paths, endpoint, logger));
     if let Some(endpoint) = &ipc_endpoint {
         let request = SwitchRequest {
             stream_url: &endpoints.stream_url,
@@ -859,9 +881,7 @@ fn handle_play(
         prebuffer_ms,
         debug_mode,
     );
-    if let Some(endpoint) = &ipc_endpoint {
-        single_window::insert_before_separator(&mut args, single_window::ipc_server_arg(endpoint));
-    }
+    let start_lock = prepare_new_window_ipc(ipc_endpoint.is_some(), start_lock, paths, &mut args)?;
     logger.info(&format!(
         "Launching mpv ({}) for {}",
         mpv_bin.describe(),
@@ -1222,6 +1242,13 @@ mod tests {
                     expected_sha256: "abcd".to_owned(),
                     dest: PathBuf::from("out"),
                 }
+            }
+        );
+        assert!(parse_cli_args(["--collect-logs", "--debug", "out"]).is_err());
+        assert_eq!(
+            parse_cli_args(["--check-link", "--debug"]).unwrap().action,
+            CliAction::CheckLink {
+                raw_input: "--debug".to_owned()
             }
         );
         assert_eq!(

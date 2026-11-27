@@ -166,7 +166,11 @@ fn lease_from_body(body: &str, base: &str) -> Result<Option<(String, String)>, S
         return Err(err);
     }
     let prefix = format!("{base}/");
-    let ours = |url: &str| url.starts_with(&prefix) && !url.contains(['@', '\\']);
+    let ours = |url: &str| {
+        url.starts_with(&prefix)
+            && url.bytes().all(|b| b.is_ascii_graphic())
+            && !url.contains(['@', '\\'])
+    };
     Ok(envelope
         .response
         .map(|resp| (resp.playback_url, resp.stat_url.unwrap_or_default()))

@@ -43,7 +43,7 @@ Early releases of Swarmplay are **unsigned**. When running the installer or port
 ### Network, Firewall, and Seeding
 - By default, Swarmplay runs Outpace with **outbound-only reciprocal seeding** (`OUTPACE_ENABLE_INBOUND=0`, `OUTPACE_ENABLE_SEEDING=1`). It uploads pieces over connections it opens itself and does **not** open a listening port (`8621`), so Windows Firewall will not prompt you and no admin privileges are needed.
 - Advanced users can opt into full-participant inbound seeding (TCP `8621`) in Swarmplay's configuration file if desired.
-- Swarmplay binds the local HTTP API strictly to `127.0.0.1` on a non-colliding port (preferring `16878`) so it never conflicts with another local P2P engine that uses the common default port `6878`.
+- Swarmplay binds the local HTTP API strictly to `127.0.0.1` on a **random free port** chosen each time the engine starts, so web pages cannot guess it and it never conflicts with another local P2P engine on the common default port `6878`. A fixed port can be set with `preferred_port` in the configuration file.
 - **Browser JavaScript port `6878` note**: Websites that talk directly to `http://127.0.0.1:6878` via browser JavaScript instead of opening stream links are **not** supported unless you deliberately configure Swarmplay to bind to port `6878`.
 
 ### Scope & Privacy

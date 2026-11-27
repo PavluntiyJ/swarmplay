@@ -52,19 +52,61 @@ pub enum HandoffOutcome {
     },
 }
 
-/// Per-user IPC endpoint derived from the Swarmplay data directory, so different users (or
-/// test data directories) never talk to each other's player.
+/// File in the data directory that records the open window's random Windows pipe name.
+const WINDOW_PIPE_RECORD: &str = "window-ipc.txt";
+
+/// IPC endpoint of the single-window player of this data directory (the window may or may not
+/// be running).
+///
+/// Unix: a socket inside the per-user data directory (`0700`, see `AppPaths::ensure_dirs`).
+/// Windows: pipe names live in one machine-wide namespace, so a predictable name could be
+/// created first by another local user. Each window therefore gets a random pipe name
+/// ([`new_ipc_endpoint`]) recorded in the per-user data directory; without a record this
+/// returns a fresh random name that nothing listens on.
 pub fn ipc_endpoint(data_dir: &Path) -> String {
+    if cfg!(windows) {
+        std::fs::read_to_string(data_dir.join(WINDOW_PIPE_RECORD))
+            .ok()
+            .map(|name| name.trim().to_owned())
+            .filter(|name| is_swarmplay_pipe_name(name))
+            .unwrap_or_else(random_pipe_name)
+    } else {
+        unix_socket_path(data_dir)
+    }
+}
+
+/// Endpoint for a new single-window player. Windows: a fresh random pipe name, recorded for
+/// later launchers (call while holding `window.lock`).
+pub fn new_ipc_endpoint(data_dir: &Path) -> io::Result<String> {
+    if cfg!(windows) {
+        let name = random_pipe_name();
+        let record = data_dir.join(WINDOW_PIPE_RECORD);
+        crate::private_fs::write_atomic_private(&record, name.as_bytes())?;
+        Ok(name)
+    } else {
+        Ok(unix_socket_path(data_dir))
+    }
+}
+
+fn unix_socket_path(data_dir: &Path) -> String {
     let digest = Sha256::digest(data_dir.to_string_lossy().as_bytes());
     let tag = hex::encode(&digest[..6]);
-    if cfg!(windows) {
-        format!(r"\\.\pipe\swarmplay-mpv-{tag}")
-    } else {
-        data_dir
-            .join(format!("mpv-ipc-{tag}.sock"))
-            .to_string_lossy()
-            .into_owned()
-    }
+    data_dir
+        .join(format!("mpv-ipc-{tag}.sock"))
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn random_pipe_name() -> String {
+    format!(
+        r"\\.\pipe\swarmplay-mpv-{}",
+        crate::private_fs::random_tag()
+    )
+}
+
+fn is_swarmplay_pipe_name(name: &str) -> bool {
+    name.strip_prefix(r"\\.\pipe\swarmplay-mpv-")
+        .is_some_and(|tag| tag.len() == 32 && tag.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 /// `mpv` argument that enables the JSON IPC server on `endpoint`.
@@ -165,9 +207,13 @@ fn connect(endpoint: &str) -> io::Result<std::fs::File> {
     const ERROR_PIPE_BUSY: i32 = 231;
     let mut last_err = None;
     for _ in 0..10 {
+        use std::os::windows::fs::OpenOptionsExt;
         match std::fs::OpenOptions::new()
             .read(true)
             .write(true)
+            // Identification-level impersonation only: a pipe server that is not our mpv
+            // cannot act as this user.
+            .security_qos_flags(windows_sys::Win32::Storage::FileSystem::SECURITY_IDENTIFICATION)
             .open(endpoint)
         {
             Ok(file) => return Ok(file),
@@ -351,13 +397,39 @@ mod tests {
 
     #[test]
     fn endpoint_is_stable_and_per_data_dir() {
-        let a = ipc_endpoint(Path::new("/data/a"));
-        assert_eq!(a, ipc_endpoint(Path::new("/data/a")));
-        assert_ne!(a, ipc_endpoint(Path::new("/data/b")));
+        let root = std::env::temp_dir().join(format!("swarmplay-ipc-{}", std::process::id()));
+        let (dir_a, dir_b) = (root.join("a"), root.join("b"));
+        std::fs::create_dir_all(&dir_a).unwrap();
+        std::fs::create_dir_all(&dir_b).unwrap();
+
+        let new_a = new_ipc_endpoint(&dir_a).unwrap();
+        assert_eq!(
+            ipc_endpoint(&dir_a),
+            new_a,
+            "later launchers find the window"
+        );
+        let new_b = new_ipc_endpoint(&dir_b).unwrap();
+        assert_ne!(new_a, new_b);
         if cfg!(windows) {
-            assert!(a.starts_with(r"\\.\pipe\swarmplay-mpv-"));
+            // Random per window, never derived from the (predictable) data path.
+            assert!(is_swarmplay_pipe_name(&new_a), "{new_a}");
+            assert_ne!(new_ipc_endpoint(&dir_a).unwrap(), new_a);
+            assert_ne!(
+                ipc_endpoint(&root.join("none")),
+                ipc_endpoint(&root.join("none"))
+            );
+        } else {
+            assert!(new_a.starts_with(dir_a.to_str().unwrap()));
         }
         assert_eq!(ipc_server_arg("x"), "--input-ipc-server=x");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn pipe_names_are_validated() {
+        assert!(is_swarmplay_pipe_name(&random_pipe_name()));
+        assert!(!is_swarmplay_pipe_name(r"\\.\pipe\other"));
+        assert!(!is_swarmplay_pipe_name(r"\\.\pipe\swarmplay-mpv-short"));
     }
 
     #[test]

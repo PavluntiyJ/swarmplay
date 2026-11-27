@@ -12,7 +12,8 @@ Swarmplay launches `outpace serve` on demand when a user clicks an `acestream://
 ### 1. Bind Addresses, Port Selection, and Engine Mode Defaults
 
 - **HTTP bind (`OUTPACE_BIND`)**: Bind strictly to `127.0.0.1:<port>` (never `0.0.0.0`).
-  - Probe a non-colliding preferred port range **`16878..=16898`**, falling back to `127.0.0.1:0` (OS-assigned ephemeral loopback port) if all preferred ports are busy.
+  - Use a **random free loopback port** (`127.0.0.1:0`, OS-assigned) each time the engine starts. Launchers find it in `engine.json`. A fixed port can be pinned with `preferred_port` in `config.toml` (then `preferred..=preferred+20` is probed before falling back to a random port).
+  - *Amended 2026-11-27 (pre-release audit, F-02):* the original default was the fixed range `16878..=16898`. A well-known port lets any open web page send cross-origin requests to the unauthenticated engine API (forcing swarm joins that reveal the user's IP to peers, or `url=` fetches) and probe whether Swarmplay is running. Nothing in Swarmplay needs a fixed port, so the default became random.
   - Before spawning a new engine, acquire `<data_dir>/engine.lock` and check `<data_dir>/engine.json` + `GET /healthz` to reuse an existing Swarmplay-owned engine.
   - Document clearly that websites talking directly to `http://127.0.0.1:6878` over browser JavaScript (instead of `acestream://` links) are not supported unless the user deliberately configures that port.
 - **RTMP bind (`OUTPACE_RTMP_BIND`)**: Set to `127.0.0.1:0` so Outpace never collides with local software on port `1935`.

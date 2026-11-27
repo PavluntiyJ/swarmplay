@@ -18,7 +18,7 @@ flowchart TD
     D -->|"Linux missing"| D3["Detect distro & show exact install command dialog"]
     D -->|Ready| E["Acquire engine.lock; check engine.json + GET /healthz"]
     E -->|Running| F["Reuse existing engine port"]
-    E -->|Not running| G["Probe port (16878..16898 -> ephemeral); spawn hidden supervisor"]
+    E -->|Not running| G["Pick a random free loopback port; spawn hidden supervisor"]
     G --> H["Supervisor spawns outpace serve in Job Object / PR_SET_PDEATHSIG"]
     F --> I["Hold OS session lock; launch mpv immediately with stream URL + --config-dir"]
     H --> I

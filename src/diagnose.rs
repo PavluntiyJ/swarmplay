@@ -29,6 +29,9 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// Describes the preferred loopback port. A port held by our own healthy engine (recorded in
 /// `engine.json`) is reported as OK rather than as a possible conflict.
 fn describe_preferred_port(preferred_port: u16, engine_state_file: &Path) -> String {
+    if preferred_port == 0 {
+        return "  Engine port: random free loopback port per engine start (default)".to_owned();
+    }
     match TcpListener::bind((Ipv4Addr::LOCALHOST, preferred_port)) {
         Ok(listener) => {
             drop(listener);
@@ -98,8 +101,32 @@ impl DiagnoseReport {
                 out.push_str(&format!("- {issue}\n"));
             }
         }
-        mask_sensitive(&out)
+        scrub_home(&mask_sensitive(&out))
     }
+}
+
+/// Replaces the user's home directory in `text` with `<HOME>`: diagnostic output is meant to be
+/// pasted into public issue reports and paths there would reveal the account name.
+pub fn scrub_home(text: &str) -> String {
+    match directories::BaseDirs::new() {
+        Some(dirs) => scrub_home_with(text, dirs.home_dir()),
+        None => text.to_owned(),
+    }
+}
+
+fn scrub_home_with(text: &str, home: &Path) -> String {
+    let home = home.to_string_lossy();
+    let home = home.trim_end_matches(['/', '\\']);
+    // A root or one-letter home (`/`, `C:`) would garble every path.
+    if home.len() < 3 {
+        return text.to_owned();
+    }
+    let mut out = text.replace(home, "<HOME>");
+    // Windows paths also show up with forward slashes (`C:/Users/name/...`).
+    if home.contains('\\') {
+        out = out.replace(&home.replace('\\', "/"), "<HOME>");
+    }
+    out
 }
 
 /// Runs non-destructive self-checks covering versions, mpv SHA-256, protocol registration,
@@ -469,6 +496,28 @@ fn format_ureq_error(err: ureq::Error, url: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn home_directory_is_scrubbed() {
+        assert_eq!(
+            scrub_home_with(
+                "data: /home/someone/.local/share/swarmplay, log /home/someone/x",
+                Path::new("/home/someone/")
+            ),
+            "data: <HOME>/.local/share/swarmplay, log <HOME>/x"
+        );
+        assert_eq!(
+            scrub_home_with(
+                r"C:\Users\someone\AppData and C:/Users/someone/AppData",
+                Path::new(r"C:\Users\someone")
+            ),
+            r"<HOME>\AppData and <HOME>/AppData"
+        );
+        assert_eq!(
+            scrub_home_with("/usr/bin/mpv", Path::new("/")),
+            "/usr/bin/mpv"
+        );
+    }
     use crate::engine::state::{EngineState, write_engine_state_atomic};
     use std::io::Write;
     use std::sync::atomic::{AtomicBool, Ordering};

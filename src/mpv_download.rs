@@ -196,6 +196,11 @@ where
     let total_bytes = response
         .header("Content-Length")
         .and_then(|val| val.trim().parse::<u64>().ok());
+    if total_bytes.is_some_and(|len| len > MAX_DOWNLOAD_BYTES) {
+        return Err(DownloadError::Network(format!(
+            "download is larger than {MAX_DOWNLOAD_BYTES} bytes"
+        )));
+    }
 
     let mut reader = response.into_reader();
     let file = File::create(&part_path)?;
@@ -214,6 +219,11 @@ where
         writer.write_all(&buf[..read_bytes])?;
         hasher.update(&buf[..read_bytes]);
         downloaded = downloaded.saturating_add(read_bytes as u64);
+        if downloaded > MAX_DOWNLOAD_BYTES {
+            return Err(DownloadError::Network(format!(
+                "download is larger than {MAX_DOWNLOAD_BYTES} bytes"
+            )));
+        }
         on_progress(downloaded, total_bytes);
     }
 
@@ -248,7 +258,10 @@ pub fn extract_verified_archive(
     dest_dir: &Path,
 ) -> Result<PathBuf, DownloadError> {
     let expected_norm = normalize_hex(expected_sha256);
-    let actual_sha256 = sha256_file(archive_path)?;
+    // Hash and extract through the same open handle, so the file cannot be swapped between the
+    // checksum and the extraction.
+    let mut archive = File::open(archive_path)?;
+    let actual_sha256 = sha256_reader(&mut archive)?;
     if actual_sha256 != expected_norm {
         return Err(DownloadError::ChecksumMismatch {
             expected: expected_norm,
@@ -269,8 +282,8 @@ pub fn extract_verified_archive(
     let mut staging_guard = RemoveDirGuard::new(staging_dir.clone());
     fs::create_dir_all(&staging_dir)?;
 
-    sevenz_rust2::decompress_file(archive_path, &staging_dir)
-        .map_err(|err| DownloadError::Extraction(err.to_string()))?;
+    io::Seek::seek(&mut archive, io::SeekFrom::Start(0))?;
+    extract_7z_safely(archive, &staging_dir)?;
 
     let source_root = locate_mpv_root(&staging_dir)?;
     let backup_dir = sibling_path(dest_dir, ".old")?;
@@ -381,9 +394,82 @@ fn locate_mpv_root(staging_dir: &Path) -> Result<PathBuf, DownloadError> {
     ))
 }
 
+/// Upper bound for the downloaded archive (the pinned one is about 35 MB), so a wrong or
+/// hostile server cannot fill the disk before the checksum is checked.
+pub const MAX_DOWNLOAD_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Upper bounds for extracting the pinned mpv archive (about 40 files and 120 MiB today), so
+/// a malformed archive cannot fill the disk.
+const MAX_ARCHIVE_ENTRIES: usize = 2048;
+const MAX_EXTRACTED_BYTES: u64 = 1024 * 1024 * 1024;
+
+/// Maps an archive entry name to a path inside the extraction root, or `None` if it is not a
+/// plain relative path (`..`, absolute paths, drive letters, `:` streams, control characters).
+fn safe_entry_path(name: &str) -> Option<PathBuf> {
+    if name.is_empty() || name.chars().any(|c| c.is_control() || c == ':') {
+        return None;
+    }
+    let mut out = PathBuf::new();
+    for part in name.split(['/', '\\']) {
+        match part {
+            "" => {}
+            "." | ".." => return None,
+            part => out.push(part),
+        }
+    }
+    if out.as_os_str().is_empty() || name.starts_with(['/', '\\']) {
+        return None;
+    }
+    Some(out)
+}
+
+/// Extracts a 7z archive into `dest` (which must exist), rejecting unsafe entry names and
+/// enforcing [`MAX_ARCHIVE_ENTRIES`] and [`MAX_EXTRACTED_BYTES`].
+fn extract_7z_safely(archive: File, dest: &Path) -> Result<(), DownloadError> {
+    let mut entries = 0usize;
+    let mut written = 0u64;
+    let reject = |msg: String| sevenz_rust2::Error::from(io::Error::other(msg));
+    sevenz_rust2::decompress_with_extract_fn(archive, dest, |entry, reader, _default_dest| {
+        entries += 1;
+        if entries > MAX_ARCHIVE_ENTRIES {
+            return Err(reject(format!("more than {MAX_ARCHIVE_ENTRIES} entries")));
+        }
+        let rel = safe_entry_path(entry.name())
+            .ok_or_else(|| reject(format!("unsafe entry name {:?}", entry.name())))?;
+        let target = dest.join(rel);
+        if entry.is_directory() {
+            fs::create_dir_all(&target)?;
+            return Ok(true);
+        }
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        // `create_new`: never follow or overwrite something already in the staging directory.
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&target)?;
+        let mut writer = BufWriter::new(file);
+        let budget = MAX_EXTRACTED_BYTES - written;
+        let copied = io::copy(&mut reader.take(budget + 1), &mut writer)?;
+        if copied > budget {
+            return Err(reject(format!(
+                "archive expands beyond {MAX_EXTRACTED_BYTES} bytes"
+            )));
+        }
+        writer.flush()?;
+        written += copied;
+        Ok(true)
+    })
+    .map_err(|err| DownloadError::Extraction(err.to_string()))
+}
+
 /// Computes the lowercase hexadecimal SHA-256 digest of a file on disk.
 pub fn sha256_file(path: &Path) -> Result<String, DownloadError> {
-    let file = File::open(path)?;
+    sha256_reader(&mut File::open(path)?)
+}
+
+fn sha256_reader(file: &mut File) -> Result<String, DownloadError> {
     let mut reader = BufReader::new(file);
     let mut hasher = Sha256::new();
     let mut buf = [0u8; CHUNK_SIZE];
@@ -447,5 +533,22 @@ mod tests {
             sibling_path(base, ".staging").expect("staging path"),
             PathBuf::from("C:/temp/mpv.staging")
         );
+    }
+
+    #[test]
+    fn archive_entry_names_must_be_plain_relative_paths() {
+        assert_eq!(
+            safe_entry_path("mpv/mpv.exe"),
+            Some(PathBuf::from("mpv").join("mpv.exe"))
+        );
+        assert_eq!(
+            safe_entry_path("mpv\\doc\\a.txt"),
+            Some(PathBuf::from("mpv").join("doc").join("a.txt"))
+        );
+        for bad in [
+            "", "..", "a/../b", "/abs", "\\abs", "C:x", "C:\\x", "a\nb", "a:stream",
+        ] {
+            assert_eq!(safe_entry_path(bad), None, "{bad:?}");
+        }
     }
 }

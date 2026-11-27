@@ -1,6 +1,6 @@
 //! Thread-safe rotating UTF-8 file logger with automatic secret masking and debug console echo.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -203,7 +203,7 @@ impl Logger {
         }
         // Append mode: if another process also writes this file, every write still lands at
         // the current end instead of overwriting from a stale offset.
-        let file = OpenOptions::new()
+        let file = crate::private_fs::private_options()
             .create(true)
             .append(true)
             .open(&self.path)?;
@@ -397,7 +397,10 @@ fn format_tail_line(line: &str) -> &str {
 }
 
 fn open_append(path: &Path) -> io::Result<(BufWriter<File>, u64)> {
-    let file = OpenOptions::new().create(true).append(true).open(path)?;
+    let file = crate::private_fs::private_options()
+        .create(true)
+        .append(true)
+        .open(path)?;
     let len = file.metadata()?.len();
     Ok((BufWriter::new(file), len))
 }

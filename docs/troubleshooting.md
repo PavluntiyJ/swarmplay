@@ -15,7 +15,7 @@ Run Swarmplay from a terminal with `--diagnose` to check your environment withou
 - Resolved `mpv` executable path and SHA-256 verification against `third-party.toml` (Windows)
 - Current per-user `acestream://` handler registration (`Swarmplay`, another application, or not registered)
 - Live HTTPS/TLS check against the pinned `mpv` download URL (`HEAD` / small byte-range request)
-- Whether the default preferred loopback port (`127.0.0.1:16878`) is free
+- The engine port setting (a random free loopback port by default; with `preferred_port` set, whether that port is free)
 - A trial `outpace` launch on an ephemeral loopback port, `/healthz` response check, and clean shutdown
 - Windows PE import-table check verifying neither `swarmplay.exe` nor `outpace.exe` depends on `VCRUNTIME*.dll` or `MSVCP*.dll`
 
@@ -67,8 +67,10 @@ Swarmplay writes rotating UTF-8 logs (`1 MiB` max per file, up to 3 rotations: `
 
 All log files, `--collect-logs`, `--diagnose`, and `--debug` console output pass every line through `mask_sensitive`, redacting:
 - 40-character hex content IDs/infohashes (e.g. `0123...4567`);
-- `url=` / `magnet=` / `dn=` parameters;
+- `url=` / `magnet=` / `dn=` / `tr=` / `ws=` / `xt=` parameters (also when the key is percent-encoded);
+- whole `magnet:` links, and `http(s)://` URLs on any host other than the local engine and the pinned download hosts (shown as `https://<redacted>`);
 - stream/channel titles (`title`, `icy-title`, `media-title`, `categories`);
+- your home folder in paths (shown as `<HOME>`) in `--diagnose` and `--collect-logs` output;
 - IPv4 and IPv6 addresses (peers and your own external address reported by peers). Each address becomes a stable alias within one log file — `peer-1`, `peer-2`, … (`self-1` for an address reported as `yourip`) — so you can still follow one peer through the log; ports are kept (`peer-1:8621`). `127.0.0.1` / `::1` and `0.0.0.0` / `::` are not masked.
 
 If a live stream hits EOF or drops temporarily while peers are scarce, `mpv` stays open, displays an overlay with the elapsed wait (`Stream interrupted, waiting for data... 45 s, peers: N`), and retries the engine URL for up to 3 minutes before prompting with an on-screen `[ Retry ]` button (or press `R`). Persistent stalls with a frozen live window are upstream Outpace behavior (see `docs/engine-notes.md`, section 6).

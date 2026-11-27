@@ -181,7 +181,8 @@ where
 
 /// Resolves Swarmplay's isolated `--config-dir` directory.
 ///
-/// Checks `SWARMPLAY_MPV_CONFIG_DIR`, `<exe_dir>/mpv-config`, and development `assets/mpv-config`.
+/// Checks `SWARMPLAY_MPV_CONFIG_DIR`, `<exe_dir>/mpv-config`, and (debug builds only) the
+/// development `assets/mpv-config`.
 pub fn resolve_mpv_config_dir(exe_dir: &Path) -> Option<PathBuf> {
     resolve_mpv_config_dir_with(exe_dir, |key| env::var_os(key).map(PathBuf::from))
 }
@@ -202,16 +203,21 @@ where
         return Some(beside_exe);
     }
 
-    let dev_assets = PathBuf::from("assets").join("mpv-config");
-    if dev_assets.is_dir() {
-        return Some(dev_assets);
-    }
+    // Development builds only: a release must never load scripts from whatever folder it was
+    // started in, nor embed the build machine's source path.
+    #[cfg(debug_assertions)]
+    {
+        let dev_assets = PathBuf::from("assets").join("mpv-config");
+        if dev_assets.is_dir() {
+            return Some(dev_assets);
+        }
 
-    let manifest_assets = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("assets")
-        .join("mpv-config");
-    if manifest_assets.is_dir() {
-        return Some(manifest_assets);
+        let manifest_assets = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("assets")
+            .join("mpv-config");
+        if manifest_assets.is_dir() {
+            return Some(manifest_assets);
+        }
     }
 
     None

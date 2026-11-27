@@ -10,7 +10,10 @@ use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 
 const DEFAULT_PEER_LISTEN: &str = "0.0.0.0:8621";
-const DEFAULT_PREFERRED_PORT: u16 = 16878;
+/// `0`: the OS picks a random free loopback port each time the engine starts (ADR 0003). A
+/// fixed, well-known port would let any web page send requests to the engine while Swarmplay
+/// runs; Swarmplay itself finds the port through `engine.json`.
+const DEFAULT_PREFERRED_PORT: u16 = 0;
 const DEFAULT_GRACE_PERIOD_SECS: u64 = 15;
 
 /// Persistent launcher and engine configuration.
@@ -78,18 +81,21 @@ impl AppPaths {
     {
         let project_dirs = ProjectDirs::from("io", "swarmplay", "Swarmplay");
 
+        // Without a home directory: a per-user folder in the temp directory, never a shared
+        // `/tmp/swarmplay` another user could create first (`ensure_dirs` checks the owner).
+        let fallback_root = || env::temp_dir().join(format!("swarmplay-{}", current_user_tag()));
         let data_dir = get_env("SWARMPLAY_DATA_DIR")
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or_else(|| match &project_dirs {
                 Some(dirs) => dirs.data_local_dir().to_path_buf(),
-                None => env::temp_dir().join("swarmplay").join("data"),
+                None => fallback_root().join("data"),
             });
 
         let config_dir = get_env("SWARMPLAY_CONFIG_DIR")
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or_else(|| match &project_dirs {
                 Some(dirs) => dirs.config_dir().to_path_buf(),
-                None => env::temp_dir().join("swarmplay").join("config"),
+                None => fallback_root().join("config"),
             });
 
         Self::from_dirs(data_dir, config_dir)
@@ -117,6 +123,10 @@ impl AppPaths {
     }
 
     /// Ensures all required runtime and configuration directories exist.
+    ///
+    /// Unix: each directory is private (`0700`, existing ones are tightened) and must belong to
+    /// the current user. They hold the player IPC socket, engine state and logs; another local
+    /// user must not be able to read them or send commands to the player.
     pub fn ensure_dirs(&self) -> std::io::Result<()> {
         for dir in [
             &self.data_dir,
@@ -126,8 +136,48 @@ impl AppPaths {
             &self.sessions_dir,
         ] {
             fs::create_dir_all(dir)?;
+            make_private(dir)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(unix)]
+fn make_private(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let meta = fs::symlink_metadata(dir)?;
+    // Safety: `getuid` has no preconditions.
+    let uid = unsafe { libc::getuid() };
+    if meta.uid() != uid || !meta.is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!(
+                "{} is not a directory owned by the current user",
+                dir.display()
+            ),
+        ));
+    }
+    if meta.permissions().mode() & 0o077 != 0 {
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn make_private(_dir: &Path) -> std::io::Result<()> {
+    // Windows: the per-user profile folders already carry a user-only ACL.
+    Ok(())
+}
+
+fn current_user_tag() -> String {
+    #[cfg(unix)]
+    {
+        // Safety: `getuid` has no preconditions.
+        unsafe { libc::getuid() }.to_string()
+    }
+    #[cfg(not(unix))]
+    {
+        env::var("USERNAME").unwrap_or_else(|_| "user".to_owned())
     }
 }
 
@@ -211,10 +261,13 @@ impl AppConfig {
         }
         let body = toml::to_string_pretty(self)
             .map_err(|source| ConfigError::Serialize(Box::new(source)))?;
-        fs::write(&paths.config_file, body).map_err(|source| ConfigError::Io {
-            path: paths.config_file.clone(),
-            source,
-        })
+        // Atomic: a crash or a second launcher never sees a half-written file.
+        crate::private_fs::write_atomic_private(&paths.config_file, body.as_bytes()).map_err(
+            |source| ConfigError::Io {
+                path: paths.config_file.clone(),
+                source,
+            },
+        )
     }
 
     /// Applies environment variable overrides (`SWARMPLAY_GRACE_SECS`,
@@ -300,7 +353,7 @@ mod tests {
         assert!(cfg.enable_seeding);
         assert_eq!(cfg.peer_listen, "0.0.0.0:8621");
         assert_eq!(cfg.prebuffer_ms, None);
-        assert_eq!(cfg.preferred_port, 16878);
+        assert_eq!(cfg.preferred_port, 0);
         assert_eq!(cfg.grace_period_secs, 15);
         assert!(cfg.check_for_updates);
         assert!(!cfg.multi_window);
@@ -391,5 +444,31 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_dirs_makes_every_directory_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = env::temp_dir().join(format!("swarmplay-perm-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let data = root.join("data");
+        // An existing, too-open data directory (older version or a umask of 002) is tightened.
+        fs::create_dir_all(&data).unwrap();
+        fs::set_permissions(&data, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let paths = AppPaths::from_dirs(data, root.join("config"));
+        paths.ensure_dirs().expect("ensure_dirs");
+        for dir in [
+            &paths.data_dir,
+            &paths.config_dir,
+            &paths.outpace_data_dir,
+            &paths.logs_dir,
+            &paths.sessions_dir,
+        ] {
+            let mode = fs::metadata(dir).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700, "{}", dir.display());
+        }
+        let _ = fs::remove_dir_all(root);
     }
 }

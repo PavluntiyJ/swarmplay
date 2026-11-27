@@ -122,12 +122,24 @@ pub fn mask_ip_addresses(input: &str, aliases: &IpAliases) -> String {
             || !(bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_');
         let boundary_after =
             idx == bytes.len() || !(bytes[idx].is_ascii_alphanumeric() || bytes[idx] == b'_');
-        if !(boundary_before && boundary_after) {
+        if !boundary_after {
             continue;
+        }
+        let mut start = start;
+        if !boundary_before {
+            // A key whose last letters are hex digits glues onto the address (`ipv4:1.2.3.4`,
+            // `id:1.2.3.4`, `bind:...`): retry from its first single `:` separator.
+            let Some(colon) = (start..idx).find(|&j| {
+                bytes[j] == b':'
+                    && bytes.get(j + 1) != Some(&b':')
+                    && (j == 0 || bytes[j - 1] != b':')
+            }) else {
+                continue;
+            };
+            start = colon;
         }
 
         // Drop leading separators (`:1.2.3.4`, `.1.2.3.4` after a space) but keep `::`.
-        let mut start = start;
         while start < idx
             && (bytes[start] == b'.'
                 || (bytes[start] == b':' && bytes.get(start + 1) != Some(&b':')))
@@ -186,6 +198,25 @@ mod tests {
         );
         let local = "OUTPACE_BIND=127.0.0.1:16878 OUTPACE_PEER_LISTEN=0.0.0.0:8621 127.1.2.3";
         assert_eq!(mask(local), local);
+    }
+
+    /// Audit F-21: keys ending in a hex digit right before the address.
+    #[test]
+    fn masks_addresses_after_keys_ending_in_hex_digits() {
+        for (line, expected) in [
+            ("ipv4:198.51.100.23", "ipv4:peer-1"),
+            ("ipv6:2001:db8::42", "ipv6:peer-1"),
+            ("connected:198.51.100.23:8621", "connected:peer-1:8621"),
+            ("observed:203.0.113.77", "observed:peer-1"),
+            ("bind:198.51.100.23", "bind:peer-1"),
+            ("id:198.51.100.23", "id:peer-1"),
+        ] {
+            assert_eq!(mask(line), expected, "{line}");
+        }
+        // Loopback stays readable after such a key too.
+        assert_eq!(mask("bind:127.0.0.1:16878"), "bind:127.0.0.1:16878");
+        // Plain hex words with a colon are not addresses.
+        assert_eq!(mask("sha:deadbeef"), "sha:deadbeef");
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! Non-blocking GitHub Releases update check and semver comparison.
 
+use std::io::Read;
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -10,6 +11,7 @@ use crate::{APP_NAME, APP_VERSION, RELEASES_URL};
 const LATEST_RELEASE_API_URL: &str =
     "https://api.github.com/repos/PavluntiyJ/swarmplay/releases/latest";
 const UPDATE_CHECK_TIMEOUT: Duration = Duration::from_secs(3);
+const MAX_RELEASE_JSON_BYTES: u64 = 1024 * 1024;
 
 /// Notification returned when a newer GitHub release is available.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,13 +109,27 @@ pub fn check_for_update(current_version: &str) -> Result<Option<UpdateNotice>, S
         return Err(format!("HTTP {}", response.status()));
     }
 
-    let payload: LatestReleaseResponse = serde_json::from_reader(response.into_reader())
-        .map_err(|err| format!("invalid release JSON: {err}"))?;
+    // The release JSON is a few kilobytes; never read an unbounded body.
+    let payload: LatestReleaseResponse =
+        serde_json::from_reader(response.into_reader().take(MAX_RELEASE_JSON_BYTES))
+            .map_err(|err| format!("invalid release JSON: {err}"))?;
+    // The tag is shown in the player: plain printable text only.
+    if payload.tag_name.len() > 64 || payload.tag_name.chars().any(char::is_control) {
+        return Err("invalid release tag".to_owned());
+    }
     if !is_newer_version(current_version, &payload.tag_name) {
         return Ok(None);
     }
 
-    let release_url = if payload.html_url.starts_with(RELEASES_URL) {
+    // Only a page under our own releases (`<RELEASES_URL>/...`, plain characters) is shown.
+    let release_url = if payload
+        .html_url
+        .strip_prefix(RELEASES_URL)
+        .is_some_and(|rest| {
+            (rest.is_empty() || rest.starts_with('/'))
+                && !rest.contains("..")
+                && rest.bytes().all(|b| b.is_ascii_graphic())
+        }) {
         payload.html_url
     } else {
         RELEASES_URL.to_owned()

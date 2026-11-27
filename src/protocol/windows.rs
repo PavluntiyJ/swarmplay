@@ -167,6 +167,13 @@ fn validate_exe_path(exe_path: &Path) -> Result<String, ProtocolError> {
             "path contains control characters or quotes".to_owned(),
         ));
     }
+    // In `"<exe>" "%1"` a trailing `\` would escape the closing quote, and a relative path
+    // would depend on the browser's working directory.
+    if !Path::new(trimmed).is_absolute() || trimmed.ends_with(['\\', '/']) {
+        return Err(ProtocolError::InvalidExecutablePath(
+            "path must be an absolute path to the executable".to_owned(),
+        ));
+    }
     Ok(trimmed.to_owned())
 }
 

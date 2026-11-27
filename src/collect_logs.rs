@@ -1,6 +1,6 @@
 //! Privacy-safe diagnostic bundle exporter (`--collect-logs <DIR>`).
 
-use std::fs::{self, File};
+use std::fs;
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
@@ -30,7 +30,7 @@ pub fn collect_logs_bundle(
     let report = diagnose::run_diagnostics(diagnose_ctx);
     let mut entries: Vec<(String, Vec<u8>)> = vec![(
         "diagnose.txt".to_owned(),
-        mask_sensitive(&report.render()).into_bytes(),
+        diagnose::scrub_home(&mask_sensitive(&report.render())).into_bytes(),
     )];
 
     if logs_dir.is_dir() {
@@ -55,14 +55,19 @@ pub fn collect_logs_bundle(
         for (name, path) in candidates {
             let bytes = fs::read(&path)
                 .map_err(|e| format!("failed reading log file {}: {e}", path.display()))?;
-            let masked = mask_sensitive(&String::from_utf8_lossy(&bytes));
+            let masked = diagnose::scrub_home(&mask_sensitive(&String::from_utf8_lossy(&bytes)));
             entries.push((name, masked.into_bytes()));
         }
     }
 
     let zip_name = format!("swarmplay-logs-{}.zip", format_utc_filename_now());
     let dest_zip = dest_dir.join(zip_name);
-    let tmp_zip = dest_dir.join(format!(".swarmplay-logs-{}.tmp", std::process::id()));
+    // Unpredictable name, created exclusively and owner-only: the export folder may be shared
+    // (Downloads, Desktop), and another user must not be able to pre-create or read it.
+    let tmp_zip = dest_dir.join(format!(
+        ".swarmplay-logs-{}.tmp",
+        crate::private_fs::random_tag()
+    ));
 
     write_stored_zip(&tmp_zip, &entries)
         .map_err(|e| format!("failed writing log archive {}: {e}", tmp_zip.display()))?;
@@ -98,7 +103,7 @@ fn crc32_ieee(data: &[u8]) -> u32 {
 }
 
 fn write_stored_zip(dest_path: &Path, entries: &[(String, Vec<u8>)]) -> io::Result<()> {
-    let file = File::create(dest_path)?;
+    let file = crate::private_fs::create_new_private(dest_path)?;
     let mut w = BufWriter::new(file);
     let mut offset = 0u32;
     let mut central = Vec::new();

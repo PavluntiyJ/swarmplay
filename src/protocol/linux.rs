@@ -90,7 +90,12 @@ impl XdgDirs {
             .map(|v| {
                 v.split(':')
                     .map(|d| d.trim().to_ascii_lowercase())
-                    .filter(|d| !d.is_empty())
+                    // Used in a file name (`<desktop>-mimeapps.list`): no `/` or `..`.
+                    .filter(|d| {
+                        !d.is_empty()
+                            && d.bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                    })
                     .collect()
             })
             .unwrap_or_default();
@@ -848,7 +853,7 @@ mod tests {
             "HOME" => Some("/home/demo".into()),
             "XDG_CONFIG_HOME" => Some("relative/ignored".into()),
             "XDG_DATA_DIRS" => Some("/a/share:relative:/b/share".into()),
-            "XDG_CURRENT_DESKTOP" => Some("KDE:Plasma".into()),
+            "XDG_CURRENT_DESKTOP" => Some("KDE:Plasma:../../evil:a/b".into()),
             _ => None,
         })
         .unwrap();

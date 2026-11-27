@@ -10,7 +10,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
 
-use swarmplay::mpv_download::{DownloadError, download_and_install_mpv_with_agent};
+use swarmplay::mpv_download::{
+    DownloadError, download_and_install_mpv_with_agent, extract_verified_archive,
+};
 
 /// The production agent is HTTPS-only; these tests serve plain HTTP from a local mock.
 fn download_and_install_mpv<F>(
@@ -331,4 +333,42 @@ fn truncated_stream_and_http_500_fail_with_network_error_and_clean_up() {
     assert!(matches!(http_err, DownloadError::Network(_)));
     assert!(!dest_500.exists());
     assert!(!root.join("err500").join("mpv.download.part").exists());
+}
+
+/// Audit F-04: an entry name with `..` must not write outside the extraction directory.
+#[test]
+fn archive_entries_cannot_escape_the_extraction_directory() {
+    let root = unique_temp_dir("zip-slip");
+    let _cleanup = DirCleanup(root.clone());
+    let sandbox = root.join("sandbox");
+    fs::create_dir_all(&sandbox).expect("mkdir sandbox");
+
+    for name in [
+        "../zip_slip_probe.txt",
+        "mpv/../../zip_slip_probe.txt",
+        "..\\zip_slip_probe.txt",
+        "/tmp/zip_slip_probe.txt",
+        "C:zip_slip_probe.txt",
+    ] {
+        let (archive_bytes, sha256) = build_single_file_7z(name, b"ZIP_SLIP_PROOF");
+        let archive = root.join("evil.7z");
+        fs::write(&archive, &archive_bytes).expect("write archive");
+
+        let err = extract_verified_archive(&archive, &sha256, &sandbox.join("mpv"))
+            .expect_err("unsafe entry must be rejected");
+        assert!(
+            matches!(err, DownloadError::Extraction(ref msg) if msg.contains("unsafe entry")),
+            "{name:?}: {err}"
+        );
+        for outside in [
+            sandbox.join("zip_slip_probe.txt"),
+            root.join("zip_slip_probe.txt"),
+        ] {
+            assert!(
+                !outside.exists(),
+                "{name:?} escaped the extraction directory to {}",
+                outside.display()
+            );
+        }
+    }
 }

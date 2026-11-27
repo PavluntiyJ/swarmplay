@@ -12,6 +12,7 @@ pub mod logging;
 pub mod mpv_download;
 pub mod pe;
 pub mod player;
+pub mod private_fs;
 pub mod protocol;
 pub mod update_check;
 

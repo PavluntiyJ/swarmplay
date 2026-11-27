@@ -279,7 +279,14 @@ local function run_curl_async(url, callback)
             "curl",
             "-sS",
             "--max-time", "2",
+            -- Plain HTTP to the loopback engine only: never through a proxy from the
+            -- environment (it would see unmasked stream ids), and `--` so the URL can
+            -- never be read as an option. Not `--noproxy *`: curl.exe on Windows expands
+            -- `*` into the file names of the working directory.
+            "--proto", "=http",
+            "--noproxy", "127.0.0.1",
             "-w", "\n%{http_code}",
+            "--",
             url,
         },
         playback_only = false,
@@ -944,8 +951,10 @@ local function paste_link()
     submit_link(text, nil)
 end
 
+-- `http://127.0.0.1:<port>/...` only: the port must be followed directly by the path, so
+-- `http://127.0.0.1:x@other.host/` (user info before another host) does not match.
 local function is_engine_url(url)
-    return type(url) == "string" and url:sub(1, 17) == "http://127.0.0.1:"
+    return type(url) == "string" and url:match("^http://127%.0%.0%.1:%d+/") ~= nil
 end
 
 -- Dropped links / files (and any other non-engine load) never reach mpv directly: they are

@@ -3,8 +3,9 @@
 use std::collections::HashSet;
 use std::error::Error;
 use std::fmt;
+use std::net::Ipv4Addr;
 
-use url::{Url, form_urlencoded};
+use url::{Host, Url, form_urlencoded};
 
 use crate::ip_mask::{IpAliases, mask_ip_addresses};
 
@@ -184,6 +185,17 @@ fn parse_acestream_authority(rest: &str) -> Parsed {
         _ => Vec::new(),
     };
 
+    // A second selector next to the id is ambiguous (and would bypass the `url=` / `magnet=`
+    // checks below), so it is not accepted on this form.
+    if let Some((key, _)) = pairs
+        .iter()
+        .find(|(k, _)| matches!(k.as_str(), "url" | "magnet" | "infohash" | "content_id"))
+    {
+        return Err(InputError::InvalidSelector(format!(
+            "parameter {key} cannot be combined with acestream://<id>"
+        )));
+    }
+
     let only_default_index =
         pairs.is_empty() || (pairs.len() == 1 && pairs[0].0 == "index" && pairs[0].1 == "0");
 
@@ -194,7 +206,7 @@ fn parse_acestream_authority(rest: &str) -> Parsed {
     let mut ser = form_urlencoded::Serializer::new(String::new());
     ser.append_pair("id", id);
     for (k, v) in &pairs {
-        if !k.eq_ignore_ascii_case("format") && !k.eq_ignore_ascii_case("id") {
+        if k != "format" && k != "id" {
             ser.append_pair(k, v);
         }
     }
@@ -217,11 +229,21 @@ fn parse_acestream_query(rest: &str) -> Parsed {
         ));
     }
 
+    for key in ["content_id", "infohash", "id"] {
+        if let Some((_, value)) = pairs.iter().find(|(k, _)| k == key)
+            && !is_hex40(value)
+        {
+            return Err(InputError::InvalidSelector(format!(
+                "{key} must be 40 hexadecimal characters"
+            )));
+        }
+    }
+
     if let Some((_, content_id)) = pairs.iter().find(|(k, _)| k == "content_id") {
         let only_cid_or_index0 = pairs
             .iter()
             .all(|(k, v)| k == "content_id" || (k == "index" && v == "0"));
-        if is_hex40(content_id) && only_cid_or_index0 {
+        if only_cid_or_index0 {
             return Ok(self::content_id(content_id));
         }
     }
@@ -230,7 +252,7 @@ fn parse_acestream_query(rest: &str) -> Parsed {
         let only_ih_or_index0 = pairs
             .iter()
             .all(|(k, v)| k == "infohash" || (k == "index" && v == "0"));
-        if is_hex40(infohash) && only_ih_or_index0 {
+        if only_ih_or_index0 {
             return Ok(self::infohash(infohash));
         }
     }
@@ -244,7 +266,7 @@ fn parse_acestream_query(rest: &str) -> Parsed {
 
     let mut ser = form_urlencoded::Serializer::new(String::new());
     for (k, v) in &pairs {
-        if !k.eq_ignore_ascii_case("format") {
+        if k != "format" {
             ser.append_pair(k, v);
         }
     }
@@ -280,6 +302,12 @@ fn parse_bare_http(raw: &str) -> Parsed {
     forward(ser.finish(), "compat:url".to_owned())
 }
 
+/// Decodes a query string into `(key, value)` pairs with ASCII-lowercase keys.
+///
+/// Keys are compared after decoding and lowercasing, so `URL=`, `Url=` or `%75rl=` are all the
+/// `url` key and go through the same checks; a key given twice in any spelling is rejected.
+/// Decoded control characters are rejected too (`%0a` would otherwise be silently dropped by
+/// URL parsing and could hide a scheme such as `ht%0atp`).
 fn parse_unique_query_pairs(query: &str) -> Result<Vec<(String, String)>, InputError> {
     let mut seen = HashSet::new();
     let mut pairs = Vec::new();
@@ -289,7 +317,10 @@ fn parse_unique_query_pairs(query: &str) -> Result<Vec<(String, String)>, InputE
                 "empty query parameter key".to_owned(),
             ));
         }
-        let key = k.into_owned();
+        if k.chars().chain(v.chars()).any(char::is_control) {
+            return Err(InputError::ControlCharacter);
+        }
+        let key = k.to_ascii_lowercase();
         if !seen.insert(key.clone()) {
             return Err(InputError::InvalidSelector(format!(
                 "duplicate query parameter: {key}"
@@ -300,6 +331,8 @@ fn parse_unique_query_pairs(query: &str) -> Result<Vec<(String, String)>, InputE
     Ok(pairs)
 }
 
+/// Accepts only `http(s)://` URLs on a public host without credentials. The engine fetches this
+/// URL, so a link from a web page must not make it reach this machine or the local network.
 fn validate_http_url(candidate: &str) -> Result<(), InputError> {
     let parsed =
         Url::parse(candidate).map_err(|err| InputError::InvalidTargetUrl(err.to_string()))?;
@@ -308,7 +341,48 @@ fn validate_http_url(candidate: &str) -> Result<(), InputError> {
             "target URL must use http:// or https:// with a host".to_owned(),
         ));
     }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(InputError::InvalidTargetUrl(
+            "target URL must not contain credentials".to_owned(),
+        ));
+    }
+    let local = match parsed.host() {
+        Some(Host::Domain(domain)) => {
+            let domain = domain.trim_end_matches('.').to_ascii_lowercase();
+            domain == "localhost" || domain.ends_with(".localhost")
+        }
+        Some(Host::Ipv4(ip)) => is_local_ipv4(ip),
+        Some(Host::Ipv6(ip)) => match ip.to_ipv4_mapped() {
+            Some(v4) => is_local_ipv4(v4),
+            None => {
+                let first = ip.segments()[0];
+                ip.is_loopback()
+                    || ip.is_unspecified()
+                    || ip.is_multicast()
+                    || (first & 0xfe00) == 0xfc00 // unique local fc00::/7
+                    || (first & 0xffc0) == 0xfe80 // link-local fe80::/10
+            }
+        },
+        None => true,
+    };
+    if local {
+        return Err(InputError::InvalidTargetUrl(
+            "target URL must not point to this computer or the local network".to_owned(),
+        ));
+    }
     Ok(())
+}
+
+fn is_local_ipv4(ip: Ipv4Addr) -> bool {
+    let [a, b, ..] = ip.octets();
+    ip.is_loopback()
+        || ip.is_private()
+        || ip.is_link_local()
+        || ip.is_unspecified()
+        || ip.is_broadcast()
+        || ip.is_multicast()
+        || a == 0
+        || (a == 100 && (64..128).contains(&b)) // shared address space 100.64.0.0/10
 }
 
 fn validate_magnet_url(candidate: &str) -> Result<(), InputError> {
@@ -378,11 +452,109 @@ pub fn mask_sensitive(input: &str) -> String {
 
 /// Like [`mask_sensitive`], but draws IP aliases from a shared table (one per log writer).
 pub fn mask_sensitive_with(input: &str, ip_aliases: &IpAliases) -> String {
-    let redacted_params = mask_sensitive_query_params(input);
+    let redacted_urls = mask_foreign_urls(input);
+    let redacted_params = mask_sensitive_query_params(&redacted_urls);
     let redacted_json = mask_json_metadata(&redacted_params);
     let redacted_lines = mask_plain_metadata(&redacted_json);
     let redacted_ids = mask_hex40_tokens(&redacted_lines);
     mask_ip_addresses(&redacted_ids, ip_aliases)
+}
+
+/// Hosts whose URLs stay readable in logs: the local engine and the pinned download hosts.
+fn is_log_safe_host(host: &str) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    matches!(
+        host.as_str(),
+        "127.0.0.1" | "localhost" | "[::1]" | "github.com" | "api.github.com"
+    ) || host.ends_with(".githubusercontent.com")
+        || host.ends_with(".sourceforge.net")
+}
+
+/// Ends a URL or URI token in a log line.
+fn is_token_end(b: u8) -> bool {
+    b.is_ascii_whitespace() || matches!(b, b'"' | b'\'' | b'`' | b'<' | b'>')
+}
+
+/// Replaces `http(s)://` URLs on any other host (stream descriptors, playlist redirects,
+/// tokens in query strings) with `<scheme>://<redacted>`, and every `magnet:` URI with
+/// `magnet:<redacted>`.
+fn mask_foreign_urls(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut idx = 0usize;
+    let mut copied_until = 0usize;
+    while idx < bytes.len() {
+        // A scheme starts with an ASCII letter, which is always on a char boundary.
+        if !bytes[idx].is_ascii_alphabetic() {
+            idx += 1;
+            continue;
+        }
+        let boundary = idx == 0 || !bytes[idx - 1].is_ascii_alphanumeric();
+        let rest = &input[idx..];
+        let is_magnet = boundary && starts_with_ignore_ascii_case(rest, "magnet:");
+        let scheme_len = ["https://", "http://", "magnet:"]
+            .into_iter()
+            .find(|scheme| boundary && starts_with_ignore_ascii_case(rest, scheme))
+            .map(str::len);
+        let Some(scheme_len) = scheme_len else {
+            idx += 1;
+            continue;
+        };
+        let mut end = idx + scheme_len;
+        while end < bytes.len() && !is_token_end(bytes[end]) {
+            end += 1;
+        }
+        let after_scheme = &input[idx + scheme_len..end];
+        let keep = !is_magnet && {
+            let authority = after_scheme
+                .split(['/', '?', '#'])
+                .next()
+                .unwrap_or_default();
+            // Userinfo before `@` is never a safe host.
+            !authority.contains('@') && {
+                let host = if authority.starts_with('[') {
+                    authority.split_inclusive(']').next().unwrap_or_default()
+                } else {
+                    authority.split(':').next().unwrap_or_default()
+                };
+                is_log_safe_host(host)
+            }
+        };
+        if keep {
+            idx = end;
+            continue;
+        }
+        out.push_str(&input[copied_until..idx + scheme_len]);
+        if !after_scheme.is_empty() {
+            out.push_str("<redacted>");
+        }
+        copied_until = end;
+        idx = end;
+    }
+    out.push_str(&input[copied_until..]);
+    out
+}
+
+/// Query keys whose values are redacted: target URLs, magnets, and their name/tracker/peer
+/// fields.
+const REDACTED_QUERY_KEYS: [&str; 8] = ["url", "magnet", "dn", "tr", "ws", "xs", "as", "xt"];
+
+/// Length of a redacted `key=` at the start of `rest` (the key compared after percent-decoding,
+/// so `%75rl=` is `url=`), or `None`.
+fn redacted_query_key_len(rest: &str) -> Option<usize> {
+    let eq = rest.bytes().take(24).position(|b| b == b'=')?;
+    let raw_key = &rest[..eq];
+    if raw_key.bytes().any(|b| is_token_end(b) || b == b'&') {
+        return None;
+    }
+    let decoded: String = url::form_urlencoded::parse(raw_key.as_bytes())
+        .next()
+        .map(|(k, _)| k.into_owned())
+        .unwrap_or_default();
+    REDACTED_QUERY_KEYS
+        .iter()
+        .any(|k| decoded.eq_ignore_ascii_case(k))
+        .then_some(eq + 1)
 }
 
 fn mask_sensitive_query_params(input: &str) -> String {
@@ -395,15 +567,7 @@ fn mask_sensitive_query_params(input: &str) -> String {
             idx == 0 || matches!(bytes[idx - 1], b'?' | b'&' | b' ' | b'\t' | b'\n' | b'\r');
 
         let matched_len = if prev_ok {
-            if starts_with_ignore_ascii_case(&input[idx..], "url=") {
-                Some(4)
-            } else if starts_with_ignore_ascii_case(&input[idx..], "magnet=") {
-                Some(7)
-            } else if starts_with_ignore_ascii_case(&input[idx..], "dn=") {
-                Some(3)
-            } else {
-                None
-            }
+            redacted_query_key_len(&input[idx..])
         } else {
             None
         };
@@ -519,12 +683,18 @@ fn mask_json_metadata(input: &str) -> String {
                     idx = arr_end + 1;
                     continue;
                 }
-                if bytes.get(val_start) == Some(&b'"')
-                    && let Some(val_end) = parse_json_string_end(input, val_start)
-                {
+                if bytes.get(val_start) == Some(&b'"') {
                     out.push_str(&input[idx..val_start]);
-                    out.push_str(r#""<redacted>""#);
-                    idx = val_end + 1;
+                    if let Some(val_end) = parse_json_string_end(input, val_start) {
+                        out.push_str(r#""<redacted>""#);
+                        idx = val_end + 1;
+                    } else {
+                        // Truncated JSON: the value runs to the end of the line.
+                        out.push_str(r#""<redacted>"#);
+                        idx = input[val_start..]
+                            .find('\n')
+                            .map_or(input.len(), |nl| val_start + nl);
+                    }
                     continue;
                 }
             }
@@ -617,11 +787,9 @@ fn mask_plain_line(line: &str) -> String {
                         result.push_str(r#""<redacted>""#);
                         idx = val_end + 1;
                     } else {
+                        // Unquoted titles can contain spaces: hide the rest of the line.
                         result.push_str("<redacted>");
-                        idx = val_start;
-                        while idx < bytes.len() && !bytes[idx].is_ascii_whitespace() {
-                            idx += 1;
-                        }
+                        idx = bytes.len();
                     }
                     replaced = true;
                     break;
@@ -880,6 +1048,123 @@ mod tests {
             )),
             Err(InputError::InvalidSelector(_))
         ));
+    }
+
+    /// Audit F-18: bypasses found by fuzzing the parser.
+    #[test]
+    fn rejects_audit_parser_bypasses() {
+        for bad in [
+            // Key spelling must not skip the `url=` / `magnet=` checks.
+            "acestream:?URL=file%3A%2F%2F%2Fetc%2Fpasswd".to_owned(),
+            "acestream:?Url=javascript%3Aalert(1)".to_owned(),
+            "acestream:?%75rl=file%3A%2F%2F%2Fetc%2Fpasswd".to_owned(),
+            "acestream:?MAGNET=http%3A%2F%2Fexample.invalid".to_owned(),
+            "acestream:?url=https%3A%2F%2Fexample.com%2Fa.acelive&URL=file%3A%2F%2F%2Fx".to_owned(),
+            // Selectors next to the id of the authority form.
+            format!("acestream://{SAMPLE_HEX_LOWER}?url=file%3A%2F%2F%2Fetc%2Fpasswd"),
+            format!("acestream://{SAMPLE_HEX_LOWER}?MAGNET=x"),
+            format!("acestream://{SAMPLE_HEX_LOWER}?infohash={SAMPLE_HEX_LOWER}"),
+            // Decoded control characters.
+            "acestream:?url=ht%0atp%3A%2F%2Fexample.com%2Fa.acelive".to_owned(),
+            "acestream:?index=1%00".to_owned(),
+            // Selector values that are not 40 hex.
+            "acestream:?content_id=..%2F..%2Fetc%2Fpasswd".to_owned(),
+            "acestream:?infohash=not40hex".to_owned(),
+            "acestream:?id=abc&index=1".to_owned(),
+            // URLs that would make the engine reach this computer or the local network.
+            "http://127.0.0.1:16878/ace/getstream".to_owned(),
+            "http://localhost/a.acelive".to_owned(),
+            "http://sub.localhost./a.acelive".to_owned(),
+            "http://169.254.169.254/latest/meta-data".to_owned(),
+            "http://192.168.1.1/a.acelive".to_owned(),
+            "http://10.0.0.1/a.acelive".to_owned(),
+            "http://0.0.0.0/a.acelive".to_owned(),
+            "http://[::1]/a.acelive".to_owned(),
+            "http://[::ffff:127.0.0.1]/a.acelive".to_owned(),
+            "http://[fe80::1]/a.acelive".to_owned(),
+            "http://[fd00::1]/a.acelive".to_owned(),
+            "http://2130706433/a.acelive".to_owned(),
+            "acestream:?url=http%3A%2F%2F127.0.0.1%3A6878%2Fa".to_owned(),
+            "https://user:pass@example.com/a.acelive".to_owned(),
+        ] {
+            assert!(parse_playback_input(&bad).is_err(), "must reject {bad:?}");
+        }
+
+        // Keys are forwarded in lowercase.
+        let target = parse_playback_input("acestream:?URL=https%3A%2F%2Fexample.com%2Fa.acelive")
+            .expect("public url");
+        assert_eq!(
+            target.selector,
+            StreamSelector::Forward("url=https%3A%2F%2Fexample.com%2Fa.acelive".to_owned())
+        );
+        assert_eq!(
+            parse_playback_input(&format!("acestream:?Content_ID={SAMPLE_HEX_UPPER}"))
+                .expect("content id")
+                .selector,
+            StreamSelector::ContentId(SAMPLE_HEX_LOWER.to_owned())
+        );
+    }
+
+    /// Audit F-21: leaks found by fuzzing the log redaction.
+    #[test]
+    fn mask_sensitive_redacts_audit_leaks() {
+        for (line, secret) in [
+            (
+                "fetching https://secret.example.invalid/token123/channel.acelive",
+                "secret.example",
+            ),
+            (
+                "[ffmpeg] Opening 'https://origin.example.invalid/live.m3u8?auth=tok' for reading",
+                "auth=tok",
+            ),
+            (
+                "redirect to http://user:pw@github.com.example.invalid/x",
+                "pw@",
+            ),
+            (
+                "magnet:?xt=urn:btih:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&tr=udp%3A%2F%2Ft.example",
+                "AAAAAAAA",
+            ),
+            (
+                "forward xt=urn:btih:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                "AAAAAAAA",
+            ),
+            (
+                "forward ws=https%3A%2F%2Fseed.example.invalid",
+                "seed.example",
+            ),
+            (
+                "forward tr=udp%3A%2F%2Ftracker.example.invalid",
+                "tracker.example",
+            ),
+            (
+                "getstream?%75rl=https%3A%2F%2Fhidden.example.invalid",
+                "hidden.example",
+            ),
+            ("meta title=Secret Channel Name", "Channel Name"),
+            (r#"partial {"title":"Truncated Secret"#, "Truncated"),
+        ] {
+            let masked = mask_sensitive(line);
+            assert!(!masked.contains(secret), "{line:?} -> {masked:?}");
+        }
+
+        // URLs needed for debugging stay readable (ids are still masked).
+        let engine = format!("GET http://127.0.0.1:41234/ace/getstream?id={SAMPLE_HEX_LOWER}");
+        assert_eq!(
+            mask_sensitive(&engine),
+            "GET http://127.0.0.1:41234/ace/getstream?id=0123...4567"
+        );
+        let download = "https://github.com/AppImage/appimagetool/releases/download/1.9.1/x";
+        assert_eq!(mask_sensitive(download), download);
+        assert_eq!(
+            mask_sensitive("open https://example.invalid/a b"),
+            "open https://<redacted> b"
+        );
+        // A truncated title hides only its own line.
+        assert_eq!(
+            mask_sensitive("{\"title\":\"cut\nnext line"),
+            "{\"title\":\"<redacted>\nnext line"
+        );
     }
 
     #[test]
