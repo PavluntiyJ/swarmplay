@@ -3,8 +3,8 @@ Version: @VERSION@
 Architecture: amd64
 Maintainer: Swarmplay Maintainers <PavluntiyJ@users.noreply.github.com>
 Installed-Size: @INSTALLED_SIZE@
-Depends: libc6, libgcc-s1, mpv
-Recommends: zenity
+Depends: libc6 (>= @GLIBC_MIN@), libgcc-s1, mpv, curl
+Recommends: zenity | kdialog, xdg-utils, wl-clipboard | xclip | xsel
 Section: video
 Priority: optional
 Homepage: https://github.com/PavluntiyJ/swarmplay

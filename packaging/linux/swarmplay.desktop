@@ -6,6 +6,7 @@ Comment=Play stream links with mpv
 Exec=swarmplay
 TryExec=swarmplay
 Icon=swarmplay
+StartupWMClass=swarmplay
 Terminal=false
 Categories=AudioVideo;Video;Player;
 Keywords=stream;live;p2p;mpv;

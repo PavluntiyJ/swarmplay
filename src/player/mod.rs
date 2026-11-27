@@ -11,6 +11,8 @@ use std::process::Command;
 pub mod flatpak;
 #[cfg(all(unix, not(target_os = "macos")))]
 pub mod install_hint;
+#[cfg(all(unix, not(target_os = "macos")))]
+pub mod launcher_bridge;
 pub mod single_window;
 pub mod window_icon;
 
@@ -98,10 +100,14 @@ pub fn resolve_mpv(exe_dir: &Path, data_dir: &Path) -> Result<MpvProgram, Player
         Err(err) if env::var_os("SWARMPLAY_MPV_BIN").is_none_or(|v| v.is_empty()) => {
             match flatpak::find(env::var_os("PATH")) {
                 Some(bin) => Ok(MpvProgram::Flatpak { flatpak: bin }),
-                None => Err(PlayerError::MpvNotFound(format!(
-                    "{err}; Flatpak {} is not installed either",
-                    flatpak::APP_ID
-                ))),
+                None => {
+                    // Keep one "mpv binary not found:" prefix (from `Display`).
+                    let PlayerError::MpvNotFound(detail) = err;
+                    Err(PlayerError::MpvNotFound(format!(
+                        "{detail}; Flatpak {} is not installed either",
+                        flatpak::APP_ID
+                    )))
+                }
             }
         }
         Err(err) => Err(err),
@@ -268,15 +274,25 @@ pub fn build_mpv_args_with_options(
         "swarmplay-status_url={safe_status},swarmplay-health_url={safe_health},swarmplay-reopen_url={safe_reopen},swarmplay-api_mode={safe_mode},swarmplay-prebuffer_ms={prebuffer_ms},swarmplay-debug={debug_val}"
     );
 
-    vec![
+    let mut args = vec![
         format!("--config-dir={}", config_dir.display()),
         "--force-window=immediate".to_owned(),
         "--title=Swarmplay".to_owned(),
         format!("--script-opts={script_opts}"),
-        "--".to_owned(),
-        safe_stream,
-    ]
+    ];
+    args.extend(WINDOW_CLASS_ARGS.iter().map(|a| (*a).to_owned()));
+    args.push("--".to_owned());
+    args.push(safe_stream);
+    args
 }
+
+/// Linux: the window's Wayland app id / X11 class, so desktops show Swarmplay's icon and
+/// group the window with `swarmplay.desktop` (`StartupWMClass=swarmplay`). Not in `mpv.conf`:
+/// the Windows mpv build has no such options.
+#[cfg(target_os = "linux")]
+pub const WINDOW_CLASS_ARGS: &[&str] = &["--wayland-app-id=swarmplay", "--x11-name=swarmplay"];
+#[cfg(not(target_os = "linux"))]
+pub const WINDOW_CLASS_ARGS: &[&str] = &[];
 
 /// Arguments for a player window that waits for a link (no file to open).
 ///
@@ -284,7 +300,7 @@ pub fn build_mpv_args_with_options(
 /// Ctrl+V / dropped links through the launcher's validation. A later `--input-ipc-server`
 /// argument (single-window mode) is inserted before the trailing `--`.
 pub fn build_idle_mpv_args(config_dir: &Path, debug: bool) -> Vec<String> {
-    vec![
+    let mut args = vec![
         format!("--config-dir={}", config_dir.display()),
         "--force-window=immediate".to_owned(),
         "--idle=yes".to_owned(),
@@ -293,8 +309,10 @@ pub fn build_idle_mpv_args(config_dir: &Path, debug: bool) -> Vec<String> {
             "--script-opts=swarmplay-idle=1,swarmplay-debug={}",
             u8::from(debug)
         ),
-        "--".to_owned(),
-    ]
+    ];
+    args.extend(WINDOW_CLASS_ARGS.iter().map(|a| (*a).to_owned()));
+    args.push("--".to_owned());
+    args
 }
 
 fn sanitize_script_opt_value(raw: &str) -> String {
@@ -427,7 +445,8 @@ mod tests {
         let health_url = "http://127.0.0.1:16878/healthz";
 
         let args = build_mpv_args(cfg, stream_url, status_url, health_url, "native", 30000);
-        assert_eq!(args.len(), 6);
+        let n = WINDOW_CLASS_ARGS.len();
+        assert_eq!(args.len(), 6 + n);
         assert_eq!(args[0], format!("--config-dir={}", cfg.display()));
         assert_eq!(args[1], "--force-window=immediate");
         assert_eq!(args[2], "--title=Swarmplay");
@@ -437,8 +456,9 @@ mod tests {
                 "--script-opts=swarmplay-status_url={status_url},swarmplay-health_url={health_url},swarmplay-reopen_url={stream_url},swarmplay-api_mode=native,swarmplay-prebuffer_ms=30000,swarmplay-debug=0"
             )
         );
-        assert_eq!(args[4], "--");
-        assert_eq!(args[5], stream_url);
+        assert_eq!(&args[4..4 + n], WINDOW_CLASS_ARGS);
+        assert_eq!(args[4 + n], "--");
+        assert_eq!(args[5 + n], stream_url);
 
         // Comma inside script-opts URL is escaped so it cannot inject extra script-opts keys.
         let comma_args = build_mpv_args(

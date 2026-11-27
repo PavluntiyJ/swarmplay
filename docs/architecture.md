@@ -11,7 +11,7 @@ Swarmplay is a thin, native Rust launcher (`swarmplay` / `swarmplay.exe`) with n
 flowchart TD
     A["User clicks acestream:// link in browser"] --> B["OS invokes swarmplay <link>"]
     B --> C["Launcher validates input safety (length, chars, scheme; no shell)"]
-    C -->|Invalid| C1["Native error dialog (rfd) and exit"]
+    C -->|Invalid| C1["Native error dialog and exit"]
     C -->|Valid| D{"mpv available?"}
     D -->|"Windows missing"| D1["Download pinned SourceForge mpv + verify SHA-256 (temp -> atomic move)"]
     D1 -->|Error / Mismatch| D2["Error dialog with Retry button"]

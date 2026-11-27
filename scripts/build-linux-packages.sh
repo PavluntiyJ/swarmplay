@@ -143,7 +143,13 @@ build_deb() {
 
   local size
   size="$(du -sk --exclude=DEBIAN "$deb" | cut -f1)"
+  # Lowest glibc that runs both binaries: the newest GLIBC_x.y symbol version they use.
+  local glibc_min
+  glibc_min="$(grep -aoh 'GLIBC_2\.[0-9]*' "${deb}/usr/lib/swarmplay/swarmplay" \
+    "${deb}/usr/lib/swarmplay/outpace" | sed 's/^GLIBC_//' | sort -uV | tail -1)"
+  [[ -n "$glibc_min" ]] || { echo "could not read the glibc version from the binaries" >&2; exit 1; }
   sed -e "s/@VERSION@/${VERSION}/" -e "s/@INSTALLED_SIZE@/${size}/" \
+    -e "s/@GLIBC_MIN@/${glibc_min}/" \
     "${REPO_ROOT}/packaging/linux/deb/control.in" > "${deb}/DEBIAN/control"
   dpkg-deb --root-owner-group -Zxz --build "$deb" "${OUT_DIR}/swarmplay_${VERSION}_amd64.deb"
 }

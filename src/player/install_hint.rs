@@ -22,9 +22,9 @@ pub fn mpv_install_command() -> Option<&'static str> {
 /// options.
 pub fn mpv_install_hint() -> String {
     match mpv_install_command() {
-        Some(cmd) => format!("Install it with:\n\n    {cmd}\n\nthen open the link again."),
+        Some(cmd) => format!("Install it with:\n\n    {cmd}\n\nthen start Swarmplay again."),
         None => format!(
-            "Install the mpv package with your package manager, or run:\n\n    {FLATPAK_COMMAND}\n\nthen open the link again."
+            "Install the mpv package with your package manager, or run:\n\n    {FLATPAK_COMMAND}\n\nthen start Swarmplay again."
         ),
     }
 }
@@ -46,12 +46,17 @@ fn mpv_install_command_for(os_release: &str, ostree_booted: bool) -> Option<&'st
     // `ID` comes first in the file in practice, but check the family in a fixed order so a
     // derivative (`ID_LIKE`) resolves the same way regardless of line order.
     let has = |name: &str| ids.iter().any(|id| id == name);
-    if has("debian") || has("ubuntu") {
+    // SteamOS reports an Arch family, but its system is read-only: Flatpak is the way there.
+    if has("steamos") {
+        Some(FLATPAK_COMMAND)
+    } else if has("debian") || has("ubuntu") {
         Some("sudo apt update && sudo apt install mpv")
     } else if has("fedora") || has("rhel") {
         Some("sudo dnf install mpv")
     } else if has("arch") {
         Some("sudo pacman -S mpv")
+    } else if has("suse") || has("opensuse") {
+        Some("sudo zypper install mpv")
     } else {
         None
     }
@@ -66,7 +71,8 @@ mod tests {
         let apt = Some("sudo apt update && sudo apt install mpv");
         let dnf = Some("sudo dnf install mpv");
         let pacman = Some("sudo pacman -S mpv");
-        let cases: [(&str, Option<&str>); 9] = [
+        let zypper = Some("sudo zypper install mpv");
+        let cases: [(&str, Option<&str>); 11] = [
             ("NAME=\"Fedora Linux\"\nID=fedora\nVARIANT_ID=kde\n", dnf),
             ("ID=ubuntu\nID_LIKE=debian\n", apt),
             ("ID=debian\n", apt),
@@ -77,8 +83,10 @@ mod tests {
             ("ID=manjaro\nID_LIKE=arch\n", pacman),
             (
                 "ID=\"opensuse-tumbleweed\"\nID_LIKE=\"opensuse suse\"\n",
-                None,
+                zypper,
             ),
+            ("ID=\"opensuse-leap\"\nID_LIKE=\"suse opensuse\"\n", zypper),
+            ("ID=steamos\nID_LIKE=arch\n", Some(FLATPAK_COMMAND)),
         ];
         for (text, expected) in cases {
             assert_eq!(mpv_install_command_for(text, false), expected, "{text}");

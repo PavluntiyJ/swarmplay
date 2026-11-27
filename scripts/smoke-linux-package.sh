@@ -48,6 +48,7 @@ for f in /usr/lib/swarmplay/outpace /usr/lib/swarmplay/mpv-config/mpv.conf \
 done
 desktop-file-validate /usr/share/applications/swarmplay.desktop
 command -v mpv >/dev/null || fail "mpv dependency not installed"
+command -v curl >/dev/null || fail "curl dependency not installed"
 swarmplay --version
 
 export SWARMPLAY_NO_DIALOGS=1

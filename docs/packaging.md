@@ -7,8 +7,8 @@ Swarmplay produces the following release artifacts per tagged version (`vX.Y.Z`)
 | Windows x64 | `swarmplay-<ver>-windows-x64-setup.exe` (Inno Setup 7.1.1, per-user, English + Russian) | `swarmplay.exe`, `outpace.exe`, `uosc`, `mpv-config/`, notices & licenses | Downloaded from pinned SourceForge URL during install, SHA-256 verified before extraction; removed on uninstall |
 | Windows x64 | `swarmplay-<ver>-windows-x64-portable.zip` | `swarmplay.exe`, `outpace.exe`, `uosc`, `mpv-config/`, notices & licenses | Downloaded on first run into `./mpv/` with progress dialog & SHA-256 verification |
 | Linux x86_64 | `swarmplay-<ver>-x86_64.AppImage` | `swarmplay`, `outpace`, `uosc`, `mpv-config/`, `.desktop`, notices & licenses | Uses system `mpv` on `PATH` or Flatpak `io.mpv.Mpv`; prompts with distro install command if missing |
-| Linux x86_64 | `swarmplay_<ver>_amd64.deb` | `swarmplay`, `outpace`, `uosc`, `mpv-config/`, `.desktop`, notices & licenses | `Depends: mpv` |
-| Linux x86_64 | `swarmplay-<ver>-1.x86_64.rpm` | `swarmplay`, `outpace`, `uosc`, `mpv-config/`, `.desktop`, notices & licenses | `Requires: mpv` |
+| Linux x86_64 | `swarmplay_<ver>_amd64.deb` | `swarmplay`, `outpace`, `uosc`, `mpv-config/`, `.desktop`, notices & licenses | `Depends: mpv, curl` |
+| Linux x86_64 | `swarmplay-<ver>-1.x86_64.rpm` | `swarmplay`, `outpace`, `uosc`, `mpv-config/`, `.desktop`, notices & licenses | `Requires: mpv, curl` |
 | Arch Linux | AUR `swarmplay-bin` (undecided; the AppImage already runs on Arch-based distributions) | Would install the release binary / assets | `depends=('mpv')` |
 
 ## Linux Packages
@@ -32,8 +32,8 @@ bash scripts/build-linux-packages.sh --binary target/release/swarmplay --vendor 
 | `/usr/share/icons/hicolor/<N>x<N>/apps/swarmplay.png` | Icons |
 | `/usr/share/licenses/swarmplay/` | `LICENSE`, `THIRD_PARTY_NOTICES.md`, `AGPL-3.0.txt`, `LGPL-2.1.txt` |
 
-- **`.rpm`** (`packaging/linux/rpm/swarmplay.spec`): binary package from the staged tree, `Requires: mpv`, `Recommends: zenity` (native dialogs). Notices are `%license` files, so they install even with `tsflags=nodocs`. Build host needs `rpmbuild`.
-- **`.deb`** (`packaging/linux/deb/control.in`): `Depends: libc6, libgcc-s1, mpv`, `Recommends: zenity`; built with `dpkg-deb --root-owner-group`. On Fedora, build it in a Debian/Ubuntu container.
+- **`.rpm`** (`packaging/linux/rpm/swarmplay.spec`): binary package from the staged tree, `Requires: mpv, curl`, `Recommends: (zenity or kdialog), xdg-utils, (wl-clipboard or xclip or xsel)` (native dialogs). Notices are `%license` files, so they install even with `tsflags=nodocs`. Build host needs `rpmbuild`.
+- **`.deb`** (`packaging/linux/deb/control.in`): `Depends: libc6 (>= <newest GLIBC symbol of the binaries>), libgcc-s1, mpv, curl`, `Recommends: zenity | kdialog, xdg-utils, wl-clipboard | xclip | xsel`; built with `dpkg-deb --root-owner-group`. On Fedora, build it in a Debian/Ubuntu container.
 - **AppImage**: the same tree as `AppDir/usr`, `AppRun` → `usr/lib/swarmplay/swarmplay`. Built with `appimagetool` `1.9.1` and the type 2 runtime `20251108`, both pinned with SHA-256 in `third-party.toml` and fetched by `scripts/fetch-third-party.sh --appimage-tools`. The script always passes `--runtime-file`, because without it `appimagetool` downloads the runtime from a rolling tag. Link registration writes `$APPIMAGE` (the real file), not the temporary mount path.
 - **Supported distributions**: current releases only (for example Fedora 40+, Ubuntu 24.04+, Debian 13+). The launcher links only `libc` and `libgcc_s` and needs the build host's glibc (`GLIBC_2.39` when built on Ubuntu 24.04 or Fedora 45); older releases are not supported.
 - **Link handling** is not part of package installation: the packaged desktop file has no `MimeType=`. The first-run question (or `swarmplay --register`, or the player menu) writes the per-user handler; see [ADR 0007](adr/0007-linux-link-registration.md).

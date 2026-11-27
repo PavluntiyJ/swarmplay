@@ -16,8 +16,14 @@ ExclusiveArch:  x86_64
 
 Requires:       mpv
 Requires:       hicolor-icon-theme
-# Native dialogs (first-run question, errors) are drawn with zenity.
-Recommends:     zenity
+# The player script polls the local engine's status with curl.
+Requires:       curl
+# Native dialogs (first-run question, errors): zenity, or kdialog on KDE.
+Recommends:     (zenity or kdialog)
+# Opening the logs folder and the releases page.
+Recommends:     xdg-utils
+# Ctrl+V in the player with mpv older than 0.40 (no built-in clipboard).
+Recommends:     (wl-clipboard or xclip or xsel)
 
 %description
 Swarmplay is a small native launcher that opens stream links from the browser

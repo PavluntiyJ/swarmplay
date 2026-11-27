@@ -449,25 +449,36 @@ fn portable_first_run(
     }
     logger.info("Portable first run: preparing mpv and asking about link handling");
 
-    #[cfg(windows)]
+    // Before the link question: turning link handling on is pointless without a player
+    // (Windows downloads it here; elsewhere the user gets the install command).
     ensure_mpv_ready(exe_dir, paths, logger)?;
 
     if matches!(
         protocol::registration_status(),
         Ok(RegistrationStatus::NotRegistered | RegistrationStatus::Other { .. })
     ) {
-        let accepted = dialogs::ask(
+        let answer = dialogs::ask_answer(
             APP_NAME,
             REGISTER_LINKS_QUESTION,
             REGISTER_LINKS_ACCEPT,
             REGISTER_LINKS_DECLINE,
         );
-        logger.info(&format!(
-            "First-run link handling choice: accepted={accepted}"
-        ));
-        if accepted {
-            protocol::register(&protocol::handler_executable(exe_path))
-                .map_err(|e| format!("Failed to turn on link handling: {e}"))?;
+        logger.info(&format!("First-run link handling choice: {answer:?}"));
+        match answer {
+            dialogs::Answer::Accepted => {
+                protocol::register(&protocol::handler_executable(exe_path))
+                    .map_err(|e| format!("Failed to turn on link handling: {e}"))?;
+            }
+            dialogs::Answer::Declined => {}
+            // Nobody saw the question (no dialog tool or display): ask again next time
+            // instead of recording a "no" the user never gave.
+            dialogs::Answer::NoDialog => {
+                logger.warn(
+                    "No dialog could be shown (install zenity or kdialog); \
+                     link handling stays off and the question is asked again next start",
+                );
+                return Ok(());
+            }
         }
     }
 
@@ -683,6 +694,96 @@ fn wait_for_window_ipc(endpoint: &str, child: &mut std::process::Child) {
     }
 }
 
+/// Flatpak mpv: where the player script's launcher actions come back to this process (see
+/// `player::launcher_bridge`) instead of running inside the sandbox.
+#[derive(Default)]
+struct BridgePlan {
+    /// mpv's IPC endpoint to listen on.
+    endpoint: Option<String>,
+    /// A socket created only for the bridge (removed when the window closes).
+    own_socket: Option<PathBuf>,
+}
+
+/// Bridge for a running window; removes its own socket file when dropped.
+struct BridgeGuard {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    _bridge: Option<player::launcher_bridge::LauncherBridge>,
+    own_socket: Option<PathBuf>,
+}
+
+impl Drop for BridgeGuard {
+    fn drop(&mut self) {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        drop(self._bridge.take());
+        if let Some(path) = self.own_socket.take() {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+impl BridgePlan {
+    fn start(self, exe_path: &Path, logger: &Arc<Logger>) -> BridgeGuard {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let bridge = self.endpoint.map(|endpoint| {
+            player::launcher_bridge::LauncherBridge::start(
+                endpoint,
+                exe_path.to_owned(),
+                Arc::clone(logger),
+            )
+        });
+        #[cfg(not(all(unix, not(target_os = "macos"))))]
+        let _ = (exe_path, logger, self.endpoint);
+        BridgeGuard {
+            #[cfg(all(unix, not(target_os = "macos")))]
+            _bridge: bridge,
+            own_socket: self.own_socket,
+        }
+    }
+}
+
+/// Adds the bridge's IPC endpoint and script option to `args` when mpv runs in Flatpak. The
+/// single-window IPC endpoint is reused when there is one (mpv serves several clients).
+fn prepare_launcher_bridge(
+    mpv_bin: &player::MpvProgram,
+    paths: &AppPaths,
+    args: &[String],
+) -> (Vec<String>, BridgePlan) {
+    #[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(unused_mut))]
+    let mut args = args.to_vec();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if matches!(mpv_bin, player::MpvProgram::Flatpak { .. }) {
+        let mut plan = BridgePlan::default();
+        let endpoint = match args
+            .iter()
+            .find_map(|a| a.strip_prefix("--input-ipc-server="))
+        {
+            Some(existing) => existing.to_owned(),
+            None => {
+                // In the data directory: private (0700) and shared with the sandbox.
+                let path = paths.data_dir.join(format!(
+                    "bridge-{}.sock",
+                    &swarmplay::private_fs::random_tag()[..16]
+                ));
+                let endpoint = path.to_string_lossy().into_owned();
+                single_window::insert_before_separator(
+                    &mut args,
+                    single_window::ipc_server_arg(&endpoint),
+                );
+                plan.own_socket = Some(path);
+                endpoint
+            }
+        };
+        single_window::insert_before_separator(
+            &mut args,
+            player::launcher_bridge::SCRIPT_OPT_ARG.to_owned(),
+        );
+        plan.endpoint = Some(endpoint);
+        return (args, plan);
+    }
+    let _ = (mpv_bin, paths);
+    (args, BridgePlan::default())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_player_window(
     mpv_bin: &player::MpvProgram,
@@ -695,6 +796,7 @@ fn run_player_window(
     status_url: Option<&str>,
     start_lock: Option<WindowStartLock>,
 ) -> Result<(), String> {
+    let (args, bridge) = prepare_launcher_bridge(mpv_bin, paths, args);
     logger.debug(&format!("mpv args: {}", args.join(" ")));
     let mpv_logger = Arc::new(
         Logger::new_named(&paths.logs_dir, "mpv.log")
@@ -713,7 +815,7 @@ fn run_player_window(
     // No orphan mpv if the launcher crashes or is killed (called on the main thread).
     engine::process::terminate_with_parent(&mut cmd);
     let mut child = cmd
-        .args(args)
+        .args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -731,6 +833,7 @@ fn run_player_window(
     };
     // Swarmplay icon on mpv's window and taskbar button (Windows) while mpv runs.
     let window_icon = player::window_icon::WindowIconGuard::start(child.id());
+    let launcher_bridge = bridge.start(exe_path, logger);
 
     let mut mpv_readers = Vec::new();
     if let Some(stdout) = child.stdout.take() {
@@ -765,6 +868,7 @@ fn run_player_window(
         .map_err(|e| format!("Failed waiting for mpv exit: {e}"))?;
     drop(window_icon);
     drop(status_monitor);
+    drop(launcher_bridge);
     for reader in mpv_readers {
         let _ = reader.join();
     }

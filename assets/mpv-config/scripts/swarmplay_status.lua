@@ -20,6 +20,9 @@ local opts = {
     poll_interval_secs = 1.0,
     -- 1 = window opened without a link: wait for a pasted / dropped link.
     idle = 0,
+    -- 1 = launcher actions go to the waiting launcher over IPC (sandboxed mpv, see
+    -- src/player/launcher_bridge.rs) instead of starting SWARMPLAY_LAUNCHER here.
+    launcher_bridge = 0,
 }
 options.read_options(opts, "swarmplay")
 
@@ -35,7 +38,9 @@ local LAUNCHER = os.getenv("SWARMPLAY_LAUNCHER") or ""
 -- Set when mpv runs sandboxed (Flatpak io.mpv.Mpv). Launcher actions then run inside the
 -- sandbox, where the desktop's link handler settings are not reachable, so link handling is
 -- hidden from the menu (the first-run question and `swarmplay --register` run on the host).
-local SANDBOXED = (os.getenv("SWARMPLAY_MPV_SANDBOX") or "") ~= ""
+-- With the launcher bridge every action runs on the host, so nothing has to be hidden.
+local BRIDGE = (tonumber(opts.launcher_bridge) or 0) == 1
+local SANDBOXED = (os.getenv("SWARMPLAY_MPV_SANDBOX") or "") ~= "" and not BRIDGE
 local APP_VERSION = os.getenv("SWARMPLAY_VERSION") or ""
 local UI_LANG = (os.getenv("SWARMPLAY_UI_LANG") == "ru") and "ru" or "en"
 
@@ -183,11 +188,20 @@ local function get_reopen_url()
     return mp.get_property("path") or ""
 end
 
+-- ASS has no escape for `\`: like mpv's own OSC, a zero-width no-break space (U+FEFF) after
+-- it keeps `\N`, `\an` and similar sequences in the text from being read as tags.
 local function ass_escape(text)
-    return tostring(text)
-        :gsub("\\", "\\\\")
+    local escaped = tostring(text)
+        :gsub("\\", "\\\239\187\191")
         :gsub("{", "\\{")
         :gsub("}", "\\}")
+    return escaped
+end
+
+-- Escaped text with line breaks as `\N`. A raw newline would start a new ASS event without
+-- the position tags (and show up at the bottom of the window).
+local function to_ass(text)
+    return (ass_escape(text):gsub("\r?\n", "\\N"))
 end
 
 local function clear_overlay()
@@ -204,7 +218,7 @@ local function show_status(text, is_error)
         clear_overlay()
         return
     end
-    local escaped = ass_escape(text)
+    local escaped = to_ass(text)
     if is_error then
         local button_ass = ""
         if state == "failed" then
@@ -747,7 +761,7 @@ local function check_stall()
         waiting_since = stall_started
         overlay.data = string.format(
             "{\\an7\\pos(32,28)\\fs24\\bord2\\shad1\\c&HFFFFFF&\\3c&H101010&}%s",
-            ass_escape(waiting_text())
+            to_ass(waiting_text())
         )
         overlay:update()
     end
@@ -823,9 +837,6 @@ local MAX_LINK_LEN = 4096
 local notice_timer = nil
 local link_state = nil
 
-local function to_ass(text)
-    return (ass_escape(text):gsub("\r?\n", "\\N"))
-end
 
 local function show_center(text, is_error)
     if shutting_down then
@@ -874,7 +885,81 @@ local function launcher_command(args)
     return cmd
 end
 
+-- Launcher bridge (BRIDGE): requests by id, answered by the launcher with
+-- `script-message-to swarmplay_status swarmplay-launcher-reply <id> <1|0> <stdout>`.
+local bridge_pending = {}
+local bridge_next_id = 0
+local BRIDGE_TIMEOUT_SECS = 20
+
+local function launcher_available()
+    return BRIDGE or LAUNCHER ~= ""
+end
+
+mp.register_script_message("swarmplay-launcher-reply", function(id, ok, out)
+    local pending = bridge_pending[id]
+    if not pending then
+        return
+    end
+    bridge_pending[id] = nil
+    pending.timer:kill()
+    pending.callback(ok == "1", (out or ""):gsub("\r", ""):gsub("%s+$", ""))
+end)
+
+-- Requests wait until the launcher has connected (it sets this property), so none is lost.
+local bridge_ready = false
+local bridge_queue = {}
+
+local function send_bridge_command(cmd)
+    -- `unpack` is global in Lua 5.1 / LuaJIT, `table.unpack` in later versions.
+    local unpack_args = table.unpack or unpack
+    mp.commandv(unpack_args(cmd))
+end
+
+if BRIDGE then
+    mp.observe_property("user-data/swarmplay/bridge_ready", "bool", function(_, ready)
+        if ready and not bridge_ready then
+            bridge_ready = true
+            local queued = bridge_queue
+            bridge_queue = {}
+            for _, cmd in ipairs(queued) do
+                send_bridge_command(cmd)
+            end
+        end
+    end)
+end
+
+local function bridge_request(mode, args, callback)
+    bridge_next_id = bridge_next_id + 1
+    local id = tostring(bridge_next_id)
+    if callback then
+        bridge_pending[id] = {
+            callback = callback,
+            -- The launcher should always answer; never leave the action hanging.
+            timer = mp.add_timeout(BRIDGE_TIMEOUT_SECS, function()
+                local pending = bridge_pending[id]
+                bridge_pending[id] = nil
+                if pending then
+                    pending.callback(false, "")
+                end
+            end),
+        }
+    end
+    local cmd = { "script-message", "swarmplay-launcher-request", id, mode }
+    for _, arg in ipairs(args) do
+        cmd[#cmd + 1] = arg
+    end
+    if bridge_ready then
+        send_bridge_command(cmd)
+    else
+        bridge_queue[#bridge_queue + 1] = cmd
+    end
+end
+
 local function run_launcher(args, callback)
+    if BRIDGE then
+        bridge_request("run", args, callback)
+        return
+    end
     if LAUNCHER == "" then
         callback(false, "")
         return
@@ -892,6 +977,10 @@ local function run_launcher(args, callback)
 end
 
 local function start_launcher_detached(args)
+    if BRIDGE then
+        bridge_request("detach", args, nil)
+        return
+    end
     if LAUNCHER == "" then
         return
     end
@@ -919,7 +1008,7 @@ local function submit_link(raw, resume_url)
         -- Let the launcher report "too long" without passing an unbounded argument.
         link = link:sub(1, MAX_LINK_LEN + 1)
     end
-    if LAUNCHER == "" then
+    if not launcher_available() then
         show_notice(tr("no_launcher"), true)
         return
     end
@@ -942,13 +1031,62 @@ local function submit_link(raw, resume_url)
     end)
 end
 
+-- Clipboard tools for mpv builds without `clipboard/text` (before 0.40, or 0.40 on X11):
+-- tried in this order, the first one that runs and prints text wins.
+local CLIPBOARD_COMMANDS = {
+    { "wl-paste", "--no-newline", "--type", "text" },
+    { "xclip", "-o", "-selection", "clipboard" },
+    { "xsel", "--output", "--clipboard" },
+}
+-- A link is at most 4 KiB (`MAX_INPUT_LEN` in the launcher); more is not a link anyway.
+local CLIPBOARD_MAX_BYTES = 8192
+
+local function read_clipboard_with_tools(callback, index)
+    index = index or 1
+    local cmd = CLIPBOARD_COMMANDS[index]
+    if not cmd then
+        callback(nil)
+        return
+    end
+    mp.command_native_async({
+        name = "subprocess",
+        args = cmd,
+        playback_only = false,
+        capture_stdout = true,
+        capture_stderr = true,
+        capture_size = CLIPBOARD_MAX_BYTES,
+    }, function(success, result, _err)
+        local text = success and result and result.status == 0 and result.stdout or nil
+        if text and text ~= "" then
+            callback(text)
+        else
+            read_clipboard_with_tools(callback, index + 1)
+        end
+    end)
+end
+
 local function paste_link()
     local ok, text = pcall(mp.get_property, "clipboard/text")
-    if not ok or text == nil or text == "" then
+    if ok and text ~= nil then
+        if text == "" then
+            show_notice(tr("paste_empty"), true)
+        else
+            submit_link(text, nil)
+        end
+        return
+    end
+    -- No clipboard property in this mpv build (Windows builds always have it).
+    if package.config:sub(1, 1) == "\\" then
         show_notice(tr("paste_empty"), true)
         return
     end
-    submit_link(text, nil)
+    read_clipboard_with_tools(function(tool_text)
+        if tool_text == nil then
+            show_notice(tr("paste_empty"), true)
+        else
+            submit_link(tool_text, nil)
+        end
+    end)
 end
 
 -- `http://127.0.0.1:<port>/...` only: the port must be followed directly by the path, so

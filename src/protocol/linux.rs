@@ -20,6 +20,10 @@ use std::path::{Path, PathBuf};
 
 use super::{ProtocolError, RegistrationStatus};
 
+/// Icon written for portable copies, same file the packages install into hicolor.
+const ICON_PNG: &[u8] = include_bytes!("../../assets/icon/png/swarmplay-256.png");
+const ICON_SUBPATH: &str = "icons/hicolor/256x256/apps/swarmplay.png";
+
 /// MIME type that desktops use for the `acestream:` URI scheme.
 pub const SCHEME_MIME_TYPE: &str = "x-scheme-handler/acestream";
 /// Desktop file id Swarmplay registers.
@@ -107,6 +111,18 @@ impl XdgDirs {
             data_dirs: list("XDG_DATA_DIRS", "/usr/local/share:/usr/share"),
             desktops,
         })
+    }
+
+    /// `$XDG_DATA_HOME/icons/hicolor/256x256/apps/swarmplay.png`.
+    pub fn user_icon_file(&self) -> PathBuf {
+        self.data_home.join(ICON_SUBPATH)
+    }
+
+    /// Whether an installed package already provides the icon in a system data directory.
+    fn system_has_icon(&self) -> bool {
+        self.data_dirs
+            .iter()
+            .any(|dir| dir.join(ICON_SUBPATH).is_file())
     }
 
     /// `$XDG_DATA_HOME/applications/swarmplay.desktop`.
@@ -238,6 +254,11 @@ pub fn register_in(dirs: &XdgDirs, exe_path: &Path) -> Result<(), ProtocolError>
         desktop_entry_contents(&exec_program).as_bytes(),
     )?;
 
+    // A portable copy (AppImage, `.tar.gz`) has no package that installs `Icon=swarmplay`.
+    if !dirs.system_has_icon() {
+        write_atomic(&dirs.user_icon_file(), ICON_PNG)?;
+    }
+
     edit_mimeapps(&dirs.user_mimeapps(), true, |file| {
         file.set(DEFAULT_GROUP, SCHEME_MIME_TYPE, &format!("{DESKTOP_ID};"));
         let mut added = split_list(&file.get(ADDED_GROUP, SCHEME_MIME_TYPE).unwrap_or_default());
@@ -296,7 +317,24 @@ pub fn unregister_in(dirs: &XdgDirs) -> Result<(), ProtocolError> {
             Err(err) => return Err(ProtocolError::Io(err)),
         }
     }
+    // Only the icon this version wrote (same bytes); anything else is left alone.
+    let icon = dirs.user_icon_file();
+    if read_bytes_optional(&icon)?.is_some_and(|bytes| bytes == ICON_PNG) {
+        match fs::remove_file(&icon) {
+            Ok(()) => {}
+            Err(err) if err.kind() == ErrorKind::NotFound => {}
+            Err(err) => return Err(ProtocolError::Io(err)),
+        }
+    }
     Ok(())
+}
+
+fn read_bytes_optional(path: &Path) -> Result<Option<Vec<u8>>, ProtocolError> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(ProtocolError::Io(err)),
+    }
 }
 
 /// Desktop entry written for the managed handler. It stays visible in the application menu
@@ -311,6 +349,7 @@ fn desktop_entry_contents(exec_program: &str) -> String {
          Exec={exec_program} %u\n\
          TryExec={try_exec}\n\
          Icon=swarmplay\n\
+         StartupWMClass=swarmplay\n\
          Terminal=false\n\
          Categories=AudioVideo;Video;Player;\n\
          MimeType={SCHEME_MIME_TYPE};\n\
@@ -598,6 +637,33 @@ mod tests {
     }
 
     const EXE: &str = "/opt/Swarm Play/swarmplay";
+
+    #[test]
+    fn portable_registration_installs_and_removes_its_icon() {
+        let xdg = TempXdg::new(&[]);
+        register_in(&xdg.dirs, Path::new(EXE)).unwrap();
+        let icon = xdg.dirs.user_icon_file();
+        assert_eq!(fs::read(&icon).unwrap(), ICON_PNG);
+        assert!(
+            xdg.read("data/applications/swarmplay.desktop")
+                .contains("\nStartupWMClass=swarmplay\n")
+        );
+        unregister_in(&xdg.dirs).unwrap();
+        assert!(!icon.exists());
+
+        // A package already ships the icon: nothing is written to the user's data directory.
+        let packaged = TempXdg::new(&[]);
+        packaged.write(&format!("usr-share/{ICON_SUBPATH}"), "png");
+        register_in(&packaged.dirs, Path::new(EXE)).unwrap();
+        assert!(!packaged.dirs.user_icon_file().exists());
+
+        // A different icon the user put there is not removed.
+        let custom = TempXdg::new(&[]);
+        register_in(&custom.dirs, Path::new(EXE)).unwrap();
+        fs::write(custom.dirs.user_icon_file(), b"custom").unwrap();
+        unregister_in(&custom.dirs).unwrap();
+        assert!(custom.dirs.user_icon_file().exists());
+    }
 
     #[test]
     fn empty_environment_is_not_registered() {

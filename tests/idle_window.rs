@@ -144,3 +144,39 @@ fn pasted_invalid_text_shows_error_and_window_stays_open() {
         h.diagnostics()
     );
 }
+
+/// Audit F-09: with Flatpak `io.mpv.Mpv`, a pasted link is checked and opened by the launcher
+/// on the host (launcher bridge over mpv IPC), never by a launcher started inside the sandbox.
+#[cfg(target_os = "linux")]
+#[test]
+fn flatpak_paste_runs_the_launcher_on_the_host() {
+    let Some(mut h) = Harness::new_flatpak("idle-flatpak-paste", false) else {
+        return;
+    };
+    let first = h.launch_args(&[]);
+    assert!(
+        h.wait_for_mpv_log(IDLE_MARKER, Duration::from_secs(60)),
+        "Flatpak waiting window did not open\n{}",
+        h.diagnostics()
+    );
+    let link = format!("acestream://{ID}");
+    h.send_ipc(&[
+        "script-message-to",
+        "swarmplay_status",
+        "swarmplay-submit-link",
+        &link,
+    ]);
+    assert!(
+        h.wait_for_request(&format!("GET /streams/ace/{ID}"), Duration::from_secs(60)),
+        "pasted link did not start playback in the Flatpak window\n{}",
+        h.diagnostics()
+    );
+    let log = h.swarmplay_log();
+    assert!(
+        log.contains("Player action on the host: run --check-link")
+            && log.contains("Player action on the host: detach acestream://"),
+        "paste did not go through the launcher bridge\n{}",
+        h.diagnostics()
+    );
+    assert!(h.is_running(first), "window closed after paste");
+}
