@@ -36,6 +36,14 @@ fn serve() {
         return;
     };
 
+    match env::var("SWARMPLAY_FAKE_OUTPACE_MODE").ok().as_deref() {
+        Some("hang") => loop {
+            thread::sleep(Duration::from_secs(1));
+        },
+        Some("exit") => std::process::exit(42),
+        _ => {}
+    }
+
     let addr: SocketAddr = bind.parse().expect("valid OUTPACE_BIND socket addr");
     let listener = TcpListener::bind(addr).expect("bind fake outpace serve listener");
 
@@ -131,6 +139,7 @@ fn supervisor_lifecycle_with_concurrent_sessions_and_grace_period() {
                 outpace_bin: Some(current_exe),
                 startup_timeout: Duration::from_secs(10),
                 poll_interval: Duration::from_millis(100),
+                ..SupervisorOptions::default()
             },
         )
     });
@@ -309,13 +318,12 @@ fn managed_child_prevents_orphan_process_on_drop() {
 }
 
 #[test]
-fn supervisor_reports_startup_timeout_when_binary_never_serves_healthz() {
-    let root = unique_temp_dir("startup-timeout");
+fn supervisor_reports_io_error_when_binary_is_missing() {
+    let root = unique_temp_dir("missing-binary");
     let paths = AppPaths::from_dirs(root.join("data"), root.join("config"));
     paths.ensure_dirs().expect("create test dirs");
     let logger = Logger::new(&paths.logs_dir).expect("create logger");
 
-    // Pick a port that stays closed because `current_exe` invoked with an unknown filter exits 0 immediately.
     let port = select_loopback_port(0).expect("select port");
     let config = AppConfig {
         grace_period_secs: 1,
@@ -332,10 +340,93 @@ fn supervisor_reports_startup_timeout_when_binary_never_serves_healthz() {
             outpace_bin: Some(root.join("nonexistent-outpace")),
             startup_timeout: Duration::from_secs(1),
             poll_interval: Duration::from_millis(50),
+            ..SupervisorOptions::default()
         },
     )
     .expect_err("missing binary must error");
     assert!(matches!(err, EngineError::Io { .. }));
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn supervisor_reports_startup_timeout_when_binary_never_serves_healthz() {
+    let root = unique_temp_dir("startup-timeout");
+    let paths = AppPaths::from_dirs(root.join("data"), root.join("config"));
+    paths.ensure_dirs().expect("create test dirs");
+    let logger = Logger::new(&paths.logs_dir).expect("create logger");
+
+    let port = select_loopback_port(0).expect("select port");
+    let config = AppConfig {
+        grace_period_secs: 1,
+        ..AppConfig::default()
+    };
+    let current_exe = env::current_exe().expect("current test binary");
+
+    let err = run_supervisor_with_options(
+        port,
+        &paths,
+        &config,
+        &logger,
+        SupervisorOptions {
+            outpace_bin: Some(current_exe),
+            startup_timeout: Duration::from_millis(600),
+            poll_interval: Duration::from_millis(50),
+            extra_env: vec![("SWARMPLAY_FAKE_OUTPACE_MODE".into(), "hang".into())],
+        },
+    )
+    .expect_err("hanging binary must time out");
+    assert!(
+        matches!(err, EngineError::StartupTimeout { port: p, .. } if p == port),
+        "expected StartupTimeout for port {port}, got {err:?}"
+    );
+    assert!(
+        !paths.engine_state_file.exists(),
+        "engine.json must not remain after startup timeout"
+    );
+    assert!(
+        TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok(),
+        "port {port} must be free after supervisor stops hanging child"
+    );
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn supervisor_reports_premature_exit_when_binary_exits_early() {
+    let root = unique_temp_dir("premature-exit");
+    let paths = AppPaths::from_dirs(root.join("data"), root.join("config"));
+    paths.ensure_dirs().expect("create test dirs");
+    let logger = Logger::new(&paths.logs_dir).expect("create logger");
+
+    let port = select_loopback_port(0).expect("select port");
+    let config = AppConfig {
+        grace_period_secs: 1,
+        ..AppConfig::default()
+    };
+    let current_exe = env::current_exe().expect("current test binary");
+
+    let err = run_supervisor_with_options(
+        port,
+        &paths,
+        &config,
+        &logger,
+        SupervisorOptions {
+            outpace_bin: Some(current_exe),
+            startup_timeout: Duration::from_secs(5),
+            poll_interval: Duration::from_millis(50),
+            extra_env: vec![("SWARMPLAY_FAKE_OUTPACE_MODE".into(), "exit".into())],
+        },
+    )
+    .expect_err("early-exiting binary must error");
+    assert!(
+        matches!(err, EngineError::PrematureExit { status: Some(42) }),
+        "expected PrematureExit(Some(42)), got {err:?}"
+    );
+    assert!(
+        !paths.engine_state_file.exists(),
+        "engine.json must not remain after premature exit"
+    );
 
     let _ = fs::remove_dir_all(root);
 }

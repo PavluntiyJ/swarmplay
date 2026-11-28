@@ -609,6 +609,8 @@ local function give_up(message)
     state = "failed"
     stop_polling()
     stop_stall_timer()
+    cancel_stream_requests()
+    poll_in_flight = false
     mp.msg.warn("[reconnect] gave up; showing retry prompt: " .. tostring(message))
     show_status(message .. "\n" .. tr("retry_hint"), true)
 
@@ -648,6 +650,11 @@ function manual_retry()
     if shutting_down or state ~= "failed" then
         return
     end
+    generation = generation + 1
+    cancel_stream_requests()
+    poll_in_flight = false
+    stop_stall_timer()
+    last_paused_for_cache = false
     remove_retry_bindings()
     state = "reconnecting"
     reconnect_started = mp.get_time()
@@ -749,22 +756,31 @@ local function handle_native_payload(data)
     end
 end
 
+local function handle_compat_error(err, reopen_reason)
+    local code = (type(err) == "table") and err.code or nil
+    if FATAL_CODES[code] then
+        give_up(map_error_code(code))
+        return
+    end
+    if state == "reconnecting" then
+        if reconnect_started and (mp.get_time() - reconnect_started) >= RECONNECT_TIMEOUT_SECS then
+            give_up(map_error_code(code))
+            return
+        end
+        show_status(string.format(tr("interrupted_retrying"), map_error_code(code)), false)
+        trigger_reopen(reopen_reason, false)
+        return
+    end
+    give_up(map_error_code(code))
+end
+
 local function handle_compat_payload(data)
     if type(data) ~= "table" then
         return
     end
 
     if data.error ~= nil then
-        local code = nil
-        if type(data.error) == "table" then
-            code = data.error.code
-        end
-        if state == "reconnecting" then
-            show_status(string.format(tr("interrupted_retrying"), map_error_code(code)), false)
-            trigger_reopen("compat error", false)
-            return
-        end
-        give_up(map_error_code(code))
+        handle_compat_error(data.error, "compat error")
         return
     end
 
@@ -777,17 +793,17 @@ local function handle_compat_payload(data)
     end
 
     if resp.error ~= nil then
-        local code = nil
-        if type(resp.error) == "table" then
-            code = resp.error.code
-        end
-        give_up(map_error_code(code))
+        handle_compat_error(resp.error, "compat resp error")
         return
     end
 
     local status = resp.status
     if status == "err" or status == "failed" then
         if state == "reconnecting" then
+            if reconnect_started and (mp.get_time() - reconnect_started) >= RECONNECT_TIMEOUT_SECS then
+                give_up(tr("err_engine_stream"))
+                return
+            end
             trigger_reopen("compat status failed", false)
             return
         end
@@ -872,17 +888,21 @@ function poll_status()
     poll_in_flight = true
     local poll_generation = generation
     http_get_async(opts.status_url, function(http_code, body)
-        -- A late answer for a previous stream must not clear the new stream's in-flight flag.
-        if poll_generation == generation then
-            poll_in_flight = false
-        end
         if shutting_down or state == "failed" or poll_generation ~= generation then
+            -- A late answer for a previous stream must not clear the new stream's in-flight flag.
+            if poll_generation == generation then
+                poll_in_flight = false
+            end
             return
         end
 
         if not http_code then
             if state == "connecting" and not engine_healthy and opts.health_url and opts.health_url ~= "" then
+                -- Keep poll_in_flight = true until the nested health probe finishes.
                 http_get_async(opts.health_url, function(h_code, _h_body)
+                    if poll_generation == generation then
+                        poll_in_flight = false
+                    end
                     if shutting_down or state ~= "connecting" or poll_generation ~= generation then
                         return
                     end
@@ -895,10 +915,12 @@ function poll_status()
                 end)
                 return
             end
+            poll_in_flight = false
             check_startup_or_reconnect_timeout()
             return
         end
 
+        poll_in_flight = false
         engine_healthy = true
 
         if http_code == 404 then
@@ -967,6 +989,8 @@ local function mark_playing()
     state = "playing"
     reconnect_started = nil
     waiting_since = nil
+    stop_stall_timer()
+    last_paused_for_cache = false
     remove_retry_bindings()
     clear_overlay()
     if was_reconnecting then

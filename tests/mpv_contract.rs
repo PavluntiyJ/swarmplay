@@ -900,3 +900,462 @@ fn status_polls_go_through_the_launcher_relay_not_curl() {
         "Lua error:\n{stdout}\n{stderr}"
     );
 }
+
+fn assert_no_lua_errors(text: &str) {
+    let lower = text.to_ascii_lowercase();
+    for forbidden in [
+        "stack traceback",
+        "attempt to",
+        "error loading",
+        "lua error",
+    ] {
+        assert!(
+            !lower.contains(forbidden),
+            "mpv log contained `{forbidden}`:\n{text}"
+        );
+    }
+}
+
+fn send_ipc_keypress(endpoint: &str, key: &str) {
+    let line = format!("{{\"command\":[\"keypress\",\"{key}\"]}}\n");
+    #[cfg(windows)]
+    let mut conn = {
+        const ERROR_PIPE_BUSY: i32 = 231;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match fs::OpenOptions::new().read(true).write(true).open(endpoint) {
+                Err(err)
+                    if err.raw_os_error() == Some(ERROR_PIPE_BUSY) && Instant::now() < deadline =>
+                {
+                    thread::sleep(Duration::from_millis(50));
+                }
+                result => break result.expect("connect to mpv IPC pipe"),
+            }
+        }
+    };
+    #[cfg(unix)]
+    let mut conn =
+        std::os::unix::net::UnixStream::connect(endpoint).expect("connect to mpv IPC socket");
+    conn.write_all(line.as_bytes()).expect("write IPC keypress");
+    conn.flush().expect("flush IPC keypress");
+    thread::sleep(Duration::from_millis(200));
+}
+
+#[test]
+fn mpv_manual_retry_recovers_after_give_up() {
+    let Some(mpv_bin) = require_mpv_bin() else {
+        return;
+    };
+
+    let root = unique_temp_dir("manual-retry");
+    let _cleanup = DirCleanup(root.clone());
+    fs::create_dir_all(&root).expect("mkdir temp");
+    let log_file = root.join("mpv.log");
+
+    let ts_short = Arc::new(build_playable_synthetic_ts(15, 0));
+    let ts_long = Arc::new(build_playable_synthetic_ts(120, 15));
+    let stream_hits = Arc::new(AtomicUsize::new(0));
+    let allow_recovery = Arc::new(AtomicBool::new(false));
+    let stop = Arc::new(AtomicBool::new(false));
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind retry mock");
+    listener
+        .set_nonblocking(true)
+        .expect("non-blocking listener");
+    let addr = listener.local_addr().expect("mock addr");
+
+    let stream_path = format!("/streams/ace/{SAMPLE_HEX_ID}");
+    let status_path = format!("/streams/ace/{SAMPLE_HEX_ID}/status");
+    let stop_flag = Arc::clone(&stop);
+    let hits_srv = Arc::clone(&stream_hits);
+    let recovery_srv = Arc::clone(&allow_recovery);
+
+    let server = thread::spawn(move || {
+        while !stop_flag.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut socket, _)) => {
+                    let hits = Arc::clone(&hits_srv);
+                    let recovery = Arc::clone(&recovery_srv);
+                    let short_buf = Arc::clone(&ts_short);
+                    let long_buf = Arc::clone(&ts_long);
+                    let s_path = stream_path.clone();
+                    let st_path = status_path.clone();
+                    thread::spawn(move || {
+                        let Some(req_path) = read_http_path(&mut socket) else {
+                            return;
+                        };
+                        if req_path == s_path {
+                            let hit = hits.fetch_add(1, Ordering::SeqCst) + 1;
+                            if recovery.load(Ordering::SeqCst) {
+                                let hdr = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                    long_buf.len()
+                                );
+                                let _ = socket.write_all(hdr.as_bytes());
+                                let _ = socket.write_all(&long_buf);
+                            } else if hit == 1 {
+                                let hdr = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                    short_buf.len()
+                                );
+                                let _ = socket.write_all(hdr.as_bytes());
+                                let _ = socket.write_all(&short_buf);
+                            } else {
+                                let _ = socket.write_all(
+                                    b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                                );
+                            }
+                        } else if req_path == st_path {
+                            let (phase, peers, buffer_ms) = if recovery.load(Ordering::SeqCst) {
+                                ("playing", 2, 5000)
+                            } else {
+                                ("connecting", 0, 0)
+                            };
+                            let body = format!(
+                                r#"{{"network":"ace","id":"cid:{SAMPLE_HEX_ID}","phase":"{phase}","error":null,"clients":1,"peers":{peers},"buffer_ms":{buffer_ms}}}"#
+                            );
+                            let hdr = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                body.len(),
+                                body
+                            );
+                            let _ = socket.write_all(hdr.as_bytes());
+                        } else if req_path == "/healthz" {
+                            let _ = socket.write_all(
+                                b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                            );
+                        }
+                        let _ = socket.flush();
+                    });
+                }
+                Err(err) if err.kind() == ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let config_dir = resolve_mpv_config_dir(&PathBuf::from(".")).expect("assets/mpv-config");
+    let stream_url = format!("http://{addr}/streams/ace/{SAMPLE_HEX_ID}");
+    let status_url = format!("http://{addr}/streams/ace/{SAMPLE_HEX_ID}/status");
+    let health_url = format!("http://{addr}/healthz");
+    let endpoint = swarmplay::player::single_window::private_ipc_endpoint(&root, &|_| {})
+        .expect("ipc endpoint");
+    let script_opts = format!(
+        "swarmplay-status_url={status_url},swarmplay-health_url={health_url},swarmplay-reopen_url={stream_url},swarmplay-api_mode=native,swarmplay-prebuffer_ms=30000,swarmplay-poll_interval_secs=0.2,swarmplay-retry_interval_secs=0.3,swarmplay-reconnect_timeout_secs=1.2"
+    );
+
+    let mut cmd = Command::new(&mpv_bin);
+    cmd.arg(format!("--config-dir={}", config_dir.display()))
+        .arg("--vo=null")
+        .arg("--ao=null")
+        .arg("--force-window=no")
+        .arg("--stream-lavf-o=reconnect=0")
+        .arg(swarmplay::player::single_window::ipc_server_arg(&endpoint))
+        .arg(format!("--log-file={}", log_file.display()))
+        .arg("--msg-level=all=warn,swarmplay_status=info,uosc=warn")
+        .arg(format!("--script-opts={script_opts}"))
+        .arg("--")
+        .arg(&stream_url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+    let mut child = ManagedChild::spawn(&mut cmd).expect("spawn mpv");
+
+    let give_up_deadline = Instant::now() + Duration::from_secs(10);
+    let mut gave_up = false;
+    while Instant::now() < give_up_deadline {
+        if let Ok(Some(status)) = child.try_wait() {
+            let log_text = fs::read_to_string(&log_file).unwrap_or_default();
+            panic!("mpv exited before giving up (status={status}):\n{log_text}");
+        }
+        let log_text = fs::read_to_string(&log_file).unwrap_or_default();
+        if log_text.contains("[reconnect] gave up; showing retry prompt") {
+            gave_up = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert!(gave_up, "expected mpv to enter failed retry prompt first");
+
+    allow_recovery.store(true, Ordering::SeqCst);
+    send_ipc_keypress(&endpoint, "r");
+
+    let recover_deadline = Instant::now() + Duration::from_secs(10);
+    let mut recovered = false;
+    while Instant::now() < recover_deadline {
+        if let Ok(Some(status)) = child.try_wait() {
+            let log_text = fs::read_to_string(&log_file).unwrap_or_default();
+            panic!("mpv exited during manual retry (status={status}):\n{log_text}");
+        }
+        let log_text = fs::read_to_string(&log_file).unwrap_or_default();
+        if log_text.contains("[reconnect] stream resumed cleanly") {
+            recovered = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+
+    child.stop_gracefully();
+    stop.store(true, Ordering::Relaxed);
+    let _ = server.join();
+
+    let log_text = fs::read_to_string(&log_file).unwrap_or_default();
+    assert_no_lua_errors(&log_text);
+    assert!(
+        recovered,
+        "expected manual retry (`r`) to resume stream cleanly:\n{log_text}"
+    );
+}
+
+#[test]
+fn mpv_compat_fatal_and_timeout_behave_cleanly() {
+    let Some(mpv_bin) = require_mpv_bin() else {
+        return;
+    };
+
+    // Sub-case A: fatal compat `resp.error` (`protected`) gives up immediately without looping.
+    {
+        let root = unique_temp_dir("compat-fatal");
+        let _cleanup = DirCleanup(root.clone());
+        fs::create_dir_all(&root).expect("mkdir temp");
+        let log_file = root.join("mpv.log");
+
+        let stream_hits = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind compat fatal mock");
+        listener
+            .set_nonblocking(true)
+            .expect("non-blocking listener");
+        let addr = listener.local_addr().expect("mock addr");
+
+        let stream_path = format!("/ace/getstream?id={SAMPLE_HEX_ID}");
+        let stat_path = format!("/ace/stat/{SAMPLE_HEX_ID}");
+        let stop_flag = Arc::clone(&stop);
+        let hits_srv = Arc::clone(&stream_hits);
+
+        let server = thread::spawn(move || {
+            while !stop_flag.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut socket, _)) => {
+                        let hits = Arc::clone(&hits_srv);
+                        let s_path = stream_path.clone();
+                        let st_path = stat_path.clone();
+                        thread::spawn(move || {
+                            let Some(req_path) = read_http_path(&mut socket) else {
+                                return;
+                            };
+                            if req_path == s_path {
+                                hits.fetch_add(1, Ordering::SeqCst);
+                                let _ = socket.write_all(
+                                    b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                                );
+                            } else if req_path == st_path {
+                                let body = r#"{"response":{"status":"dl","error":{"code":"protected"}},"error":null}"#;
+                                let hdr = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                                    body.len()
+                                );
+                                let _ = socket.write_all(hdr.as_bytes());
+                            } else if req_path == "/healthz" {
+                                let _ = socket.write_all(
+                                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                                );
+                            }
+                            let _ = socket.flush();
+                        });
+                    }
+                    Err(err) if err.kind() == ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let config_dir = resolve_mpv_config_dir(&PathBuf::from(".")).expect("assets/mpv-config");
+        let stream_url = format!("http://{addr}/ace/getstream?id={SAMPLE_HEX_ID}");
+        let status_url = format!("http://{addr}/ace/stat/{SAMPLE_HEX_ID}");
+        let health_url = format!("http://{addr}/healthz");
+        let script_opts = format!(
+            "swarmplay-status_url={status_url},swarmplay-health_url={health_url},swarmplay-reopen_url={stream_url},swarmplay-api_mode=compat,swarmplay-prebuffer_ms=30000,swarmplay-poll_interval_secs=0.2,swarmplay-retry_interval_secs=0.25,swarmplay-reconnect_timeout_secs=30"
+        );
+
+        let mut cmd = Command::new(&mpv_bin);
+        cmd.arg(format!("--config-dir={}", config_dir.display()))
+            .arg("--vo=null")
+            .arg("--ao=null")
+            .arg("--force-window=no")
+            .arg("--stream-lavf-o=reconnect=0")
+            .arg(format!("--log-file={}", log_file.display()))
+            .arg("--msg-level=all=warn,swarmplay_status=info,uosc=warn")
+            .arg(format!("--script-opts={script_opts}"))
+            .arg("--")
+            .arg(&stream_url)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+
+        let mut child = ManagedChild::spawn(&mut cmd).expect("spawn mpv");
+
+        // Must give up well before the 30s reconnect_timeout_secs.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut gave_up = false;
+        while Instant::now() < deadline {
+            if let Ok(Some(status)) = child.try_wait() {
+                let log_text = fs::read_to_string(&log_file).unwrap_or_default();
+                panic!("mpv exited on fatal compat error (status={status}):\n{log_text}");
+            }
+            let log_text = fs::read_to_string(&log_file).unwrap_or_default();
+            if log_text.contains("[reconnect] gave up; showing retry prompt") {
+                gave_up = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+
+        // Wait briefly to ensure no further reopen loop occurs after give_up.
+        thread::sleep(Duration::from_millis(500));
+        let hits_after = stream_hits.load(Ordering::SeqCst);
+
+        child.stop_gracefully();
+        stop.store(true, Ordering::Relaxed);
+        let _ = server.join();
+
+        let log_text = fs::read_to_string(&log_file).unwrap_or_default();
+        assert_no_lua_errors(&log_text);
+        assert!(
+            gave_up && hits_after <= 2,
+            "expected immediate give-up without looping (hits={hits_after}):\n{log_text}"
+        );
+    }
+
+    // Sub-case B: compat `status="failed"` during reconnect gives up after reconnect_timeout_secs.
+    {
+        let root = unique_temp_dir("compat-timeout");
+        let _cleanup = DirCleanup(root.clone());
+        fs::create_dir_all(&root).expect("mkdir temp");
+        let log_file = root.join("mpv.log");
+
+        let ts_short = Arc::new(build_playable_synthetic_ts(15, 0));
+        let stream_hits = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind compat timeout mock");
+        listener
+            .set_nonblocking(true)
+            .expect("non-blocking listener");
+        let addr = listener.local_addr().expect("mock addr");
+
+        let stream_path = format!("/ace/getstream?id={SAMPLE_HEX_ID}");
+        let stat_path = format!("/ace/stat/{SAMPLE_HEX_ID}");
+        let stop_flag = Arc::clone(&stop);
+        let hits_srv = Arc::clone(&stream_hits);
+
+        let server = thread::spawn(move || {
+            while !stop_flag.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut socket, _)) => {
+                        let hits = Arc::clone(&hits_srv);
+                        let short_buf = Arc::clone(&ts_short);
+                        let s_path = stream_path.clone();
+                        let st_path = stat_path.clone();
+                        thread::spawn(move || {
+                            let Some(req_path) = read_http_path(&mut socket) else {
+                                return;
+                            };
+                            if req_path == s_path {
+                                let hit = hits.fetch_add(1, Ordering::SeqCst) + 1;
+                                if hit == 1 {
+                                    let hdr = format!(
+                                        "HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                        short_buf.len()
+                                    );
+                                    let _ = socket.write_all(hdr.as_bytes());
+                                    let _ = socket.write_all(&short_buf);
+                                } else {
+                                    let _ = socket.write_all(
+                                        b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                                    );
+                                }
+                            } else if req_path == st_path {
+                                let body = if hits.load(Ordering::SeqCst) >= 2 {
+                                    r#"{"response":{"status":"failed","error":null},"error":null}"#
+                                } else {
+                                    r#"{"response":{"status":"dl","peers":2,"speed_down":100},"error":null}"#
+                                };
+                                let hdr = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                                    body.len()
+                                );
+                                let _ = socket.write_all(hdr.as_bytes());
+                            } else if req_path == "/healthz" {
+                                let _ = socket.write_all(
+                                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                                );
+                            }
+                            let _ = socket.flush();
+                        });
+                    }
+                    Err(err) if err.kind() == ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let config_dir = resolve_mpv_config_dir(&PathBuf::from(".")).expect("assets/mpv-config");
+        let stream_url = format!("http://{addr}/ace/getstream?id={SAMPLE_HEX_ID}");
+        let status_url = format!("http://{addr}/ace/stat/{SAMPLE_HEX_ID}");
+        let health_url = format!("http://{addr}/healthz");
+        let script_opts = format!(
+            "swarmplay-status_url={status_url},swarmplay-health_url={health_url},swarmplay-reopen_url={stream_url},swarmplay-api_mode=compat,swarmplay-prebuffer_ms=30000,swarmplay-poll_interval_secs=0.2,swarmplay-retry_interval_secs=0.25,swarmplay-reconnect_timeout_secs=1.2"
+        );
+
+        let mut cmd = Command::new(&mpv_bin);
+        cmd.arg(format!("--config-dir={}", config_dir.display()))
+            .arg("--vo=null")
+            .arg("--ao=null")
+            .arg("--force-window=no")
+            .arg("--stream-lavf-o=reconnect=0")
+            .arg(format!("--log-file={}", log_file.display()))
+            .arg("--msg-level=all=warn,swarmplay_status=info,uosc=warn")
+            .arg(format!("--script-opts={script_opts}"))
+            .arg("--")
+            .arg(&stream_url)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+
+        let mut child = ManagedChild::spawn(&mut cmd).expect("spawn mpv");
+
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let mut gave_up = false;
+        while Instant::now() < deadline {
+            if let Ok(Some(status)) = child.try_wait() {
+                let log_text = fs::read_to_string(&log_file).unwrap_or_default();
+                panic!("mpv exited on compat reconnect timeout (status={status}):\n{log_text}");
+            }
+            let log_text = fs::read_to_string(&log_file).unwrap_or_default();
+            if log_text.contains("[reconnect] gave up; showing retry prompt") {
+                gave_up = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+
+        child.stop_gracefully();
+        stop.store(true, Ordering::Relaxed);
+        let _ = server.join();
+
+        let log_text = fs::read_to_string(&log_file).unwrap_or_default();
+        assert_no_lua_errors(&log_text);
+        assert!(
+            gave_up && stream_hits.load(Ordering::SeqCst) >= 2,
+            "expected compat status=\"failed\" during reconnect to give up after timeout (hits={}):\n{log_text}",
+            stream_hits.load(Ordering::SeqCst)
+        );
+    }
+}

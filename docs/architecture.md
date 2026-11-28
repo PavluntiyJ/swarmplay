@@ -1,8 +1,8 @@
 # Swarmplay Architecture
 
-Swarmplay is a thin, native Rust launcher (`swarmplay` / `swarmplay.exe`) with no embedded browser, webview, or custom video renderer. It connects `acestream://` links from a browser or command line to two external processes:
+Swarmplay is a thin, native Rust launcher (`swarmplay` / `swarmplay.exe`) with no embedded browser, webview, or custom video renderer. It connects `acestream://` links and local `.acelive` files from a browser, file manager, drag-and-drop, or command line to two external processes:
 
-1. **Outpace engine (`outpace serve`)**: unmodified upstream engine (the official release binary on Linux; on Windows built from the unmodified pinned source with a static C runtime, see `THIRD_PARTY_NOTICES.md`) handling P2P swarm discovery, piece verification, and local loopback HTTP delivery.
+1. **Outpace engine (`outpace serve`)**: unmodified upstream engine (the official release binary on Linux; on Windows built from the unmodified pinned source with a static C runtime, see `THIRD_PARTY_NOTICES.md`) handling P2P swarm discovery, piece verification, and local loopback HTTP delivery. Link and URL inputs share a supervised engine instance; local `.acelive` files route through an ephemeral `LocalTransportServer` on `127.0.0.1` paired with an isolated per-session `outpace` instance (`OUTPACE_ALLOW_NON_GLOBAL_TRANSPORT=1`), leaving the shared engine strictly protected against non-global transport URLs.
 2. **mpv + uosc + Lua status overlay**: handles the entire video window, playback controls, and live connection/buffering status OSD.
 
 ## End-to-End User Journey

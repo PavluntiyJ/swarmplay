@@ -58,3 +58,13 @@ SourceForge does not have a built-in Renovate datasource. Rather than maintainin
 - [ ] Full CI suite passes on `main` (Windows + Linux + Fedora RPM container + `cargo-deny` + hygiene).
 - [ ] Maintainer confirmed one live public stream manually.
 - [ ] Draft release inspected (`SHA256SUMS`, artifacts, `outpace` + `uosc` source archives attached, plus `type2-runtime` + `fuse-3.15.0.tar.xz` when the AppImage is attached) before explicit maintainer approval to publish.
+
+## 6. Publishing to WinGet (`PavluntiyJ.Swarmplay`)
+
+After the GitHub Release is published:
+
+1. **Download or verify the published installer checksum**: obtain `swarmplay-<ver>-windows-x64-setup.exe` (or read its digest from `SHA256SUMS` on the release).
+2. **Generate the WinGet manifests**: run `python3 scripts/generate-winget-manifests.py --installer dist/swarmplay-<ver>-windows-x64-setup.exe` (or pass `--sha256 <64-hex> --version <ver>`). Manifests are written to `build/winget/manifests/p/PavluntiyJ/Swarmplay/<ver>/`.
+3. **Validate locally on Windows**: run `winget validate --manifest build/winget/manifests/p/PavluntiyJ/Swarmplay/<ver>` and confirm all schema and installer checks pass.
+4. **Test local install (recommended)**: enable local manifests (`winget settings --enable LocalManifestFiles`) and test `winget install --manifest build/winget/manifests/p/PavluntiyJ/Swarmplay/<ver>` in Windows Sandbox or a clean profile.
+5. **Submit or update the `microsoft/winget-pkgs` PR**: copy the generated directory into a fork of `microsoft/winget-pkgs` under `manifests/p/PavluntiyJ/Swarmplay/<ver>/` and open a PR (or run `wingetcreate update PavluntiyJ.Swarmplay --version <ver> --urls https://github.com/PavluntiyJ/swarmplay/releases/download/v<ver>/swarmplay-<ver>-windows-x64-setup.exe --submit`).

@@ -86,6 +86,20 @@ mod linux_tests {
             desktop.contains(&format!("\nExec=\"{}\" %u\n", exe.display())),
             "{desktop}"
         );
+        assert!(
+            desktop.contains("\nMimeType=x-scheme-handler/acestream;application/x-acelive;\n"),
+            "{desktop}"
+        );
+        assert!(
+            env.root
+                .join("data/mime/packages/swarmplay-acelive.xml")
+                .is_file()
+        );
+        let mimeapps = fs::read_to_string(env.root.join("config/mimeapps.list")).unwrap();
+        assert!(
+            mimeapps.contains("application/x-acelive=swarmplay.desktop;"),
+            "{mimeapps}"
+        );
 
         // The desktop's own lookups must agree with Swarmplay's status.
         if let Some(gio) = env.tool("gio", &["mime", "x-scheme-handler/acestream"]) {
@@ -112,6 +126,16 @@ mod linux_tests {
             !env.root
                 .join("data/applications/swarmplay.desktop")
                 .exists()
+        );
+        assert!(
+            !env.root
+                .join("data/mime/packages/swarmplay-acelive.xml")
+                .exists()
+        );
+        let mimeapps_after = fs::read_to_string(env.root.join("config/mimeapps.list")).unwrap();
+        assert!(
+            !mimeapps_after.contains("application/x-acelive=swarmplay.desktop;"),
+            "{mimeapps_after}"
         );
         if let Some(xdg) = env.tool(
             "xdg-mime",

@@ -246,12 +246,12 @@ Swarmplay follows an **omnivorous input policy**: the launcher validates untrust
 | `http://...` or `https://...` (transport-file URL on CLI) | `http://` or `https://` scheme, safe URL chars, public host (no loopback, private or link-local address, no credentials) | Compat `GET /ace/getstream?url=<url-encoded>&format=` | Compat `stat_url` |
 | Any other `acestream:?<params>` | Safe scheme & bounded printable ASCII | Forwarded safely URL-encoded to Compat `GET /ace/getstream?<params>&format=` | Compat `stat_url` / `/streams` |
 
-### Local Transport Files (`.acelive` / `.torrent`) — Not Registered in v0.1
+### Local Transport Files (`.acelive` / `.torrent`) — `.acelive` Supported in `v0.3.0`
 
-Verified directly in `outpace-stream/outpace-engine` `v1.3.0` (`crates/ace-engine/src/cli.rs`, `transport_url.rs`, `docs/private-peer-mode.md`):
-- In public mode, `transport_url.rs` strictly accepts `http://` and `https://` URLs and explicitly rejects `file://` and local filesystem paths.
-- Local descriptor files (`local:<alias>`) work **only** in static `private-peer-mode` (`OUTPACE_PRIVATE_PEERS` + `OUTPACE_PRIVATE_DESCRIPTORS`) configured at daemon startup, and currently require Unix file semantics.
-- Therefore, Swarmplay `v0.1` does **not** register `.acelive` or `.torrent` file associations. Future support via an ephemeral loopback HTTP file server is recorded in [roadmap.md](roadmap.md).
+Verified in `outpace-stream/outpace-engine` (`crates/ace-engine/src/cli.rs`, `transport_url.rs`, `docs/private-peer-mode.md`):
+- In public mode, `transport_url.rs` accepts `http://` and `https://` URLs (and rejects `file://` and local filesystem paths). Non-global transport URLs (such as `127.0.0.1`) require `OUTPACE_ALLOW_NON_GLOBAL_TRANSPORT=1`.
+- Starting in Swarmplay `v0.3.0`, local `.acelive` files (via file manager double-click, drag-and-drop, or CLI path) are served over an ephemeral loopback `LocalTransportServer` (`127.0.0.1:<port>/<token>/stream.acelive`) to an **isolated per-session `outpace`** process spawned with `OUTPACE_ALLOW_NON_GLOBAL_TRANSPORT=1` (see [ADR 0008](adr/0008-local-acelive-files.md)). The long-lived shared `outpace` daemon never enables `OUTPACE_ALLOW_NON_GLOBAL_TRANSPORT=1`, preserving strict SSRF protection for untrusted `acestream://` and `http(s)://` inputs.
+- `.torrent` files remain unregistered and out of scope.
 
 ---
 

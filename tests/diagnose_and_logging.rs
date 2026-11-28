@@ -87,9 +87,33 @@ fn locate_outpace_for_test() -> PathBuf {
     }
 }
 
-#[test]
-fn diagnose_clean_environment_reports_ok_without_stream_ids() {
-    let root = unique_temp_dir("clean-env");
+fn locate_mpv_for_test(mpv_dir: &Path) -> PathBuf {
+    let vendor_mpv = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("vendor")
+        .join("mpv")
+        .join("mpv.exe");
+    if vendor_mpv.is_file() {
+        vendor_mpv
+    } else if cfg!(windows) {
+        panic!("vendor/mpv/mpv.exe is required for Windows --diagnose SHA-256 check");
+    } else {
+        let fake = mpv_dir.join("mpv");
+        fs::write(&fake, b"fake").expect("write fake mpv");
+        fake
+    }
+}
+
+struct CleanDiagnoseEnv {
+    root: PathBuf,
+    exe_dir: PathBuf,
+    paths: AppPaths,
+    config: AppConfig,
+    outpace_bin: PathBuf,
+    mpv_bin: PathBuf,
+}
+
+fn prepare_clean_diagnose_env(name: &str) -> CleanDiagnoseEnv {
+    let root = unique_temp_dir(name);
     let exe_dir = root.join("app");
     let mpv_dir = exe_dir.join("mpv");
     let mpv_cfg_dir = exe_dir.join("mpv-config");
@@ -103,23 +127,22 @@ fn diagnose_clean_environment_reports_ok_without_stream_ids() {
         preferred_port: 0,
         ..AppConfig::default()
     };
-
     let outpace_bin = locate_outpace_for_test();
-    let mpv_bin = {
-        let vendor_mpv = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("vendor")
-            .join("mpv")
-            .join("mpv.exe");
-        if vendor_mpv.is_file() {
-            vendor_mpv
-        } else if cfg!(windows) {
-            panic!("vendor/mpv/mpv.exe is required for Windows --diagnose SHA-256 check");
-        } else {
-            let fake = mpv_dir.join("mpv");
-            fs::write(&fake, b"fake").expect("write fake mpv");
-            fake
-        }
-    };
+    let mpv_bin = locate_mpv_for_test(&mpv_dir);
+
+    CleanDiagnoseEnv {
+        root,
+        exe_dir,
+        paths,
+        config,
+        outpace_bin,
+        mpv_bin,
+    }
+}
+
+#[test]
+fn diagnose_clean_environment_reports_ok_without_stream_ids() {
+    let env = prepare_clean_diagnose_env("clean-env");
 
     let certified =
         rcgen::generate_simple_self_signed(vec!["localhost".into(), "127.0.0.1".into()])
@@ -179,13 +202,14 @@ fn diagnose_clean_environment_reports_ok_without_stream_ids() {
     let exe_path = Path::new(env!("CARGO_BIN_EXE_swarmplay"));
     let ctx = DiagnoseContext {
         exe_path,
-        exe_dir: &exe_dir,
-        paths: &paths,
-        config: &config,
-        outpace_bin_override: Some(&outpace_bin),
-        mpv_bin_override: Some(&mpv_bin),
+        exe_dir: &env.exe_dir,
+        paths: &env.paths,
+        config: &env.config,
+        outpace_bin_override: Some(&env.outpace_bin),
+        mpv_bin_override: Some(&env.mpv_bin),
         https_probe_url_override: Some(&https_url),
         https_agent_override: Some(&https_agent),
+        skip_https_probe: false,
         #[cfg(windows)]
         hkcu_subkey_override: Some(r"Software\SwarmplayTest\DiagnoseNonExistent"),
     };
@@ -208,7 +232,39 @@ fn diagnose_clean_environment_reports_ok_without_stream_ids() {
         assert!(rendered.contains("PE deps (mpv.exe): OK"));
     }
 
-    let _ = fs::remove_dir_all(root);
+    let _ = fs::remove_dir_all(env.root);
+}
+
+#[test]
+fn diagnose_offline_mode_skips_network_probe_and_reports_ok() {
+    let env = prepare_clean_diagnose_env("offline");
+    let exe_path = Path::new(env!("CARGO_BIN_EXE_swarmplay"));
+    let ctx = DiagnoseContext {
+        exe_path,
+        exe_dir: &env.exe_dir,
+        paths: &env.paths,
+        config: &env.config,
+        outpace_bin_override: Some(&env.outpace_bin),
+        mpv_bin_override: Some(&env.mpv_bin),
+        https_probe_url_override: None,
+        https_agent_override: None,
+        skip_https_probe: true,
+        #[cfg(windows)]
+        hkcu_subkey_override: Some(r"Software\SwarmplayTest\DiagnoseNonExistent"),
+    };
+
+    let report = run_diagnostics(&ctx);
+    let rendered = report.render();
+    assert!(
+        report.is_ok(),
+        "expected OK diagnostics in offline mode, got:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("HTTPS check: skipped (offline mode)"),
+        "expected offline skip line, got:\n{rendered}"
+    );
+
+    let _ = fs::remove_dir_all(env.root);
 }
 
 #[test]
@@ -225,6 +281,7 @@ fn diagnose_cli_reports_missing_mpv_as_issue() {
     let output = Command::new(env!("CARGO_BIN_EXE_swarmplay"))
         .arg("--diagnose")
         .env("SWARMPLAY_NO_DIALOGS", "1")
+        .env("SWARMPLAY_DIAGNOSE_SKIP_HTTPS", "1")
         .env("SWARMPLAY_DATA_DIR", &data_dir)
         .env("SWARMPLAY_CONFIG_DIR", &config_dir)
         .env("SWARMPLAY_OUTPACE_BIN", &outpace_bin)
@@ -386,6 +443,7 @@ fn collect_logs_exports_valid_zip_with_masked_logs_and_diagnose() {
         .arg("--collect-logs")
         .arg(&export_dir)
         .env("SWARMPLAY_NO_DIALOGS", "1")
+        .env("SWARMPLAY_DIAGNOSE_SKIP_HTTPS", "1")
         .env("SWARMPLAY_DATA_DIR", &data_dir)
         .env("SWARMPLAY_CONFIG_DIR", &config_dir)
         .env("SWARMPLAY_OUTPACE_BIN", &outpace_bin)

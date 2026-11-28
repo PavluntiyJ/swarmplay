@@ -125,7 +125,8 @@ mod imp {
     use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         DestroyIcon, HICON, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW,
-        SM_CXICON, SM_CXSMICON, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_GETICON, WM_SETICON,
+        SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON, SMTO_ABORTIFHUNG, SendMessageTimeoutW,
+        WM_GETICON, WM_SETICON,
     };
 
     use super::StopSignal;
@@ -133,6 +134,8 @@ mod imp {
 
     /// Resource ID of the application icon group in `swarmplay.exe` (see `build.rs`).
     const APP_ICON_ID: usize = 1;
+    /// Maximum number of per-DPI icon sets cached during a single watcher lifetime.
+    const MAX_DPI_CACHE: usize = 16;
     /// Per-message wait. A healthy window answers these trivial messages within a millisecond or
     /// two; waiting longer only stalls the watcher (and so launcher shutdown) on a busy window.
     /// The next poll retries anyway, and `SMTO_ABORTIFHUNG` already skips windows that stopped
@@ -179,9 +182,9 @@ mod imp {
     /// a window may still reference them (see the module docs).
     pub struct IconCache {
         entries: Vec<Icons>,
-        /// Creates an owned icon of the given pixel size; replaced in tests, because the unit
-        /// test executable does not embed the application icon resource.
-        loader: fn(i32) -> HICON,
+        /// Creates an owned icon of the given pixel dimensions; replaced in tests, because the
+        /// unit test executable does not embed the application icon resource.
+        loader: fn(i32, i32) -> HICON,
     }
 
     impl Default for IconCache {
@@ -193,24 +196,45 @@ mod imp {
         }
     }
 
+    /// Queries the width and height system metrics for `dpi`, falling back if either is `<= 0`.
+    fn icon_dimensions(
+        cx_metric: i32,
+        cy_metric: i32,
+        dpi: u32,
+        fallback: (i32, i32),
+    ) -> (i32, i32) {
+        // Safety: system metric queries for a DPI value.
+        let (cx, cy) = unsafe {
+            (
+                GetSystemMetricsForDpi(cx_metric, dpi),
+                GetSystemMetricsForDpi(cy_metric, dpi),
+            )
+        };
+        if cx <= 0 || cy <= 0 {
+            fallback
+        } else {
+            (cx, cy)
+        }
+    }
+
     impl IconCache {
         /// Returns the index of the icons for `dpi`, loading them on first use.
+        /// Once `MAX_DPI_CACHE` entries exist, unknown DPIs reuse entry `0` instead of growing
+        /// unboundedly.
         fn get_or_load(&mut self, dpi: u32) -> Option<usize> {
             if let Some(index) = self.entries.iter().position(|icons| icons.dpi == dpi) {
                 return Some(index);
             }
-            // Safety: system metric queries for a DPI value.
-            let (big, small) = unsafe {
-                (
-                    GetSystemMetricsForDpi(SM_CXICON, dpi),
-                    GetSystemMetricsForDpi(SM_CXSMICON, dpi),
-                )
-            };
+            if self.entries.len() >= MAX_DPI_CACHE {
+                return (!self.entries.is_empty()).then_some(0);
+            }
+            let (big_cx, big_cy) = icon_dimensions(SM_CXICON, SM_CYICON, dpi, (32, 32));
+            let (small_cx, small_cy) = icon_dimensions(SM_CXSMICON, SM_CYSMICON, dpi, (16, 16));
             // `Icons` owns the handles from here on, also when only one of them loaded.
             let icons = Icons {
                 dpi,
-                big: (self.loader)(big),
-                small: (self.loader)(small),
+                big: (self.loader)(big_cx, big_cy),
+                small: (self.loader)(small_cx, small_cy),
             };
             if icons.big.is_null() || icons.small.is_null() {
                 return None;
@@ -227,7 +251,7 @@ mod imp {
         }
     }
 
-    fn load_icon(size: i32) -> HICON {
+    fn load_icon(cx: i32, cy: i32) -> HICON {
         // Safety: a null module name returns this executable's handle; the resource ID is passed
         // as MAKEINTRESOURCE (an integer in the pointer argument), as LoadImageW documents.
         unsafe {
@@ -236,8 +260,8 @@ mod imp {
                 module,
                 APP_ICON_ID as *const u16,
                 IMAGE_ICON,
-                size,
-                size,
+                cx,
+                cy,
                 LR_DEFAULTCOLOR,
             ) as HICON
         }
@@ -267,6 +291,11 @@ mod imp {
         let Some(hwnd) = find_main_window(pid) else {
             return;
         };
+        apply_to_hwnd(hwnd, cache, stop);
+    }
+
+    /// Sets the Swarmplay icons on `hwnd` unless it already shows them.
+    pub fn apply_to_hwnd(hwnd: HWND, cache: &mut IconCache, stop: &StopSignal) {
         // Safety: query on a live window handle; returns 0 for an invalid one.
         let dpi = match unsafe { GetDpiForWindow(hwnd) } {
             0 => 96,
@@ -277,7 +306,7 @@ mod imp {
         };
         let icons = &cache.entries[index];
         let big = send(hwnd, WM_GETICON, ICON_BIG as WPARAM, 0);
-        if stop.is_stopped() {
+        if big.is_none() || stop.is_stopped() {
             return;
         }
         let small = send(hwnd, WM_GETICON, ICON_SMALL as WPARAM, 0);
@@ -290,7 +319,9 @@ mod imp {
     }
 
     fn set_icons(hwnd: HWND, icons: &Icons, stop: &StopSignal) {
-        send(hwnd, WM_SETICON, ICON_BIG as WPARAM, icons.big as LPARAM);
+        if send(hwnd, WM_SETICON, ICON_BIG as WPARAM, icons.big as LPARAM).is_none() {
+            return;
+        }
         if stop.is_stopped() {
             return;
         }
@@ -305,6 +336,7 @@ mod imp {
     #[cfg(test)]
     mod tests {
         use super::*;
+        use std::time::{Duration, Instant};
         use windows_sys::Win32::Foundation::HINSTANCE;
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             CopyIcon, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
@@ -350,17 +382,22 @@ mod imp {
         }
 
         /// An owned (destroyable) copy of a stock icon, standing in for the embedded resource.
-        fn copy_stock_icon(_size: i32) -> HICON {
+        fn copy_stock_icon(_cx: i32, _cy: i32) -> HICON {
             // Safety: LoadIconW returns a shared stock icon; CopyIcon makes an owned copy.
             unsafe { CopyIcon(LoadIconW(std::ptr::null_mut(), IDI_APPLICATION)) }
         }
 
-        /// Creates a visible top-level window on its own thread; returns its handle (as usize,
-        /// to cross threads) and the thread to join after closing it.
-        fn spawn_window() -> (usize, std::thread::JoinHandle<()>) {
+        /// Creates a top-level window on its own thread; returns its handle (as usize, to cross
+        /// threads) and the thread to join after closing it.
+        fn spawn_window(visible: bool) -> (usize, std::thread::JoinHandle<()>) {
             let (tx, rx) = std::sync::mpsc::channel();
             let thread = std::thread::spawn(move || {
                 let class: Vec<u16> = "SwarmplayIconTest\0".encode_utf16().collect();
+                let style = if visible {
+                    WS_OVERLAPPEDWINDOW | WS_VISIBLE
+                } else {
+                    WS_OVERLAPPEDWINDOW
+                };
                 // Safety: standard class registration and window creation with valid, NUL
                 // terminated strings; the message loop runs on the creating thread.
                 unsafe {
@@ -374,7 +411,7 @@ mod imp {
                         0,
                         class.as_ptr(),
                         class.as_ptr(),
-                        WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                        style,
                         0,
                         0,
                         200,
@@ -396,7 +433,7 @@ mod imp {
 
         #[test]
         fn apply_sets_both_icons_on_a_real_window_and_keeps_them_alive() {
-            let (hwnd, thread) = spawn_window();
+            let (hwnd, thread) = spawn_window(true);
             let hwnd = hwnd as HWND;
             assert!(!hwnd.is_null());
 
@@ -425,6 +462,161 @@ mod imp {
             // Safety: closes the test window created above.
             unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) };
             thread.join().unwrap();
+        }
+
+        #[test]
+        fn hung_window_does_not_block_apply_or_guard_drop() {
+            type Gate = std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>;
+            thread_local! {
+                static HUNG_GATE: std::cell::RefCell<Option<Gate>> =
+                    const { std::cell::RefCell::new(None) };
+            }
+
+            unsafe extern "system" fn hung_proc(
+                hwnd: HWND,
+                msg: u32,
+                wparam: WPARAM,
+                lparam: LPARAM,
+            ) -> isize {
+                if msg == WM_GETICON || msg == WM_SETICON {
+                    let gate = HUNG_GATE.with(|cell| cell.borrow().clone());
+                    if let Some(gate) = gate {
+                        let (lock, cvar) = &*gate;
+                        if let Ok(guard) = lock.lock() {
+                            let _ = cvar.wait_timeout_while(
+                                guard,
+                                Duration::from_secs(5),
+                                |released| !*released,
+                            );
+                        }
+                    }
+                }
+                // Safety: delegates standard window lifecycle handling to `test_proc`.
+                unsafe { test_proc(hwnd, msg, wparam, lparam) }
+            }
+
+            let gate: Gate =
+                std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+            let gate_for_thread = std::sync::Arc::clone(&gate);
+            let (tx, rx) = std::sync::mpsc::channel();
+            let thread = std::thread::spawn(move || {
+                HUNG_GATE.with(|cell| *cell.borrow_mut() = Some(gate_for_thread));
+                let class: Vec<u16> = "SwarmplayHungIconTest\0".encode_utf16().collect();
+                // Safety: registers a test class and creates an invisible window on this thread so
+                // parallel `find_main_window` tests in the same process do not pick it up.
+                unsafe {
+                    let module = GetModuleHandleW(std::ptr::null()) as HINSTANCE;
+                    let mut wc: WNDCLASSW = std::mem::zeroed();
+                    wc.lpfnWndProc = Some(hung_proc);
+                    wc.hInstance = module;
+                    wc.lpszClassName = class.as_ptr();
+                    RegisterClassW(&wc);
+                    let hwnd = CreateWindowExW(
+                        0,
+                        class.as_ptr(),
+                        class.as_ptr(),
+                        WS_OVERLAPPEDWINDOW,
+                        0,
+                        0,
+                        200,
+                        100,
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                        module,
+                        std::ptr::null(),
+                    );
+                    tx.send(hwnd as usize).unwrap();
+                    let mut msg: MSG = std::mem::zeroed();
+                    while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+                        DispatchMessageW(&msg);
+                    }
+                }
+                HUNG_GATE.with(|cell| *cell.borrow_mut() = None);
+            });
+
+            let hwnd = rx.recv().unwrap() as HWND;
+            assert!(!hwnd.is_null());
+
+            let stop = StopSignal::default();
+            let mut cache = IconCache {
+                entries: Vec::new(),
+                loader: copy_stock_icon,
+            };
+
+            let started = Instant::now();
+            apply_to_hwnd(hwnd, &mut cache, &stop);
+            assert!(
+                started.elapsed() < Duration::from_secs(1),
+                "apply_to_hwnd blocked for {:?}",
+                started.elapsed()
+            );
+
+            let idx = cache.get_or_load(96).expect("load icons");
+            let set_started = Instant::now();
+            set_icons(hwnd, &cache.entries[idx], &stop);
+            assert!(
+                set_started.elapsed() < Duration::from_secs(1),
+                "set_icons blocked for {:?}",
+                set_started.elapsed()
+            );
+
+            let guard_started = Instant::now();
+            let guard = super::super::WindowIconGuard::start(std::process::id());
+            drop(guard);
+            assert!(
+                guard_started.elapsed() < Duration::from_secs(1),
+                "WindowIconGuard start/drop blocked for {:?}",
+                guard_started.elapsed()
+            );
+
+            if let Ok(mut released) = gate.0.lock() {
+                *released = true;
+            }
+            gate.1.notify_all();
+
+            // Safety: closes the test window created above.
+            unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) };
+            thread.join().unwrap();
+        }
+
+        #[test]
+        fn multi_dpi_cache_reuses_and_caps_entries() {
+            let mut cache = IconCache {
+                entries: Vec::new(),
+                loader: copy_stock_icon,
+            };
+
+            let idx_96 = cache.get_or_load(96).expect("load 96 dpi");
+            let idx_144 = cache.get_or_load(144).expect("load 144 dpi");
+            assert_eq!(idx_96, 0);
+            assert_eq!(idx_144, 1);
+            assert_eq!(cache.get_or_load(96), Some(0));
+            assert_eq!(cache.entries.len(), 2);
+
+            let h96 = &cache.entries[0];
+            let h144 = &cache.entries[1];
+            assert!(!h96.big.is_null() && !h96.small.is_null());
+            assert!(!h144.big.is_null() && !h144.small.is_null());
+            assert_ne!(h96.big, h144.big);
+            assert_ne!(h96.small, h144.small);
+
+            for i in 0..20u32 {
+                let idx = cache.get_or_load(200 + i * 24);
+                assert!(idx.is_some());
+            }
+            assert_eq!(cache.entries.len(), MAX_DPI_CACHE);
+            assert_eq!(cache.get_or_load(999), Some(0));
+        }
+
+        #[test]
+        fn non_existent_pid_is_a_noop() {
+            let stop = StopSignal::default();
+            let mut cache = IconCache {
+                entries: Vec::new(),
+                loader: copy_stock_icon,
+            };
+            apply(u32::MAX, &mut cache, &stop);
+            assert!(cache.entries.is_empty());
         }
     }
 }

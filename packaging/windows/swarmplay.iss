@@ -86,14 +86,14 @@ Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
 
 [CustomMessages]
 english.LinkGroup=Link handling:
-english.RegisterLinks=Open acestream:// links in Swarmplay
+english.RegisterLinks=Open acestream:// links and .acelive files in Swarmplay
 english.DownloadingMpv=Downloading and verifying the mpv media player...
 english.MpvDownloadFailed=Failed to download or verify mpv (SHA-256 check).%n%n%1%n%nCheck your internet connection and click Retry, or Cancel to stop the installation.
 english.MpvExtractFailed=Failed to verify and unpack mpv (exit code %1).
 english.MpvArchiveMissing=The downloaded mpv archive is missing.
 english.RemoveUserData=Also delete your Swarmplay settings, logs, and engine cache?%n%nChoose No to keep them for a later reinstall.
 russian.LinkGroup=Обработка ссылок:
-russian.RegisterLinks=Открывать ссылки acestream:// в Swarmplay
+russian.RegisterLinks=Открывать ссылки acestream:// и файлы .acelive в Swarmplay
 russian.DownloadingMpv=Загрузка и проверка медиаплеера mpv...
 russian.MpvDownloadFailed=Не удалось загрузить или проверить mpv (проверка SHA-256).%n%n%1%n%nПроверьте подключение к интернету и нажмите «Повторить» или «Отмена», чтобы прервать установку.
 russian.MpvExtractFailed=Не удалось проверить и распаковать mpv (код завершения %1).

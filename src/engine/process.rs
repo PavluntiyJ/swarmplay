@@ -120,6 +120,21 @@ pub fn build_outpace_command(
     cmd
 }
 
+/// Builds an isolated `outpace serve` `Command` for local `.acelive` playback.
+///
+/// Sets `OUTPACE_ALLOW_NON_GLOBAL_TRANSPORT=1` only on this per-session process so the shared
+/// Outpace engine keeps SSRF protection enabled.
+pub fn build_isolated_local_transport_outpace_command(
+    bin: &Path,
+    port: u16,
+    paths: &AppPaths,
+    config: &AppConfig,
+) -> Command {
+    let mut cmd = build_outpace_command(bin, port, paths, config);
+    cmd.env("OUTPACE_ALLOW_NON_GLOBAL_TRANSPORT", "1");
+    cmd
+}
+
 /// Makes the spawned child receive `SIGTERM` when the spawning thread's process dies
 /// (Linux `PR_SET_PDEATHSIG`), so a crashed or `kill -9`ed parent leaves no orphan.
 ///
@@ -457,6 +472,20 @@ mod tests {
         );
         assert!(!envs.contains_key("OUTPACE_PEER_LISTEN"));
         assert!(!envs.contains_key("OUTPACE_PREBUFFER_MS"));
+        assert!(!envs.contains_key("OUTPACE_ALLOW_NON_GLOBAL_TRANSPORT"));
+
+        let isolated = build_isolated_local_transport_outpace_command(&bin, 16879, &paths, &config);
+        let isolated_envs = collect_envs(&isolated);
+        assert_eq!(
+            isolated_envs
+                .get("OUTPACE_ALLOW_NON_GLOBAL_TRANSPORT")
+                .and_then(|v| v.as_deref()),
+            Some("1")
+        );
+        assert_eq!(
+            isolated_envs.get("OUTPACE_BIND").and_then(|v| v.as_deref()),
+            Some("127.0.0.1:16879")
+        );
 
         let _ = fs::remove_dir_all(root);
     }

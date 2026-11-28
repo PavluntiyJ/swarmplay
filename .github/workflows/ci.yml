@@ -166,6 +166,10 @@ jobs:
           if ($cmdVal -notlike "*swarmplay.exe*") { throw "Unexpected protocol command: $cmdVal" }
           $desc = (Get-ItemProperty -Path "HKCU:\Software\Classes\acestream")."(default)"
           if ($desc -ne "URL:Swarmplay link") { throw "Unexpected protocol description: $desc" }
+          $aceliveProgid = (Get-ItemProperty -Path "HKCU:\Software\Classes\.acelive")."(default)"
+          if ($aceliveProgid -ne "Swarmplay.Acelive") { throw "Unexpected .acelive ProgID: $aceliveProgid" }
+          $aceliveCmd = (Get-ItemProperty -Path "HKCU:\Software\Classes\Swarmplay.Acelive\shell\open\command")."(default)"
+          if ($aceliveCmd -notlike "*swarmplay.exe*") { throw "Unexpected .acelive command: $aceliveCmd" }
 
           & (Join-Path $installDir "swarmplay.exe") --version
 
@@ -188,6 +192,8 @@ jobs:
           Start-Sleep -Seconds 2
           if (Test-Path -LiteralPath (Join-Path $installDir "mpv\mpv.exe")) { throw "mpv.exe left behind after uninstall" }
           if (Test-Path -LiteralPath "HKCU:\Software\Classes\acestream") { throw "HKCU protocol key left behind after uninstall" }
+          if (Test-Path -LiteralPath "HKCU:\Software\Classes\.acelive") { throw "HKCU .acelive key left behind after uninstall" }
+          if (Test-Path -LiteralPath "HKCU:\Software\Classes\Swarmplay.Acelive") { throw "HKCU Swarmplay.Acelive key left behind after uninstall" }
           if (Test-Path -LiteralPath (Join-Path $installDir "swarmplay.exe")) { throw "Program files left behind after uninstall" }
           # Silent uninstall must keep user data (interactive uninstall asks first).
           if (-not (Test-Path -LiteralPath (Join-Path $configDir "config.toml"))) { throw "Silent uninstall deleted user settings" }

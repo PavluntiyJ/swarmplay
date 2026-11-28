@@ -71,6 +71,7 @@ pub struct DiagnoseContext<'a> {
     pub mpv_bin_override: Option<&'a Path>,
     pub https_probe_url_override: Option<&'a str>,
     pub https_agent_override: Option<&'a ureq::Agent>,
+    pub skip_https_probe: bool,
     #[cfg(windows)]
     pub hkcu_subkey_override: Option<&'a str>,
 }
@@ -311,6 +312,10 @@ pub fn run_diagnostics(ctx: &DiagnoseContext<'_>) -> DiagnoseReport {
     // Windows downloads mpv; Linux uses the system mpv, so it skips this up-to-20 s request.
     let probe_url = match ctx.https_probe_url_override {
         Some(url) => url,
+        None if ctx.skip_https_probe => {
+            lines.push("  HTTPS check: skipped (offline mode)".to_owned());
+            return finish(ctx, lines, issues, outpace_bin_for_pe, mpv_bin_for_pe);
+        }
         None if cfg!(windows) => &pinned.mpv_windows.url,
         None => {
             lines.push("  HTTPS check: skipped (mpv comes from the system on Linux)".to_owned());

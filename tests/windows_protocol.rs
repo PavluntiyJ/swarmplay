@@ -8,8 +8,9 @@ mod windows_tests {
 
     use swarmplay::protocol::RegistrationStatus;
     use swarmplay::protocol::windows::{
-        is_registered, is_registered_under, register, register_under, registration_status_under,
-        unregister, unregister_under,
+        ACELIVE_EXT_SUBKEY, ACELIVE_PROGID, ACELIVE_PROGID_SUBKEY, ACESTREAM_CLASS_SUBKEY,
+        is_registered, is_registered_under, register, register_acelive_under, register_under,
+        registration_status_under, unregister, unregister_acelive_under, unregister_under,
     };
 
     struct RegistryCleanup(String);
@@ -173,6 +174,123 @@ mod windows_tests {
     }
 
     #[test]
+    fn registers_verifies_and_unregisters_acelive_in_isolated_subkeys() {
+        let pid = std::process::id();
+        let ext_subkey = format!(r"Software\SwarmplayTest\{pid}-acelive-ext");
+        let progid_subkey = format!(r"Software\SwarmplayTest\{pid}-acelive-progid");
+        let _cleanup_ext = RegistryCleanup::new(ext_subkey.clone());
+        let _cleanup_progid = RegistryCleanup::new(progid_subkey.clone());
+        let exe_path = Path::new(r"C:\Program Files\Swarmplay\swarmplay.exe");
+
+        register_acelive_under(&ext_subkey, &progid_subkey, ACELIVE_PROGID, exe_path)
+            .expect("register_acelive_under should succeed");
+
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        let ext_key = hkcu
+            .open_subkey_with_flags(&ext_subkey, KEY_READ)
+            .expect("open .acelive extension key");
+        assert_eq!(
+            ext_key.get_value::<String, _>("").expect("ProgID value"),
+            ACELIVE_PROGID
+        );
+        assert_eq!(
+            ext_key
+                .get_value::<String, _>("Content Type")
+                .expect("Content Type"),
+            "application/x-acelive"
+        );
+        drop(ext_key);
+
+        let progid_key = hkcu
+            .open_subkey_with_flags(&progid_subkey, KEY_READ)
+            .expect("open ProgID key");
+        assert_eq!(
+            progid_key
+                .get_value::<String, _>("")
+                .expect("ProgID description"),
+            "Swarmplay stream file"
+        );
+        assert_eq!(
+            progid_key
+                .get_value::<u32, _>("SwarmplayManaged")
+                .expect("SwarmplayManaged marker"),
+            1u32
+        );
+        assert_eq!(
+            progid_key
+                .open_subkey_with_flags("DefaultIcon", KEY_READ)
+                .expect("open DefaultIcon")
+                .get_value::<String, _>("")
+                .expect("DefaultIcon"),
+            r#""C:\Program Files\Swarmplay\swarmplay.exe",0"#
+        );
+        assert_eq!(
+            progid_key
+                .open_subkey_with_flags(r"shell\open\command", KEY_READ)
+                .expect("open shell\\open\\command")
+                .get_value::<String, _>("")
+                .expect("command"),
+            r#""C:\Program Files\Swarmplay\swarmplay.exe" "%1""#
+        );
+        drop(progid_key);
+
+        unregister_acelive_under(&ext_subkey, &progid_subkey, ACELIVE_PROGID)
+            .expect("unregister_acelive_under should succeed");
+
+        assert_eq!(
+            hkcu.open_subkey_with_flags(&ext_subkey, KEY_READ)
+                .expect_err("deleted .acelive subkey must not exist")
+                .kind(),
+            ErrorKind::NotFound
+        );
+        assert_eq!(
+            hkcu.open_subkey_with_flags(&progid_subkey, KEY_READ)
+                .expect_err("deleted ProgID subkey must not exist")
+                .kind(),
+            ErrorKind::NotFound
+        );
+    }
+
+    #[test]
+    fn unregister_acelive_leaves_taken_over_extension_untouched() {
+        let pid = std::process::id();
+        let ext_subkey = format!(r"Software\SwarmplayTest\{pid}-acelive-takeover-ext");
+        let progid_subkey = format!(r"Software\SwarmplayTest\{pid}-acelive-takeover-progid");
+        let _cleanup_ext = RegistryCleanup::new(ext_subkey.clone());
+        let _cleanup_progid = RegistryCleanup::new(progid_subkey.clone());
+        let exe_path = Path::new(r"C:\Program Files\Swarmplay\swarmplay.exe");
+
+        register_acelive_under(&ext_subkey, &progid_subkey, ACELIVE_PROGID, exe_path)
+            .expect("register_acelive_under");
+
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        let (ext_key, _) = hkcu
+            .create_subkey(&ext_subkey)
+            .expect("reopen extension key");
+        ext_key
+            .set_value("", &"OtherPlayer.Acelive")
+            .expect("overwrite ProgID");
+        drop(ext_key);
+
+        unregister_acelive_under(&ext_subkey, &progid_subkey, ACELIVE_PROGID)
+            .expect("unregister_acelive_under");
+
+        let kept_ext = hkcu
+            .open_subkey_with_flags(&ext_subkey, KEY_READ)
+            .expect("taken-over .acelive key must remain");
+        assert_eq!(
+            kept_ext.get_value::<String, _>("").expect("ProgID"),
+            "OtherPlayer.Acelive"
+        );
+        assert_eq!(
+            hkcu.open_subkey_with_flags(&progid_subkey, KEY_READ)
+                .expect_err("owned ProgID subkey should still be removed")
+                .kind(),
+            ErrorKind::NotFound
+        );
+    }
+
+    #[test]
     fn real_acestream_key_roundtrip_when_explicitly_enabled() {
         if std::env::var("SWARMPLAY_RUN_REAL_ACESTREAM_REG_TEST")
             .ok()
@@ -187,9 +305,14 @@ mod windows_tests {
 
         // Never clobber a developer's existing link registration (a portable or installed
         // Swarmplay, or another program): only run on a clean profile such as a CI runner.
-        if RegKey::predef(HKEY_CURRENT_USER)
-            .open_subkey_with_flags(r"Software\Classes\acestream", KEY_READ)
-            .is_ok()
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        if [
+            ACESTREAM_CLASS_SUBKEY,
+            ACELIVE_EXT_SUBKEY,
+            ACELIVE_PROGID_SUBKEY,
+        ]
+        .iter()
+        .any(|subkey| hkcu.open_subkey_with_flags(subkey, KEY_READ).is_ok())
         {
             eprintln!(
                 "skipping real HKCU link-handler test: a registration already exists on this profile"
@@ -200,8 +323,43 @@ mod windows_tests {
         let exe_path = Path::new(r"C:\Program Files\Swarmplay\swarmplay.exe");
         register(exe_path).expect("register real HKCU key");
         assert!(is_registered().expect("real HKCU key registered"));
+
+        let ext_key = hkcu
+            .open_subkey_with_flags(ACELIVE_EXT_SUBKEY, KEY_READ)
+            .expect("open real .acelive key");
+        assert_eq!(
+            ext_key.get_value::<String, _>("").expect(".acelive ProgID"),
+            ACELIVE_PROGID
+        );
+        drop(ext_key);
+
+        let progid_cmd = hkcu
+            .open_subkey_with_flags(
+                format!(r"{ACELIVE_PROGID_SUBKEY}\shell\open\command"),
+                KEY_READ,
+            )
+            .expect("open real Swarmplay.Acelive command")
+            .get_value::<String, _>("")
+            .expect("Swarmplay.Acelive command");
+        assert_eq!(
+            progid_cmd,
+            r#""C:\Program Files\Swarmplay\swarmplay.exe" "%1""#
+        );
+
         unregister().expect("unregister real HKCU key");
         assert!(!is_registered().expect("real HKCU key unregistered"));
+        assert_eq!(
+            hkcu.open_subkey_with_flags(ACELIVE_EXT_SUBKEY, KEY_READ)
+                .expect_err(".acelive key should be deleted")
+                .kind(),
+            ErrorKind::NotFound
+        );
+        assert_eq!(
+            hkcu.open_subkey_with_flags(ACELIVE_PROGID_SUBKEY, KEY_READ)
+                .expect_err("Swarmplay.Acelive key should be deleted")
+                .kind(),
+            ErrorKind::NotFound
+        );
     }
 }
 

@@ -20,12 +20,9 @@ Items below track pre-release Windows and Linux verification before `v0.1.0` and
 - ~~One release for Windows and Linux (`release.yml`: draft release, `SHA256SUMS`, source archives, see [releasing.md](releasing.md)) and a portable Linux `.tar.gz`~~ (done; first real run with the `v0.1.0` tag). No AUR package: the AppImage and the portable `.tar.gz` cover Arch-based distributions.
 - Supported Linux distributions are current releases only (no builds for older glibc).
 
-## 1. Local `.acelive` / `.torrent` Transport File Double-Click Support (Deferred)
+## 1. Local `.acelive` Transport File Support
 
-- **Context**: Outpace `v1.3.0` rejects `file://` URLs and local filesystem paths in public mode (`transport_url.rs` requires `http://` or `https://`; `local:<alias>` only works in static `private-peer-mode` on Unix).
-- **Planned approach**:
-  - Register `.acelive` file association on Windows and Linux.
-  - When opened with a local `.acelive` file path, the launcher validates file size (<= 1 MiB, matching Outpace's limit), starts an ephemeral single-use HTTP handler on `127.0.0.1:<random_port>` serving that file under a random unguessable path token, sets `OUTPACE_ALLOW_NON_GLOBAL_TRANSPORT=1` (or evaluates security implications carefully before enabling), passes `http://127.0.0.1:<port>/<token>/stream.acelive` to Outpace via `url=`, and shuts down the ephemeral HTTP handler as soon as Outpace fetches the descriptor.
+- ~~Register `.acelive` file association and launch local transport files via an ephemeral loopback HTTP server~~ (done in `v0.3.0`: implemented via an isolated per-session `outpace` child + `LocalTransportServer` with `OUTPACE_ALLOW_NON_GLOBAL_TRANSPORT=1`, keeping the shared engine strictly protected against SSRF; see [ADR 0008](adr/0008-local-acelive-files.md)). `.torrent` files remain out of scope.
 
 ## 2. Opt-In Inbound Full-Participant Mode UI & Windows Firewall Rule (Deferred)
 
@@ -39,16 +36,16 @@ Items below track pre-release Windows and Linux verification before `v0.1.0` and
 
 - Add Apple Silicon (`aarch64-apple-darwin`) and Intel (`x86_64-apple-darwin`) launcher builds, URL scheme registration (`Info.plist` `CFBundleURLTypes`), and macOS `mpv` discovery (Homebrew / `.app` bundle). Outpace already publishes official macOS binaries.
 
-## 5. Distribution Polish & Code Signing (Deferred)
+## 5. Distribution Polish & Code Signing
 
-- Apply for free open-source Windows code signing (e.g., SignPath Foundation) once releases stabilize.
-- Publish a `winget` community manifest for Windows after `v0.1.x` stabilizes.
+- ~~Add a WinGet community manifest generator for `PavluntiyJ.Swarmplay`~~ (done in `v0.3.0`: `scripts/generate-winget-manifests.py` + `tests/winget_manifest.rs`; submission instructions in [releasing.md](releasing.md#6-publishing-to-winget-pavluntiyswarmplay)).
+- **Windows code signing (deferred)**: Applying for free open-source code signing (e.g., SignPath Foundation) remains deferred until user growth warrants the signing and maintenance overhead.
 
 ## 6. Right After v0.1.0 (from the pre-release audit)
 
 Deferred by the maintainer on 2026-11-27; none of these blocks the first release.
 
 - ~~**Windows portable first run**: show download progress for the ~35 MB `mpv` archive (native progress dialog) and take a lock so two simultaneous first starts do not download twice (audit F-16)~~ (done: Task Dialog with progress bar and Cancel in `src/progress_window.rs`; `mpv.install.lock` makes a second start wait and reuse the result).
-- **Smaller fixes**: window icon `WM_SETICON` timeout/DPI handling, Lua timer/retry details (F-54, F-56), ~~`SUN_LEN` guard (F-58)~~ (done: `src/socket_dir.rs` keeps socket paths within `sun_path`; a long data directory falls back to `$XDG_RUNTIME_DIR/swarmplay`, then `/tmp/swarmplay-<uid>`).
-- **Test reliability**: the engine startup-timeout test, offline/isolated diagnose tests, Windows window-icon and single-window edge cases, and Flatpak end-to-end tests in CI (F-48, F-49, F-62).
-- **ADR 0002 measurement**: startup prebuffer `30000` vs `10000` ms on cold and warm starts.
+- ~~**Smaller fixes**: window icon `WM_SETICON` timeout/DPI handling, Lua timer/retry details (F-54, F-56), `SUN_LEN` guard (F-58)~~ (done: `WM_SETICON`/DPI hardening, Lua timer/retry fixes for F-54 and F-56, and `src/socket_dir.rs` keeping socket paths within `sun_path` with `$XDG_RUNTIME_DIR/swarmplay` and `/tmp/swarmplay-<uid>` fallback).
+- ~~**Test reliability**: the engine startup-timeout test, offline/isolated diagnose tests, Windows window-icon and single-window edge cases, and Flatpak end-to-end tests in CI (F-48, F-49, F-62)~~ (done).
+- **ADR 0002 measurement (open)**: startup prebuffer `30000` vs `10000` ms on cold and warm starts against live Outpace `1.4.0` remains open for manual maintainer verification on a host system.

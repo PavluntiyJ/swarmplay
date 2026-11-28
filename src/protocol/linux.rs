@@ -1,11 +1,14 @@
-//! Per-user freedesktop handler for `acestream://` links (Linux and other XDG desktops).
+//! Per-user freedesktop handler for `acestream://` links and `.acelive` files (Linux and other XDG desktops).
 //!
-//! Registration writes two files and never runs a shell or an external tool:
+//! Registration writes the desktop entry, MIME type definition (for portable copies), and
+//! `mimeapps.list` defaults without running a shell:
 //!
 //! - `$XDG_DATA_HOME/applications/swarmplay.desktop` with
-//!   `MimeType=x-scheme-handler/acestream;`, `Exec="<absolute exe>" %u`, and the
-//!   `X-Swarmplay-Managed=true` ownership marker;
-//! - `x-scheme-handler/acestream=swarmplay.desktop` in `[Default Applications]` (and
+//!   `MimeType=x-scheme-handler/acestream;application/x-acelive;`, `Exec="<absolute exe>" %u`,
+//!   and the `X-Swarmplay-Managed=true` ownership marker;
+//! - `$XDG_DATA_HOME/mime/packages/swarmplay-acelive.xml` (when not provided by a package);
+//! - `x-scheme-handler/acestream=swarmplay.desktop` and
+//!   `application/x-acelive=swarmplay.desktop` in `[Default Applications]` (and
 //!   `[Added Associations]`) of `$XDG_CONFIG_HOME/mimeapps.list`.
 //!
 //! The status follows the lookup order of the freedesktop "Association between MIME types
@@ -17,17 +20,25 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 use super::{ProtocolError, RegistrationStatus};
 
 /// Icon written for portable copies, same file the packages install into hicolor.
 const ICON_PNG: &[u8] = include_bytes!("../../assets/icon/png/swarmplay-256.png");
 const ICON_SUBPATH: &str = "icons/hicolor/256x256/apps/swarmplay.png";
+/// Shared-mime-info definition written for portable copies, same file the packages install.
+const ACELIVE_MIME_XML: &[u8] = include_bytes!("../../packaging/linux/swarmplay-acelive.xml");
+const ACELIVE_MIME_SUBPATH: &str = "mime/packages/swarmplay-acelive.xml";
 
 /// MIME type that desktops use for the stream link scheme.
 pub const SCHEME_MIME_TYPE: &str = "x-scheme-handler/acestream";
+/// MIME type for `.acelive` stream files.
+pub const ACELIVE_MIME_TYPE: &str = "application/x-acelive";
 /// Desktop file id Swarmplay registers.
 pub const DESKTOP_ID: &str = "swarmplay.desktop";
+
+const REGISTERED_MIME_TYPES: [&str; 2] = [SCHEME_MIME_TYPE, ACELIVE_MIME_TYPE];
 
 const MANAGED_KEY: &str = "X-Swarmplay-Managed";
 const DESKTOP_ENTRY_GROUP: &str = "Desktop Entry";
@@ -123,6 +134,18 @@ impl XdgDirs {
         self.data_dirs
             .iter()
             .any(|dir| dir.join(ICON_SUBPATH).is_file())
+    }
+
+    /// `$XDG_DATA_HOME/mime/packages/swarmplay-acelive.xml`.
+    pub fn user_acelive_mime_file(&self) -> PathBuf {
+        self.data_home.join(ACELIVE_MIME_SUBPATH)
+    }
+
+    /// Whether an installed package already provides the `.acelive` MIME definition.
+    fn system_has_acelive_mime(&self) -> bool {
+        self.data_dirs
+            .iter()
+            .any(|dir| dir.join(ACELIVE_MIME_SUBPATH).is_file())
     }
 
     /// `$XDG_DATA_HOME/applications/swarmplay.desktop`.
@@ -246,7 +269,7 @@ pub fn is_registered_in(dirs: &XdgDirs) -> Result<bool, ProtocolError> {
             .is_some_and(|exec| !exec.trim().is_empty()))
 }
 
-/// Writes the managed desktop file and makes it the default `acestream://` handler.
+/// Writes the managed desktop file and makes it the default `acestream://` and `.acelive` handler.
 pub fn register_in(dirs: &XdgDirs, exe_path: &Path) -> Result<(), ProtocolError> {
     let exec_program = desktop_exec_program(exe_path)?;
     write_atomic(
@@ -254,24 +277,33 @@ pub fn register_in(dirs: &XdgDirs, exe_path: &Path) -> Result<(), ProtocolError>
         desktop_entry_contents(&exec_program).as_bytes(),
     )?;
 
-    // A portable copy (AppImage, `.tar.gz`) has no package that installs `Icon=swarmplay`.
+    // A portable copy (AppImage, `.tar.gz`) has no package that installs `Icon=swarmplay`
+    // or the shared-mime-info definition for `.acelive`.
     if !dirs.system_has_icon() {
         write_atomic(&dirs.user_icon_file(), ICON_PNG)?;
     }
+    if !dirs.system_has_acelive_mime() {
+        write_atomic(&dirs.user_acelive_mime_file(), ACELIVE_MIME_XML)?;
+        update_mime_database(&dirs.data_home.join("mime"));
+    }
 
     edit_mimeapps(&dirs.user_mimeapps(), true, |file| {
-        file.set(DEFAULT_GROUP, SCHEME_MIME_TYPE, &format!("{DESKTOP_ID};"));
-        let mut added = split_list(&file.get(ADDED_GROUP, SCHEME_MIME_TYPE).unwrap_or_default());
-        added.retain(|id| id != DESKTOP_ID);
-        added.insert(0, DESKTOP_ID.to_owned());
-        file.set(ADDED_GROUP, SCHEME_MIME_TYPE, &join_list(&added));
+        for mime in REGISTERED_MIME_TYPES {
+            file.set(DEFAULT_GROUP, mime, &format!("{DESKTOP_ID};"));
+            let mut added = split_list(&file.get(ADDED_GROUP, mime).unwrap_or_default());
+            added.retain(|id| id != DESKTOP_ID);
+            added.insert(0, DESKTOP_ID.to_owned());
+            file.set(ADDED_GROUP, mime, &join_list(&added));
+        }
     })?;
     // A desktop-specific file in the same directory would still win; the user asked for
     // Swarmplay, so point an existing default entry there at it too.
     for path in dirs.user_desktop_mimeapps() {
         edit_mimeapps(&path, false, |file| {
-            if file.get(DEFAULT_GROUP, SCHEME_MIME_TYPE).is_some() {
-                file.set(DEFAULT_GROUP, SCHEME_MIME_TYPE, &format!("{DESKTOP_ID};"));
+            for mime in REGISTERED_MIME_TYPES {
+                if file.get(DEFAULT_GROUP, mime).is_some() {
+                    file.set(DEFAULT_GROUP, mime, &format!("{DESKTOP_ID};"));
+                }
             }
         })?;
     }
@@ -293,15 +325,17 @@ pub fn unregister_in(dirs: &XdgDirs) -> Result<(), ProtocolError> {
     for path in files {
         edit_mimeapps(&path, false, |file| {
             for group in [DEFAULT_GROUP, ADDED_GROUP] {
-                let Some(value) = file.get(group, SCHEME_MIME_TYPE) else {
-                    continue;
-                };
-                let mut ids = split_list(&value);
-                ids.retain(|id| id != DESKTOP_ID);
-                if ids.is_empty() {
-                    file.remove(group, SCHEME_MIME_TYPE);
-                } else {
-                    file.set(group, SCHEME_MIME_TYPE, &join_list(&ids));
+                for mime in REGISTERED_MIME_TYPES {
+                    let Some(value) = file.get(group, mime) else {
+                        continue;
+                    };
+                    let mut ids = split_list(&value);
+                    ids.retain(|id| id != DESKTOP_ID);
+                    if ids.is_empty() {
+                        file.remove(group, mime);
+                    } else {
+                        file.set(group, mime, &join_list(&ids));
+                    }
                 }
             }
         })?;
@@ -311,22 +345,38 @@ pub fn unregister_in(dirs: &XdgDirs) -> Result<(), ProtocolError> {
     if let Some(text) = read_optional(&desktop_file)?
         && is_true(KeyFile::parse(&text).get(DESKTOP_ENTRY_GROUP, MANAGED_KEY))
     {
-        match fs::remove_file(&desktop_file) {
-            Ok(()) => {}
-            Err(err) if err.kind() == ErrorKind::NotFound => {}
-            Err(err) => return Err(ProtocolError::Io(err)),
-        }
+        remove_file_if_exists(&desktop_file)?;
     }
-    // Only the icon this version wrote (same bytes); anything else is left alone.
+    // Only the icon and MIME definition this version wrote (same bytes); anything else is left alone.
     let icon = dirs.user_icon_file();
     if read_bytes_optional(&icon)?.is_some_and(|bytes| bytes == ICON_PNG) {
-        match fs::remove_file(&icon) {
-            Ok(()) => {}
-            Err(err) if err.kind() == ErrorKind::NotFound => {}
-            Err(err) => return Err(ProtocolError::Io(err)),
-        }
+        remove_file_if_exists(&icon)?;
+    }
+    let mime_file = dirs.user_acelive_mime_file();
+    if read_bytes_optional(&mime_file)?.is_some_and(|bytes| bytes == ACELIVE_MIME_XML)
+        && remove_file_if_exists(&mime_file)?
+    {
+        update_mime_database(&dirs.data_home.join("mime"));
     }
     Ok(())
+}
+
+fn remove_file_if_exists(path: &Path) -> Result<bool, ProtocolError> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(true),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(ProtocolError::Io(err)),
+    }
+}
+
+/// Best-effort `update-mime-database` invocation; ignored if missing or if it fails.
+fn update_mime_database(mime_dir: &Path) {
+    let _ = Command::new("update-mime-database")
+        .arg(mime_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
 }
 
 fn read_bytes_optional(path: &Path) -> Result<Option<Vec<u8>>, ProtocolError> {
@@ -352,7 +402,7 @@ fn desktop_entry_contents(exec_program: &str) -> String {
          StartupWMClass=swarmplay\n\
          Terminal=false\n\
          Categories=AudioVideo;Video;Player;\n\
-         MimeType={SCHEME_MIME_TYPE};\n\
+         MimeType={SCHEME_MIME_TYPE};{ACELIVE_MIME_TYPE};\n\
          {MANAGED_KEY}=true\n",
         try_exec = exec_program.trim_matches('"').replace("%%", "%"),
     )
@@ -639,30 +689,37 @@ mod tests {
     const EXE: &str = "/opt/Swarm Play/swarmplay";
 
     #[test]
-    fn portable_registration_installs_and_removes_its_icon() {
+    fn portable_registration_installs_and_removes_its_icon_and_mime_xml() {
         let xdg = TempXdg::new(&[]);
         register_in(&xdg.dirs, Path::new(EXE)).unwrap();
         let icon = xdg.dirs.user_icon_file();
+        let mime_xml = xdg.dirs.user_acelive_mime_file();
         assert_eq!(fs::read(&icon).unwrap(), ICON_PNG);
+        assert_eq!(fs::read(&mime_xml).unwrap(), ACELIVE_MIME_XML);
         assert!(
             xdg.read("data/applications/swarmplay.desktop")
                 .contains("\nStartupWMClass=swarmplay\n")
         );
         unregister_in(&xdg.dirs).unwrap();
         assert!(!icon.exists());
+        assert!(!mime_xml.exists());
 
-        // A package already ships the icon: nothing is written to the user's data directory.
+        // A package already ships the icon and MIME definition: nothing is written to user data.
         let packaged = TempXdg::new(&[]);
         packaged.write(&format!("usr-share/{ICON_SUBPATH}"), "png");
+        packaged.write(&format!("usr-share/{ACELIVE_MIME_SUBPATH}"), "xml");
         register_in(&packaged.dirs, Path::new(EXE)).unwrap();
         assert!(!packaged.dirs.user_icon_file().exists());
+        assert!(!packaged.dirs.user_acelive_mime_file().exists());
 
-        // A different icon the user put there is not removed.
+        // Custom user files are not removed on unregister.
         let custom = TempXdg::new(&[]);
         register_in(&custom.dirs, Path::new(EXE)).unwrap();
         fs::write(custom.dirs.user_icon_file(), b"custom").unwrap();
+        fs::write(custom.dirs.user_acelive_mime_file(), b"custom").unwrap();
         unregister_in(&custom.dirs).unwrap();
         assert!(custom.dirs.user_icon_file().exists());
+        assert!(custom.dirs.user_acelive_mime_file().exists());
     }
 
     #[test]
@@ -687,14 +744,18 @@ mod tests {
         assert!(desktop.starts_with("[Desktop Entry]\n"), "{desktop}");
         assert!(desktop.contains("\nExec=\"/opt/Swarm Play/swarmplay\" %u\n"));
         assert!(desktop.contains("\nTryExec=/opt/Swarm Play/swarmplay\n"));
-        assert!(desktop.contains("\nMimeType=x-scheme-handler/acestream;\n"));
+        assert!(desktop.contains("\nMimeType=x-scheme-handler/acestream;application/x-acelive;\n"));
         assert!(desktop.contains("\nIcon=swarmplay\n"));
         assert!(desktop.contains("\nX-Swarmplay-Managed=true\n"));
+        assert_eq!(
+            fs::read(xdg.dirs.user_acelive_mime_file()).unwrap(),
+            ACELIVE_MIME_XML
+        );
 
         let mimeapps = xdg.read("config/mimeapps.list");
         assert_eq!(
             mimeapps,
-            "[Default Applications]\nx-scheme-handler/acestream=swarmplay.desktop;\n\n[Added Associations]\nx-scheme-handler/acestream=swarmplay.desktop;\n"
+            "[Default Applications]\nx-scheme-handler/acestream=swarmplay.desktop;\napplication/x-acelive=swarmplay.desktop;\n\n[Added Associations]\nx-scheme-handler/acestream=swarmplay.desktop;\napplication/x-acelive=swarmplay.desktop;\n"
         );
 
         assert_eq!(
@@ -711,6 +772,7 @@ mod tests {
             RegistrationStatus::NotRegistered
         );
         assert!(!xdg.dirs.user_desktop_file().exists());
+        assert!(!xdg.dirs.user_acelive_mime_file().exists());
         assert_eq!(
             xdg.read("config/mimeapps.list"),
             "[Default Applications]\n\n[Added Associations]\n"
@@ -749,7 +811,7 @@ mod tests {
         assert!(is_registered_in(&xdg.dirs).unwrap());
         assert_eq!(
             xdg.read("config/mimeapps.list"),
-            "# user associations\n[Default Applications]\ntext/html=firefox.desktop\nx-scheme-handler/acestream=swarmplay.desktop;\n\n[Added Associations]\nimage/png=viewer.desktop;\nx-scheme-handler/acestream=swarmplay.desktop;\n"
+            "# user associations\n[Default Applications]\ntext/html=firefox.desktop\nx-scheme-handler/acestream=swarmplay.desktop;\napplication/x-acelive=swarmplay.desktop;\n\n[Added Associations]\nimage/png=viewer.desktop;\nx-scheme-handler/acestream=swarmplay.desktop;\napplication/x-acelive=swarmplay.desktop;\n"
         );
 
         // Unregister removes only Swarmplay's entries. The other application stays installed
