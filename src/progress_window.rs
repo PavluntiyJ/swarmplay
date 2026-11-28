@@ -238,7 +238,7 @@ mod backend {
 
     unsafe extern "system" fn callback(
         hwnd: HWND,
-        msg: TASKDIALOG_NOTIFICATIONS,
+        msg: u32,
         _wparam: WPARAM,
         _lparam: LPARAM,
         data: isize,
@@ -246,7 +246,8 @@ mod backend {
         // Safety: `data` is the `Ui` passed in `lpCallbackData`; it lives on the window
         // thread's stack until `TaskDialogIndirect` returns, and only this thread uses it.
         let ui = unsafe { &*(data as *const Ui) };
-        match msg {
+        // The callback receives a `u32`; the notification constants are `i32`.
+        match msg as TASKDIALOG_NOTIFICATIONS {
             TDN_CREATED | TDN_TIMER => {
                 refresh(ui, hwnd);
                 S_OK
