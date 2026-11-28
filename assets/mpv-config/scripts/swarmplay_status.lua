@@ -50,7 +50,9 @@ local UI_LANG = (os.getenv("SWARMPLAY_UI_LANG") == "ru") and "ru" or "en"
 -- Texts of the window and the status overlay. English is the fallback.
 local TEXTS = {
     en = {
-        idle_hint = "Click a stream link in your browser, or paste it here (Ctrl+V)",
+        idle_hint = "Click a stream link in your browser, or drag it here, or paste it (Ctrl+V or the button below)",
+        paste_button = "Paste link",
+        paste_hint = "Ctrl+V",
         paste_empty = "The clipboard has no text to open.",
         link_invalid = "That is not a stream link: %s",
         opening = "Opening the link...",
@@ -96,7 +98,9 @@ local TEXTS = {
         err_no_space = "Not enough free disk space.",
     },
     ru = {
-        idle_hint = "Нажмите на ссылку на трансляцию в браузере или вставьте её сюда (Ctrl+V)",
+        idle_hint = "Нажмите на ссылку на трансляцию в браузере, перетащите её сюда или вставьте (Ctrl+V или кнопка ниже)",
+        paste_button = "Вставить ссылку",
+        paste_hint = "Ctrl+V",
         paste_empty = "В буфере обмена нет текста.",
         link_invalid = "Это не ссылка на трансляцию: %s",
         opening = "Открываю ссылку...",
@@ -194,6 +198,10 @@ overlay.res_y = 720
 
 -- Retry button hit-box in virtual 1280x720 ASS coordinates (wider for the longer Russian label).
 local RETRY_BTN = { x1 = 32, y1 = 84, x2 = (UI_LANG == "ru") and 272 or 212, y2 = 126 }
+-- "Paste link" button of the idle screen (same coordinate space), centered below the idle hint.
+-- Sized for the longer Russian label in both languages.
+local PASTE_BTN = { x1 = 470, y1 = 412, x2 = 810, y2 = 456 }
+local paste_bindings_active = false
 
 local state = IDLE_MODE and "idle" or "connecting" -- "idle" | "connecting" | "playing" | "reconnecting" | "failed"
 local start_time = mp.get_time()
@@ -325,6 +333,14 @@ local function remove_retry_bindings()
     mp.remove_key_binding("swarmplay-retry-lower-ru")
     mp.remove_key_binding("swarmplay-retry-upper-ru")
     mp.remove_key_binding("swarmplay-retry-mouse")
+end
+
+local function remove_paste_bindings()
+    if not paste_bindings_active then
+        return
+    end
+    paste_bindings_active = false
+    mp.remove_key_binding("swarmplay-paste-mouse")
 end
 
 local function map_error_code(code)
@@ -1002,6 +1018,7 @@ local function cleanup()
     cancel_stream_requests()
     cancel_bridge_requests()
     remove_retry_bindings()
+    remove_paste_bindings()
     clear_overlay()
 end
 
@@ -1027,7 +1044,44 @@ local function show_center(text, is_error)
         return
     end
     local color = is_error and "\\c&H6B6BFF&" or "\\c&HFFFFFF&"
-    overlay.data = string.format("{\\an5\\pos(640,360)\\fs28\\bord2.5\\shad1%s\\3c&H101010&}%s", color, to_ass(text))
+    local button_ass = ""
+    if state == "idle" then
+        button_ass = string.format(
+            "\n{\\an5\\pos(%d,%d)\\fs26\\bord2\\shad1\\c&H202020&\\3c&HFFFFFF&\\4c&HE0E0E0&} [ %s ] ",
+            math.floor((PASTE_BTN.x1 + PASTE_BTN.x2) / 2),
+            math.floor((PASTE_BTN.y1 + PASTE_BTN.y2) / 2),
+            ass_escape(tr("paste_button"))
+        )
+        if not paste_bindings_active then
+            paste_bindings_active = true
+            -- Shadows `MBTN_LEFT cycle pause` from input.conf only while the idle screen is
+            -- shown; clicks outside the button keep that behavior.
+            mp.add_forced_key_binding("MBTN_LEFT", "swarmplay-paste-mouse", function()
+                if state ~= "idle" then
+                    remove_paste_bindings()
+                    mp.commandv("cycle", "pause")
+                    return
+                end
+                local mx, my = mp.get_mouse_pos()
+                local osd_w, osd_h = mp.get_osd_size()
+                if mx and my and osd_w and osd_h and osd_w > 0 and osd_h > 0 then
+                    local vx = (mx / osd_w) * overlay.res_x
+                    local vy = (my / osd_h) * overlay.res_y
+                    if vx >= PASTE_BTN.x1 and vx <= PASTE_BTN.x2 and vy >= PASTE_BTN.y1 and vy <= PASTE_BTN.y2 then
+                        mp.commandv("script-message-to", mp.get_script_name(), "swarmplay-menu", "paste-link")
+                        return
+                    end
+                end
+                mp.commandv("cycle", "pause")
+            end)
+        end
+    end
+    overlay.data = string.format(
+        "{\\an5\\pos(640,360)\\fs28\\bord2.5\\shad1%s\\3c&H101010&}%s%s",
+        color,
+        to_ass(text),
+        button_ass
+    )
     overlay:update()
 end
 
@@ -1338,6 +1392,7 @@ local function build_menu(current)
         }
     end
     local items = {}
+    items[#items + 1] = item("paste_button", "paste-link", tr("paste_hint"))
     if not SANDBOXED then
         items[#items + 1] = item("link_handling", "toggle-links", link_state_label(current))
     end
@@ -1363,7 +1418,9 @@ local function open_swarmplay_menu()
 end
 
 local function on_menu_action(action)
-    if action == "toggle-links" then
+    if action == "paste-link" then
+        paste_link()
+    elseif action == "toggle-links" then
         if SANDBOXED or link_state == "unsupported" then
             show_notice(tr("links_failed"), true)
             return
@@ -1430,6 +1487,7 @@ local function on_switch(stream_url, status_url, reopen_url, health_url, api_mod
 
     stop_stall_timer()
     remove_retry_bindings()
+    remove_paste_bindings()
     notice_timer = kill_timer(notice_timer)
     state = "connecting"
     start_time = mp.get_time()
