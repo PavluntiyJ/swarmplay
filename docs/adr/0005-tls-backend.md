@@ -32,3 +32,7 @@ Key reasons:
 - Every `ureq::Agent` in Swarmplay must be constructed via `swarmplay::http::build_http_agent` (or `build_http_agent_with_roots` in tests).
 - `Cargo.toml` no longer enables `native-tls`; Linux packaging in Phase 3 does not depend on OpenSSL development headers or runtime `libssl` SONAME matching.
 - `swarmplay --diagnose` verifies live HTTPS connectivity against the pinned `mpv` URL using `HEAD` (with a 64-byte `Range` `GET` fallback) so broken TLS configuration or blocked HTTPS access is caught immediately.
+
+## Update: `ureq` 3
+
+With `ureq` 3 the same decision is wired through `ureq`'s own TLS config: features `rustls-no-provider` and `platform-verifier` (no bundled WebPKI roots, no `gzip`), the `ring` provider passed with `TlsConfigBuilder::unversioned_rustls_crypto_provider`, and `RootCerts::PlatformVerifier`. Every agent sets its root certificates explicitly, because the `ureq` default (`RootCerts::WebPki`) panics when that feature is off. `src/http.rs` also turns off two `ureq` 3 defaults that `ureq` 2 did not have: proxies taken from the environment (`proxy(None)`; a `HTTP_PROXY` must never receive engine calls on `127.0.0.1`) and HTTP status codes returned as errors (`http_status_as_error(false)`; call sites check the status and read error bodies). The download "read" timeout maps to `timeout_per_read`, so a stalled transfer still fails while a slow one that keeps receiving data does not.

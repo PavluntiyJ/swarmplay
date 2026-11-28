@@ -299,15 +299,11 @@ impl StatusMonitorGuard {
             while !thread_stop.load(Ordering::Relaxed) {
                 let snapshot = match agent.get(&status_url).call() {
                     Ok(resp) => {
-                        let code = resp.status();
-                        let body = resp.into_string().unwrap_or_default();
+                        let code = resp.status().as_u16();
+                        let body = resp.into_body().read_to_string().unwrap_or_default();
                         format!("HTTP {code}: {}", body.trim())
                     }
-                    Err(ureq::Error::Status(code, resp)) => {
-                        let body = resp.into_string().unwrap_or_default();
-                        format!("HTTP {code}: {}", body.trim())
-                    }
-                    Err(ureq::Error::Transport(err)) => format!("transport error: {err}"),
+                    Err(err) => format!("transport error: {err}"),
                 };
 
                 if snapshot != last_snapshot {

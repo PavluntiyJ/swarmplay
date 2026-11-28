@@ -25,7 +25,11 @@ fn download_and_install_mpv<F>(
 where
     F: FnMut(u64, Option<u64>),
 {
-    let agent = ureq::AgentBuilder::new().build();
+    let agent = ureq::Agent::config_builder()
+        .proxy(None)
+        .http_status_as_error(false)
+        .build()
+        .new_agent();
     download_and_install_mpv_with_agent(&agent, url, expected_sha256, dest_dir, on_progress)
 }
 

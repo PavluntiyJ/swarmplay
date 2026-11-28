@@ -238,7 +238,10 @@ fn http_agent_completes_https_request_with_trusted_test_cert() {
         .call()
         .expect("HTTPS request should succeed with trusted cert");
     assert_eq!(resp.status(), 200);
-    let body = resp.into_string().expect("read response body");
+    let body = resp
+        .into_body()
+        .read_to_string()
+        .expect("read response body");
     assert_eq!(body, "hello over tls");
 }
 

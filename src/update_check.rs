@@ -92,22 +92,23 @@ pub fn check_for_update(current_version: &str) -> Result<Option<UpdateNotice>, S
 
     let response = agent
         .get(LATEST_RELEASE_API_URL)
-        .set("User-Agent", &user_agent)
-        .set("Accept", "application/vnd.github+json")
+        .header("User-Agent", &user_agent)
+        .header("Accept", "application/vnd.github+json")
         .call()
-        .map_err(|err| match err {
-            ureq::Error::Status(code, _) => format!("HTTP {code}"),
-            ureq::Error::Transport(t) => t.to_string(),
-        })?;
+        .map_err(|err| err.to_string())?;
 
     if response.status() != 200 {
         return Err(format!("HTTP {}", response.status()));
     }
 
     // The release JSON is a few kilobytes; never read an unbounded body.
-    let payload: LatestReleaseResponse =
-        serde_json::from_reader(response.into_reader().take(MAX_RELEASE_JSON_BYTES))
-            .map_err(|err| format!("invalid release JSON: {err}"))?;
+    let payload: LatestReleaseResponse = serde_json::from_reader(
+        response
+            .into_body()
+            .into_reader()
+            .take(MAX_RELEASE_JSON_BYTES),
+    )
+    .map_err(|err| format!("invalid release JSON: {err}"))?;
     // The tag is shown in the player: plain printable text only.
     if payload.tag_name.len() > 64 || payload.tag_name.chars().any(char::is_control) {
         return Err("invalid release tag".to_owned());

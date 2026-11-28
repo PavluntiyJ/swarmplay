@@ -472,39 +472,34 @@ fn probe_https_endpoint(agent: &ureq::Agent, url: &str) -> Result<(u16, u128), S
     let user_agent = format!("{APP_NAME}/{APP_VERSION} (curl-compatible)");
     let started = Instant::now();
 
-    let response = match agent.head(url).set("User-Agent", &user_agent).call() {
-        Ok(resp) => resp,
-        Err(ureq::Error::Status(405 | 501, _)) => {
-            // Fall back to a tiny byte-range GET when HEAD is disabled by an upstream mirror.
-            let resp = agent
-                .get(url)
-                .set("User-Agent", &user_agent)
-                .set("Range", "bytes=0-63")
-                .call()
-                .map_err(|err| format_ureq_error(err, url))?;
-            let status = resp.status();
-            let mut buf = [0u8; 64];
-            let _ = resp.into_reader().take(64).read(&mut buf);
-            return validate_https_status(status, started.elapsed().as_millis());
-        }
-        Err(err) => return Err(format_ureq_error(err, url)),
-    };
+    let response = agent
+        .head(url)
+        .header("User-Agent", &user_agent)
+        .call()
+        .map_err(|err| err.to_string())?;
+    let status = response.status().as_u16();
+    if matches!(status, 405 | 501) {
+        // Fall back to a tiny byte-range GET when HEAD is disabled by an upstream mirror.
+        let resp = agent
+            .get(url)
+            .header("User-Agent", &user_agent)
+            .header("Range", "bytes=0-63")
+            .call()
+            .map_err(|err| err.to_string())?;
+        let status = resp.status().as_u16();
+        let mut buf = [0u8; 64];
+        let _ = resp.into_body().into_reader().take(64).read(&mut buf);
+        return validate_https_status(status, url, started.elapsed().as_millis());
+    }
 
-    validate_https_status(response.status(), started.elapsed().as_millis())
+    validate_https_status(status, url, started.elapsed().as_millis())
 }
 
-fn validate_https_status(status: u16, elapsed_ms: u128) -> Result<(u16, u128), String> {
+fn validate_https_status(status: u16, url: &str, elapsed_ms: u128) -> Result<(u16, u128), String> {
     if (200..300).contains(&status) {
         Ok((status, elapsed_ms))
     } else {
-        Err(format!("unexpected HTTP status {status}"))
-    }
-}
-
-fn format_ureq_error(err: ureq::Error, url: &str) -> String {
-    match err {
-        ureq::Error::Status(code, _) => format!("HTTP {code} from {url}"),
-        ureq::Error::Transport(transport) => transport.to_string(),
+        Err(format!("HTTP {status} from {url}"))
     }
 }
 
