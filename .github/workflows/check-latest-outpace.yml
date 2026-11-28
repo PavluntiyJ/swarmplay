@@ -16,7 +16,7 @@ jobs:
   # inside a script).
   check:
     name: Contract check against latest Outpace release
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     outputs:
       repo: ${{ steps.fetch.outputs.repo }}
       tag: ${{ steps.fetch.outputs.tag }}
@@ -212,7 +212,7 @@ jobs:
     name: Report results
     needs: check
     if: always()
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       issues: write
     steps:
