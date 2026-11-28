@@ -11,7 +11,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use sha2::{Digest, Sha256};
 
 use swarmplay::mpv_download::{
-    DownloadError, download_and_install_mpv_with_agent, extract_verified_archive,
+    DownloadError, acquire_install_lock, download_and_install_mpv_with_agent,
+    download_and_install_mpv_with_cancel, extract_verified_archive,
 };
 
 /// The production agent is HTTPS-only; these tests serve plain HTTP from a local mock.
@@ -333,6 +334,87 @@ fn truncated_stream_and_http_500_fail_with_network_error_and_clean_up() {
     assert!(matches!(http_err, DownloadError::Network(_)));
     assert!(!dest_500.exists());
     assert!(!root.join("err500").join("mpv.download.part").exists());
+}
+
+#[test]
+fn cancel_during_download_stops_and_cleans_up() {
+    let root = unique_temp_dir("cancel");
+    let _cleanup = DirCleanup(root.clone());
+
+    // Several chunks, so the download loop runs again after the first progress callback.
+    let body = vec![0u8; 512 * 1024];
+    let (url, server) = spawn_single_response_server(http_200_response(&body));
+    let dest_dir = root.join("install").join("mpv");
+    let cancel = AtomicBool::new(false);
+    let agent = ureq::AgentBuilder::new().build();
+
+    let mut calls = 0;
+    let err = download_and_install_mpv_with_cancel(
+        &agent,
+        &url,
+        &"a".repeat(64),
+        &dest_dir,
+        |_, _| {
+            calls += 1;
+            cancel.store(true, Ordering::Relaxed);
+        },
+        &cancel,
+    )
+    .expect_err("cancelled download must fail");
+    server.shutdown();
+
+    assert!(matches!(err, DownloadError::Cancelled), "{err}");
+    assert_eq!(calls, 1, "the loop must stop right after the cancel");
+    assert!(!dest_dir.exists());
+    assert!(!root.join("install").join("mpv.download.part").exists());
+}
+
+#[test]
+fn install_lock_makes_a_second_process_wait_until_released() {
+    let root = unique_temp_dir("lock");
+    let _cleanup = DirCleanup(root.clone());
+    let dest_dir = root.join("install").join("mpv");
+    let never = AtomicBool::new(false);
+
+    let holder =
+        acquire_install_lock(&dest_dir, &never, || panic!("lock is free")).expect("first lock");
+    assert!(root.join("install").join("mpv.install.lock").is_file());
+
+    // A waiter can give up with Cancel while the lock is held.
+    let cancel = Arc::new(AtomicBool::new(false));
+    let waited = Arc::new(AtomicBool::new(false));
+    let waiter = {
+        let (dest_dir, cancel, waited) =
+            (dest_dir.clone(), Arc::clone(&cancel), Arc::clone(&waited));
+        thread::spawn(move || {
+            acquire_install_lock(&dest_dir, &cancel, || waited.store(true, Ordering::Relaxed))
+                .map(drop)
+        })
+    };
+    thread::sleep(Duration::from_millis(300));
+    cancel.store(true, Ordering::Relaxed);
+    let result = waiter.join().expect("waiter thread");
+    assert!(
+        matches!(result, Err(DownloadError::Cancelled)),
+        "{result:?}"
+    );
+    assert!(waited.load(Ordering::Relaxed));
+
+    // A waiter gets the lock once the holder releases it.
+    let waited = Arc::new(AtomicBool::new(false));
+    let waiter = {
+        let (dest_dir, waited) = (dest_dir.clone(), Arc::clone(&waited));
+        thread::spawn(move || {
+            let never = AtomicBool::new(false);
+            acquire_install_lock(&dest_dir, &never, || waited.store(true, Ordering::Relaxed))
+                .map(drop)
+        })
+    };
+    thread::sleep(Duration::from_millis(300));
+    drop(holder);
+    let result = waiter.join().expect("waiter thread");
+    assert!(result.is_ok(), "{result:?}");
+    assert!(waited.load(Ordering::Relaxed));
 }
 
 /// Audit F-04: an entry name with `..` must not write outside the extraction directory.

@@ -372,7 +372,10 @@ fn ensure_mpv_ready(
                 ));
                 mpv_download::ensure_windows_mpv_interactive(&install_dir, logger)
                     .map(player::MpvProgram::Native)
-                    .map_err(|dl_err| format!("{}: {dl_err}", i18n::error_prefix::MPV_PREPARE))
+                    .map_err(|dl_err| match dl_err {
+                        mpv_download::DownloadError::Cancelled => i18n::USER_CANCELLED.to_owned(),
+                        other => format!("{}: {other}", i18n::error_prefix::MPV_PREPARE),
+                    })
             }
             #[cfg(not(windows))]
             {
@@ -1183,6 +1186,11 @@ fn main() -> ExitCode {
 
     let exit_code = match run(&opts, debug_mode) {
         Ok(()) => ExitCode::SUCCESS,
+        // The user stopped it themself (Cancel in the mpv download window): no error dialog.
+        Err(err) if err == i18n::USER_CANCELLED => {
+            eprintln!("{APP_NAME}: {err}");
+            ExitCode::FAILURE
+        }
         Err(err) => {
             let masked = mask_sensitive(&err);
             eprintln!("{APP_NAME} error: {masked}");

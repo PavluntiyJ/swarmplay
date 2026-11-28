@@ -138,6 +138,7 @@ Type: filesandordirs; Name: "{app}\mpv"
 Type: files; Name: "{app}\mpv.download.part"
 Type: filesandordirs; Name: "{app}\mpv.staging"
 Type: filesandordirs; Name: "{app}\mpv.old"
+Type: files; Name: "{app}\mpv.install.lock"
 Type: dirifempty; Name: "{app}"
 
 [Code]
