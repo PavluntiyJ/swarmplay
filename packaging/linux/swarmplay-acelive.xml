@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-acelive">
+    <comment>P2P live stream file</comment>
+    <glob pattern="*.acelive"/>
+  </mime-type>
+</mime-info>

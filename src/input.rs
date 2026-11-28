@@ -3,7 +3,10 @@
 use std::collections::HashSet;
 use std::error::Error;
 use std::fmt;
+use std::fs;
+use std::io::Read;
 use std::net::Ipv4Addr;
+use std::path::{Path, PathBuf};
 
 use url::{Host, Url, form_urlencoded};
 
@@ -11,6 +14,9 @@ use crate::ip_mask::{IpAliases, mask_ip_addresses};
 
 /// Maximum accepted length of a raw playback input in bytes.
 pub const MAX_INPUT_LEN: usize = 4096;
+
+/// Maximum accepted size of a local `.acelive` transport file (1 MiB).
+pub const MAX_LOCAL_TRANSPORT_BYTES: usize = 1024 * 1024;
 
 /// Engine-neutral description of what to play, produced by the link parser.
 ///
@@ -26,6 +32,18 @@ pub enum StreamSelector {
     /// string (`id=..&index=..`, `url=..`, `magnet=..`, or other parameters). Never contains a
     /// `format` parameter.
     Forward(String),
+    /// Validated path to a local `.acelive` transport file (served via an isolated engine).
+    LocalTransportFile(PathBuf),
+}
+
+impl StreamSelector {
+    /// Returns the local `.acelive` path if this selector refers to a local transport file.
+    pub fn local_transport_file(&self) -> Option<&Path> {
+        match self {
+            Self::LocalTransportFile(path) => Some(path.as_path()),
+            _ => None,
+        }
+    }
 }
 
 /// Validated playback request.
@@ -67,6 +85,7 @@ pub enum InputError {
     UnsupportedScheme(String),
     InvalidSelector(String),
     InvalidTargetUrl(String),
+    InvalidLocalFile(String),
 }
 
 impl fmt::Display for InputError {
@@ -91,6 +110,7 @@ impl fmt::Display for InputError {
             }
             Self::InvalidSelector(reason) => write!(f, "invalid stream selector: {reason}"),
             Self::InvalidTargetUrl(reason) => write!(f, "invalid target URL: {reason}"),
+            Self::InvalidLocalFile(reason) => write!(f, "invalid .acelive file: {reason}"),
         }
     }
 }
@@ -115,13 +135,86 @@ impl InputError {
             Self::UnsupportedScheme(scheme) => format!("неподдерживаемая схема ссылки: {scheme}"),
             Self::InvalidSelector(reason) => format!("неверный идентификатор трансляции: {reason}"),
             Self::InvalidTargetUrl(reason) => format!("неверный адрес в ссылке: {reason}"),
+            Self::InvalidLocalFile(reason) => format!("неверный файл .acelive: {reason}"),
         }
     }
 }
 
 impl Error for InputError {}
 
-/// Parses and safety-validates an untrusted CLI argument or `acestream://` URI.
+fn has_acelive_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("acelive"))
+}
+
+fn starts_with_any_remote_scheme(s: &str) -> bool {
+    [
+        "acestream://",
+        "acestream:?",
+        "magnet:",
+        "http://",
+        "https://",
+        "file://",
+    ]
+    .into_iter()
+    .any(|prefix| starts_with_ignore_ascii_case(s, prefix))
+        || s.contains("://")
+}
+
+/// Validates a local `.acelive` transport file: regular file, `1..=1 MiB`, and starts with `b'd'`.
+pub fn validate_local_acelive_file(path: &Path) -> Result<PathBuf, InputError> {
+    let meta = fs::metadata(path)
+        .map_err(|err| InputError::InvalidLocalFile(format!("cannot read file metadata: {err}")))?;
+    if !meta.is_file() {
+        return Err(InputError::InvalidLocalFile(
+            "path is not a regular file".to_owned(),
+        ));
+    }
+    let meta_len = meta.len();
+    if meta_len == 0 {
+        return Err(InputError::InvalidLocalFile("file is empty".to_owned()));
+    }
+    if meta_len > MAX_LOCAL_TRANSPORT_BYTES as u64 {
+        return Err(InputError::InvalidLocalFile(format!(
+            "file exceeds maximum size ({meta_len} > {MAX_LOCAL_TRANSPORT_BYTES} bytes)"
+        )));
+    }
+
+    let file = fs::File::open(path)
+        .map_err(|err| InputError::InvalidLocalFile(format!("cannot open file: {err}")))?;
+    let mut bytes = Vec::with_capacity((meta_len as usize).min(MAX_LOCAL_TRANSPORT_BYTES));
+    file.take((MAX_LOCAL_TRANSPORT_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|err| InputError::InvalidLocalFile(format!("cannot read file: {err}")))?;
+    if bytes.is_empty() {
+        return Err(InputError::InvalidLocalFile("file is empty".to_owned()));
+    }
+    if bytes.len() > MAX_LOCAL_TRANSPORT_BYTES {
+        return Err(InputError::InvalidLocalFile(format!(
+            "file exceeds maximum size ({} > {MAX_LOCAL_TRANSPORT_BYTES} bytes)",
+            bytes.len()
+        )));
+    }
+    if bytes[0] != b'd' {
+        return Err(InputError::InvalidLocalFile(
+            "file is not a valid bencoded descriptor".to_owned(),
+        ));
+    }
+
+    Ok(fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()))
+}
+
+fn local_acelive_target(path: &Path) -> Result<PlaybackTarget, InputError> {
+    let canonical = validate_local_acelive_file(path)?;
+    Ok(PlaybackTarget {
+        raw_masked: "<local .acelive file>".to_owned(),
+        selector: StreamSelector::LocalTransportFile(canonical),
+        display_id: "local:acelive".to_owned(),
+    })
+}
+
+/// Parses and safety-validates an untrusted CLI argument, `acestream://` URI, or `.acelive` path.
 pub fn parse_playback_input(raw: &str) -> Result<PlaybackTarget, InputError> {
     if raw.bytes().any(|b| b < 0x20 || b == 0x7f) {
         return Err(InputError::ControlCharacter);
@@ -145,6 +238,20 @@ pub fn parse_playback_input(raw: &str) -> Result<PlaybackTarget, InputError> {
             max: MAX_INPUT_LEN,
         });
     }
+
+    // Local .acelive files and file:// URLs may contain spaces, backslashes, and non-ASCII UTF-8,
+    // so check them before the URI-only whitespace/ASCII character checks.
+    if strip_prefix_ignore_ascii_case(trimmed, "file://").is_some()
+        && let Ok(url) = Url::parse(trimmed)
+        && let Ok(path) = url.to_file_path()
+        && has_acelive_extension(&path)
+    {
+        return local_acelive_target(&path);
+    }
+    if !starts_with_any_remote_scheme(trimmed) && has_acelive_extension(Path::new(trimmed)) {
+        return local_acelive_target(Path::new(trimmed));
+    }
+
     if trimmed.chars().any(char::is_whitespace) {
         return Err(InputError::Whitespace);
     }
@@ -1472,5 +1579,105 @@ mod tests {
         assert!(!masked_outpace.contains("news"));
         assert!(masked_outpace.contains(r#"title="<redacted>""#));
         assert!(masked_outpace.contains("categories=[<redacted>]"));
+    }
+
+    #[test]
+    fn parses_valid_local_acelive_paths_and_file_urls() {
+        let dir = std::env::temp_dir().join(format!(
+            "swarmplay-acelive-input-{}-Поток Test",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).expect("create temp dir");
+
+        let valid_path = dir.join("My Stream Поток.acelive");
+        fs::write(&valid_path, b"d8:announce19:http://127.0.0.1/ae").expect("write valid");
+
+        let target =
+            parse_playback_input(&valid_path.to_string_lossy()).expect("valid local .acelive");
+        assert_eq!(target.raw_masked, "<local .acelive file>");
+        assert_eq!(target.display_id(), "local:acelive");
+        assert_eq!(
+            target.selector.local_transport_file(),
+            Some(
+                fs::canonicalize(&valid_path)
+                    .unwrap_or_else(|_| valid_path.clone())
+                    .as_path()
+            )
+        );
+
+        let file_url = Url::from_file_path(&valid_path).expect("file URL");
+        let url_target = parse_playback_input(file_url.as_str()).expect("valid file:// .acelive");
+        assert_eq!(url_target, target);
+
+        let upper_ext = dir.join("Upper Case.ACELIVE");
+        fs::write(&upper_ext, b"d4:infoe").expect("write upper ext");
+        let upper_target =
+            parse_playback_input(&upper_ext.to_string_lossy()).expect("uppercase .ACELIVE");
+        assert!(upper_target.selector.local_transport_file().is_some());
+
+        // Remote .acelive URL still uses Forward("url=...").
+        let http_target =
+            parse_playback_input("http://example.com/a.acelive").expect("http .acelive");
+        assert_eq!(
+            http_target.selector,
+            StreamSelector::Forward("url=http%3A%2F%2Fexample.com%2Fa.acelive".to_owned())
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rejects_invalid_local_acelive_inputs() {
+        let dir =
+            std::env::temp_dir().join(format!("swarmplay-acelive-invalid-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("create temp dir");
+
+        let missing = dir.join("missing.acelive");
+        assert!(matches!(
+            parse_playback_input(&missing.to_string_lossy()),
+            Err(InputError::InvalidLocalFile(_))
+        ));
+
+        let as_dir = dir.join("folder.acelive");
+        fs::create_dir_all(&as_dir).expect("create dir");
+        assert!(matches!(
+            parse_playback_input(&as_dir.to_string_lossy()),
+            Err(InputError::InvalidLocalFile(_))
+        ));
+
+        let empty = dir.join("empty.acelive");
+        fs::write(&empty, b"").expect("write empty");
+        assert!(matches!(
+            parse_playback_input(&empty.to_string_lossy()),
+            Err(InputError::InvalidLocalFile(_))
+        ));
+
+        let oversized = dir.join("too_big.acelive");
+        fs::write(&oversized, vec![b'd'; MAX_LOCAL_TRANSPORT_BYTES + 1]).expect("write big");
+        assert!(matches!(
+            parse_playback_input(&oversized.to_string_lossy()),
+            Err(InputError::InvalidLocalFile(_))
+        ));
+
+        let non_bencoded = dir.join("plain.acelive");
+        fs::write(&non_bencoded, b"not bencoded").expect("write plain");
+        assert!(matches!(
+            parse_playback_input(&non_bencoded.to_string_lossy()),
+            Err(InputError::InvalidLocalFile(_))
+        ));
+
+        // Non-.acelive file:// still reports UnsupportedScheme("file").
+        assert_eq!(
+            parse_playback_input("file:///etc/passwd"),
+            Err(InputError::UnsupportedScheme("file".to_owned()))
+        );
+
+        let err = InputError::InvalidLocalFile("bad".to_owned());
+        assert_eq!(
+            err.localized(crate::i18n::Lang::Ru),
+            "неверный файл .acelive: bad"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

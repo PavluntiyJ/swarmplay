@@ -48,6 +48,8 @@ pub struct SupervisorOptions {
     pub startup_timeout: Duration,
     /// Interval between session lock and child-liveness checks.
     pub poll_interval: Duration,
+    /// Extra environment variables passed to the spawned Outpace process.
+    pub extra_env: Vec<(String, String)>,
 }
 
 impl Default for SupervisorOptions {
@@ -56,6 +58,7 @@ impl Default for SupervisorOptions {
             outpace_bin: None,
             startup_timeout: DEFAULT_STARTUP_TIMEOUT,
             poll_interval: DEFAULT_POLL_INTERVAL,
+            extra_env: Vec::new(),
         }
     }
 }
@@ -317,6 +320,7 @@ pub fn run_supervisor_with_options(
     logger.debug(&format!("Resolved Outpace binary: {}", bin.display()));
 
     let mut cmd = build_outpace_command(&bin, port, paths, config);
+    cmd.envs(options.extra_env.iter().map(|(k, v)| (k, v)));
     let mut child = match Logger::new_named(&paths.logs_dir, "outpace.log") {
         Ok(outpace_logger) => ManagedChild::spawn_logged(&mut cmd, Arc::new(outpace_logger)),
         Err(err) => {

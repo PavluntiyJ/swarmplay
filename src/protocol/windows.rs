@@ -10,9 +10,18 @@ use super::{ProtocolError, RegistrationStatus};
 
 /// Default HKCU subkey for the per-user `acestream://` protocol class.
 pub const ACESTREAM_CLASS_SUBKEY: &str = r"Software\Classes\acestream";
+/// Default HKCU subkey for the per-user `.acelive` file extension association.
+pub const ACELIVE_EXT_SUBKEY: &str = r"Software\Classes\.acelive";
+/// ProgID registered by Swarmplay for `.acelive` files.
+pub const ACELIVE_PROGID: &str = "Swarmplay.Acelive";
+/// Default HKCU subkey for Swarmplay's `.acelive` ProgID.
+pub const ACELIVE_PROGID_SUBKEY: &str = r"Software\Classes\Swarmplay.Acelive";
 
 const PROTOCOL_DESCRIPTION: &str = "URL:Swarmplay link";
+const ACELIVE_DESCRIPTION: &str = "Swarmplay stream file";
+const ACELIVE_CONTENT_TYPE: &str = "application/x-acelive";
 const URL_PROTOCOL_VALUE: &str = "URL Protocol";
+const CONTENT_TYPE_VALUE: &str = "Content Type";
 const MANAGED_VALUE_NAME: &str = "SwarmplayManaged";
 const DEFAULT_ICON_SUBKEY: &str = "DefaultIcon";
 const SHELL_OPEN_COMMAND_SUBKEY: &str = r"shell\open\command";
@@ -64,14 +73,22 @@ pub fn is_registered() -> Result<bool, ProtocolError> {
     is_registered_under(ACESTREAM_CLASS_SUBKEY)
 }
 
-/// Registers `exe_path` under `HKCU\Software\Classes\acestream` with Swarmplay ownership metadata.
+/// Registers `exe_path` under `HKCU\Software\Classes\acestream` and `.acelive` with Swarmplay
+/// ownership metadata.
 pub fn register(exe_path: &Path) -> Result<(), ProtocolError> {
-    register_under(ACESTREAM_CLASS_SUBKEY, exe_path)
+    register_under(ACESTREAM_CLASS_SUBKEY, exe_path)?;
+    register_acelive_under(
+        ACELIVE_EXT_SUBKEY,
+        ACELIVE_PROGID_SUBKEY,
+        ACELIVE_PROGID,
+        exe_path,
+    )
 }
 
-/// Removes `HKCU\Software\Classes\acestream` if and only if it is owned by Swarmplay.
+/// Removes `HKCU\Software\Classes\acestream` and `.acelive` entries owned by Swarmplay.
 pub fn unregister() -> Result<(), ProtocolError> {
-    unregister_under(ACESTREAM_CLASS_SUBKEY)
+    unregister_under(ACESTREAM_CLASS_SUBKEY)?;
+    unregister_acelive_under(ACELIVE_EXT_SUBKEY, ACELIVE_PROGID_SUBKEY, ACELIVE_PROGID)
 }
 
 /// Returns `true` when `HKCU\<base_subkey>` is owned by Swarmplay and has an open command.
@@ -100,14 +117,7 @@ pub fn is_registered_under(base_subkey: &str) -> Result<bool, ProtocolError> {
     }
 }
 
-/// Writes Swarmplay's `acestream://` protocol handler entries under `HKCU\<base_subkey>`.
-pub fn register_under(base_subkey: &str, exe_path: &Path) -> Result<(), ProtocolError> {
-    let exe_str = validate_exe_path(exe_path)?;
-    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-
-    let (key, _) = hkcu.create_subkey(base_subkey)?;
-    key.set_value("", &PROTOCOL_DESCRIPTION)?;
-    key.set_value(URL_PROTOCOL_VALUE, &"")?;
+fn write_handler_class(key: &RegKey, exe_str: &str) -> Result<(), ProtocolError> {
     key.set_value(MANAGED_VALUE_NAME, &1u32)?;
 
     let (icon_key, _) = key.create_subkey(DEFAULT_ICON_SUBKEY)?;
@@ -117,6 +127,69 @@ pub fn register_under(base_subkey: &str, exe_path: &Path) -> Result<(), Protocol
     cmd_key.set_value("", &format!("\"{exe_str}\" \"%1\""))?;
 
     Ok(())
+}
+
+/// Writes Swarmplay's `acestream://` protocol handler entries under `HKCU\<base_subkey>`.
+pub fn register_under(base_subkey: &str, exe_path: &Path) -> Result<(), ProtocolError> {
+    let exe_str = validate_exe_path(exe_path)?;
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+
+    let (key, _) = hkcu.create_subkey(base_subkey)?;
+    key.set_value("", &PROTOCOL_DESCRIPTION)?;
+    key.set_value(URL_PROTOCOL_VALUE, &"")?;
+    write_handler_class(&key, &exe_str)
+}
+
+/// Writes Swarmplay's `.acelive` ProgID and extension association under `HKCU`.
+pub fn register_acelive_under(
+    ext_subkey: &str,
+    progid_subkey: &str,
+    progid: &str,
+    exe_path: &Path,
+) -> Result<(), ProtocolError> {
+    let exe_str = validate_exe_path(exe_path)?;
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+
+    let (progid_key, _) = hkcu.create_subkey(progid_subkey)?;
+    progid_key.set_value("", &ACELIVE_DESCRIPTION)?;
+    write_handler_class(&progid_key, &exe_str)?;
+
+    let (ext_key, _) = hkcu.create_subkey(ext_subkey)?;
+    ext_key.set_value("", &progid)?;
+    ext_key.set_value(CONTENT_TYPE_VALUE, &ACELIVE_CONTENT_TYPE)?;
+
+    Ok(())
+}
+
+/// Deletes `HKCU\<ext_subkey>` only if its default value equals `progid`, and deletes
+/// `HKCU\<progid_subkey>` only if its `shell\open\command` still launches `swarmplay.exe`.
+pub fn unregister_acelive_under(
+    ext_subkey: &str,
+    progid_subkey: &str,
+    progid: &str,
+) -> Result<(), ProtocolError> {
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    match hkcu.open_subkey_with_flags(ext_subkey, KEY_READ) {
+        Ok(ext_key) => {
+            let owns_ext = match ext_key.get_value::<String, _>("") {
+                Ok(value) => value == progid,
+                Err(err) if err.kind() == ErrorKind::NotFound => false,
+                Err(err) => return Err(ProtocolError::Io(err)),
+            };
+            drop(ext_key);
+            if owns_ext {
+                match hkcu.delete_subkey_all(ext_subkey) {
+                    Ok(()) => {}
+                    Err(err) if err.kind() == ErrorKind::NotFound => {}
+                    Err(err) => return Err(ProtocolError::Io(err)),
+                }
+            }
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => {}
+        Err(err) => return Err(ProtocolError::Io(err)),
+    }
+
+    unregister_under(progid_subkey)
 }
 
 /// Deletes `HKCU\<base_subkey>` only when its `shell\open\command` still launches

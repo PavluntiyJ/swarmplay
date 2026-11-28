@@ -146,16 +146,16 @@ fn install_hint_ru(english: &str) -> String {
     }
 }
 
-/// First-run question about opening stream links: (question, accept, decline).
+/// First-run question about opening stream links and `.acelive` files: (question, accept, decline).
 pub fn register_links_question(lang: Lang) -> (&'static str, &'static str, &'static str) {
     match lang {
         Lang::En => (
-            "Open acestream:// links in Swarmplay?",
-            "Yes, open links in Swarmplay",
+            "Open acestream:// links and .acelive files in Swarmplay?",
+            "Yes, open them in Swarmplay",
             "Not now",
         ),
         Lang::Ru => (
-            "Открывать ссылки acestream:// в Swarmplay?",
+            "Открывать ссылки acestream:// и файлы .acelive в Swarmplay?",
             "Да, открывать в Swarmplay",
             "Не сейчас",
         ),
@@ -338,5 +338,18 @@ mod tests {
             body.contains("    flatpak install flathub io.mpv.Mpv\n"),
             "{body}"
         );
+    }
+
+    #[test]
+    fn register_links_question_mentions_acelive_in_both_languages() {
+        let (q_en, accept_en, decline_en) = register_links_question(Lang::En);
+        assert!(q_en.contains(".acelive"));
+        assert_eq!(accept_en, "Yes, open them in Swarmplay");
+        assert_eq!(decline_en, "Not now");
+
+        let (q_ru, accept_ru, decline_ru) = register_links_question(Lang::Ru);
+        assert!(q_ru.contains(".acelive"));
+        assert_eq!(accept_ru, "Да, открывать в Swarmplay");
+        assert_eq!(decline_ru, "Не сейчас");
     }
 }

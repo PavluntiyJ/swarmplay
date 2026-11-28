@@ -317,6 +317,63 @@ pub fn existing_window_pid(endpoint: &str, timeout: Duration) -> Result<Option<u
     }
 }
 
+fn read_current_stream_reply<R: io::Read>(reader: R) -> Option<String> {
+    let mut stream_url: Option<String> = None;
+    let mut saw_path_reply = false;
+    for line in BufReader::new(reader).lines() {
+        let Ok(line) = line else { break };
+        let Ok(value) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        let Some(id) = value.get("request_id").and_then(Value::as_u64) else {
+            continue;
+        };
+        let success = value.get("error").and_then(Value::as_str) == Some("success");
+        match id {
+            REQ_STREAM_PROP if success => {
+                let current = value.get("data").and_then(Value::as_str).unwrap_or("");
+                if !current.is_empty() {
+                    stream_url = Some(current.to_owned());
+                }
+            }
+            REQ_PATH => {
+                if success && stream_url.is_none() {
+                    stream_url = value.get("data").and_then(Value::as_str).map(str::to_owned);
+                }
+                saw_path_reply = true;
+                break;
+            }
+            _ => {}
+        }
+    }
+    saw_path_reply.then(|| stream_url.unwrap_or_default())
+}
+
+/// Returns the active stream URL of the open single-window `mpv`, `Some("")` when idle, or
+/// `None` when no listener exists or the IPC pipe closed before answering.
+pub fn current_stream_url(endpoint: &str, timeout: Duration) -> Result<Option<String>, String> {
+    let mut conn = match connect(endpoint) {
+        Ok(conn) => conn,
+        Err(err) if is_no_listener(&err) => return Ok(None),
+        Err(err) => return Err(format!("failed to connect to mpv IPC: {err}")),
+    };
+    let req_stream = json!({"command": ["get_property", CURRENT_STREAM_PROPERTY], "request_id": REQ_STREAM_PROP});
+    let req_path = json!({"command": ["get_property", "path"], "request_id": REQ_PATH});
+    let payload = format!("{req_stream}\n{req_path}\n");
+    conn.write_all(payload.as_bytes())
+        .and_then(|()| conn.flush())
+        .map_err(|e| format!("failed to send mpv IPC request: {e}"))?;
+
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = tx.send(read_current_stream_reply(conn));
+    });
+    match rx.recv_timeout(timeout) {
+        Err(_) => Err("timed out waiting for mpv IPC reply".to_owned()),
+        Ok(reply) => Ok(reply),
+    }
+}
+
 /// Tries to hand the new stream to an existing single-window `mpv`.
 ///
 /// All requests are written before any reply is read: a Windows synchronous pipe handle
@@ -534,5 +591,43 @@ mod tests {
             try_handoff(&endpoint, &req, Duration::from_secs(1)),
             Ok(HandoffOutcome::NoWindow)
         );
+        assert_eq!(
+            current_stream_url(&endpoint, Duration::from_secs(1)),
+            Ok(None)
+        );
+    }
+
+    #[test]
+    fn current_stream_reply_handles_active_fallback_idle_and_closed() {
+        let active = concat!(
+            "{\"data\":\"http://127.0.0.1:1234/ace/r/1/2\",\"request_id\":1,\"error\":\"success\"}\n",
+            "{\"data\":\"http://127.0.0.1:1234/other\",\"request_id\":4,\"error\":\"success\"}\n",
+        );
+        assert_eq!(
+            read_current_stream_reply(active.as_bytes()),
+            Some("http://127.0.0.1:1234/ace/r/1/2".to_owned())
+        );
+
+        let fallback = concat!(
+            "{\"data\":\"\",\"request_id\":1,\"error\":\"success\"}\n",
+            "{\"data\":\"http://127.0.0.1:1234/streams/ace/x\",\"request_id\":4,\"error\":\"success\"}\n",
+        );
+        assert_eq!(
+            read_current_stream_reply(fallback.as_bytes()),
+            Some("http://127.0.0.1:1234/streams/ace/x".to_owned())
+        );
+
+        let idle = concat!(
+            "{\"data\":\"\",\"request_id\":1,\"error\":\"success\"}\n",
+            "{\"request_id\":4,\"error\":\"property unavailable\"}\n",
+        );
+        assert_eq!(
+            read_current_stream_reply(idle.as_bytes()),
+            Some(String::new())
+        );
+
+        let closed =
+            "{\"data\":\"http://127.0.0.1:1234/x\",\"request_id\":1,\"error\":\"success\"}\n";
+        assert_eq!(read_current_stream_reply(closed.as_bytes()), None);
     }
 }

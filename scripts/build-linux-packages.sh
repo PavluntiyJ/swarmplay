@@ -85,6 +85,7 @@ stage() {
   rm -rf "$ROOT"
   local app="${ROOT}/usr/lib/swarmplay"
   install -d "$app" "${ROOT}/usr/bin" "${ROOT}/usr/share/applications" \
+    "${ROOT}/usr/share/mime/packages" \
     "${ROOT}/usr/share/doc/swarmplay" "${ROOT}/usr/share/licenses/swarmplay"
 
   install -m 0755 "$BINARY" "${app}/swarmplay"
@@ -96,6 +97,7 @@ stage() {
   ln -s ../lib/swarmplay/swarmplay "${ROOT}/usr/bin/swarmplay"
 
   install -m 0644 "${REPO_ROOT}/packaging/linux/swarmplay.desktop" "${ROOT}/usr/share/applications/"
+  install -m 0644 "${REPO_ROOT}/packaging/linux/swarmplay-acelive.xml" "${ROOT}/usr/share/mime/packages/"
   cp -R "${REPO_ROOT}/packaging/linux/icons" "${ROOT}/usr/share/"
   install -m 0644 "${REPO_ROOT}/README.md" "${ROOT}/usr/share/doc/swarmplay/"
   # licenses/rust-crates.txt is not in git: it is generated from Cargo.lock for every package.

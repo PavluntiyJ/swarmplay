@@ -300,3 +300,197 @@ fn rapid_switches_leave_no_stale_lua_callbacks() {
         );
     }
 }
+
+#[test]
+fn stale_ipc_record_falls_back_to_opening_new_window() {
+    let Some(mpv_bin) = find_mpv() else { return };
+    let mut h = Harness::new("stale-ipc", false, mpv_bin);
+    let data_dir = h.root.join("data");
+    std::fs::create_dir_all(&data_dir).expect("mkdir data");
+
+    #[cfg(windows)]
+    std::fs::write(
+        data_dir.join("window-ipc.txt"),
+        r"\\.\pipe\swarmplay-mpv-00000000000000000000000000000000",
+    )
+    .expect("write stale window-ipc.txt");
+
+    #[cfg(unix)]
+    {
+        let endpoint = swarmplay::player::single_window::ipc_endpoint(&data_dir);
+        if let Some(parent) = std::path::Path::new(&endpoint).parent() {
+            std::fs::create_dir_all(parent).expect("mkdir ipc socket parent");
+        }
+        // Bind and drop a listener so a stale socket file remains on disk (`ConnectionRefused`).
+        let listener =
+            std::os::unix::net::UnixListener::bind(&endpoint).expect("bind stale unix socket");
+        drop(listener);
+    }
+
+    let first = h.launch(&format!("acestream://{ID}"));
+    assert!(
+        h.wait_for_request(&format!("GET /streams/ace/{ID}"), Duration::from_secs(30)),
+        "launcher did not recover from stale IPC record to open a new window\n{}",
+        h.diagnostics()
+    );
+    assert!(
+        h.is_running(first),
+        "new player window must remain running\n{}",
+        h.diagnostics()
+    );
+}
+
+/// Deterministic Flatpak shim E2E test (runs anywhere `mpv` is installed without requiring a real
+/// `flatpak` installation): exercises `flatpak info`, `flatpak run --die-with-parent`, sandbox env
+/// forwarding, single-window switch, host `LauncherBridge` action routing, and crash cleanup.
+#[cfg(target_os = "linux")]
+#[test]
+fn flatpak_shim_e2e_plays_switches_bridges_and_dies_with_launcher() {
+    use std::os::unix::fs::PermissionsExt;
+
+    use common::player_harness::{kill_pid, process_alive};
+
+    let Some(mpv_bin) = find_mpv() else { return };
+    let mut h = Harness::new("flatpak-shim", false, mpv_bin.clone());
+
+    let shim_bin = h.root.join("shim-bin");
+    std::fs::create_dir_all(&shim_bin).expect("mkdir shim-bin");
+    let shim_log = h.root.join("flatpak-shim.log");
+    let shim_path = shim_bin.join("flatpak");
+    let script = r#"#!/bin/sh
+set -eu
+if [ "${1:-}" = "info" ] && [ "${2:-}" = "io.mpv.Mpv" ]; then
+    exit 0
+fi
+if [ "${1:-}" = "run" ]; then
+    shift
+    nl='
+'
+    flags=""
+    found_app=0
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            io.mpv.Mpv)
+                found_app=1
+                shift
+                break
+                ;;
+            --env=*)
+                kv="${1#--env=}"
+                key="${kv%%=*}"
+                val="${kv#*=}"
+                export "$key=$val"
+                flags="${flags}${1}${nl}"
+                shift
+                ;;
+            --die-with-parent|--filesystem=*)
+                flags="${flags}${1}${nl}"
+                shift
+                ;;
+            *)
+                flags="${flags}${1}${nl}"
+                shift
+                ;;
+        esac
+    done
+    if [ "$found_app" -ne 1 ]; then
+        echo "flatpak shim: missing io.mpv.Mpv" >&2
+        exit 2
+    fi
+    if [ -n "${SHIM_LOG:-}" ]; then
+        printf '%s' "$flags" > "$SHIM_LOG"
+    fi
+    exec "$REAL_MPV" "$@"
+fi
+exit 1
+"#;
+    std::fs::write(&shim_path, script).expect("write flatpak shim");
+    let mut perms = std::fs::metadata(&shim_path)
+        .expect("shim metadata")
+        .permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&shim_path, perms).expect("chmod flatpak shim");
+
+    h.set_env("REAL_MPV", &mpv_bin.to_string_lossy());
+    h.set_env("SHIM_LOG", &shim_log.to_string_lossy());
+    h.set_path_without_mpv(shim_bin.into_os_string());
+
+    let launcher = h.launch(&format!("acestream://{ID}"));
+    assert!(
+        h.wait_for_request(&format!("GET /streams/ace/{ID}"), Duration::from_secs(30)),
+        "Flatpak shim mpv never requested its stream\n{}",
+        h.diagnostics()
+    );
+    let recorded_flags = std::fs::read_to_string(&shim_log).unwrap_or_default();
+    assert!(
+        recorded_flags.lines().any(|l| l == "--die-with-parent"),
+        "shim did not receive --die-with-parent:\n{recorded_flags}\n{}",
+        h.diagnostics()
+    );
+    assert!(
+        recorded_flags
+            .lines()
+            .any(|l| l == "--env=SWARMPLAY_MPV_SANDBOX=flatpak"),
+        "shim did not receive --env=SWARMPLAY_MPV_SANDBOX=flatpak:\n{recorded_flags}\n{}",
+        h.diagnostics()
+    );
+
+    let second = h.launch(&format!("acestream:?infohash={ID}"));
+    let status = h.wait_exit(second, Duration::from_secs(20));
+    assert!(
+        matches!(status, Some(s) if s.success()),
+        "second launcher should hand off to shimmed window, got {status:?}\n{}",
+        h.diagnostics()
+    );
+    assert!(
+        h.wait_for_request(
+            &format!("GET /streams/ace/ih:{ID}"),
+            Duration::from_secs(15)
+        ),
+        "shimmed window did not switch to infohash stream\n{}",
+        h.diagnostics()
+    );
+
+    h.send_ipc(&[
+        "script-message-to",
+        "swarmplay_status",
+        "swarmplay-submit-link",
+        &format!("acestream://{ID}"),
+    ]);
+    assert!(
+        h.wait_for_request(
+            &format!("DELETE /streams/ace/ih:{ID}"),
+            Duration::from_secs(15)
+        ),
+        "pasted link did not switch stream through LauncherBridge\n{}",
+        h.diagnostics()
+    );
+    assert!(
+        h.swarmplay_log().contains("Player action on the host:"),
+        "pasted link did not route through host LauncherBridge\n{}",
+        h.diagnostics()
+    );
+
+    let mpv_pid = h.mpv_pid(Duration::from_secs(10)).unwrap_or_else(|| {
+        panic!(
+            "could not read shimmed mpv pid over IPC\n{}",
+            h.diagnostics()
+        )
+    });
+    assert!(process_alive(mpv_pid), "mpv pid {mpv_pid} is not running");
+
+    h.kill_launcher_only(launcher);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while process_alive(mpv_pid) && std::time::Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(100));
+    }
+    let still_alive = process_alive(mpv_pid);
+    if still_alive {
+        kill_pid(mpv_pid);
+    }
+    assert!(
+        !still_alive,
+        "shimmed mpv (pid {mpv_pid}) outlived its killed launcher\n{}",
+        h.diagnostics()
+    );
+}

@@ -229,6 +229,11 @@ impl EngineApi for OutpaceApi {
                 status_path: None,
                 lease_path: Some(format!("{}?{query}&format=json", Self::COMPAT_GETSTREAM)),
             },
+            StreamSelector::LocalTransportFile(_) => StreamRoutes {
+                playback_path: String::new(),
+                status_path: None,
+                lease_path: None,
+            },
         }
     }
 
@@ -237,6 +242,12 @@ impl EngineApi for OutpaceApi {
         selector: &StreamSelector,
         logger: &Logger,
     ) -> Result<StreamEndpoints, String> {
+        if selector.local_transport_file().is_some() {
+            return Err(
+                "local transport file must be opened via isolated local transport server"
+                    .to_owned(),
+            );
+        }
         let base = self.base_url();
         let routes = self.routes(selector);
         let direct = format!("{base}{}", routes.playback_path);
@@ -372,6 +383,12 @@ mod tests {
             Some(format!("/ace/getstream?id={ID}&index=2&format=json").as_str())
         );
         assert_eq!(fwd.status_path, None);
+
+        let local = StreamSelector::LocalTransportFile(std::path::PathBuf::from("sample.acelive"));
+        let local_routes = api.routes(&local);
+        assert_eq!(local_routes.playback_path, "");
+        assert_eq!(local_routes.status_path, None);
+        assert_eq!(local_routes.lease_path, None);
     }
 
     #[test]

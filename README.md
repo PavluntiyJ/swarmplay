@@ -2,7 +2,7 @@
 
 A lightweight, ad-free, open-source **"click a link and watch"** player launcher for public, unencrypted P2P live streams — powered by the [Outpace](https://github.com/outpace-stream/outpace-engine) engine and [mpv](https://mpv.io) with [uosc](https://github.com/tomasklaen/uosc).
 
-Swarmplay opens `acestream://` links from your browser or the command line.
+Swarmplay opens `acestream://` links and `.acelive` files from your browser, file manager, or command line.
 
 > [!NOTE]
 > Swarmplay is an independent project and is **not** affiliated with the Outpace, mpv, or uosc projects. Third-party components, licenses, and trademarks are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
@@ -29,8 +29,8 @@ Download the latest release for your platform from **[GitHub Releases](https://g
 
 ## How It Works (3 Steps)
 
-1. **Install**: Run the installer (or extract the portable `.zip` / AppImage). When asked whether Swarmplay should open stream links, confirm **Yes** (enabled by default). With the Linux `.deb` / `.rpm`, start Swarmplay once from the application menu after installing: installing the package does not take over stream links, and the first start asks.
-2. **Click a link**: Click a stream link in your browser and confirm opening Swarmplay. You can also start Swarmplay from the Start menu and paste a link or a stream ID into its window (**Ctrl+V**, or with the mouse: the **Paste** button or the **Paste link or ID** menu item) or drag it there. Settings such as link handling are in the window's menu (right click → **Swarmplay**).
+1. **Install**: Run the installer (or extract the portable `.zip` / AppImage). When asked whether Swarmplay should open stream links and `.acelive` files, confirm **Yes** (enabled by default). With the Linux `.deb` / `.rpm`, start Swarmplay once from the application menu after installing: installing the package does not take over stream links, and the first start asks.
+2. **Click a link or open a file**: Click a stream link in your browser or open a `.acelive` file and confirm opening Swarmplay. You can also start Swarmplay from the Start menu and paste a link or a stream ID into its window (**Ctrl+V**, or with the mouse: the **Paste** button or the **Paste link or ID** menu item) or drag a link or `.acelive` file there. Settings such as link handling are in the window's menu (right click → **Swarmplay**).
 3. **Watch**: `mpv` opens **immediately** and displays connection progress on screen (`Connecting... peers: N, buffer: X%`) during the 20–60 s cold start, then plays the stream. When you close `mpv`, the background engine shuts down shortly after — nothing lingers in the background.
 
 ---
@@ -47,7 +47,7 @@ Early releases of Swarmplay are **unsigned**. When running the installer or port
 - **Browser JavaScript port `6878` note**: Websites that talk directly to `http://127.0.0.1:6878` via browser JavaScript instead of opening stream links are **not** supported unless you deliberately configure Swarmplay to bind to port `6878`.
 
 ### Scope & Privacy
-- Supports **public, unencrypted** live streams only, in every link form Outpace accepts (`content_id`, `infohash`, `magnet`, and transport-file `url` parameters).
+- Supports **public, unencrypted** live streams only, in every link form Outpace accepts (`content_id`, `infohash`, `magnet`, and transport-file `url` parameters) as well as local `.acelive` files.
 - No ads, no accounts, no telemetry, no analytics, and no built-in channel catalogs or EPG.
 - Logs automatically mask content identifiers and infohashes.
 

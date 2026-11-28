@@ -274,6 +274,14 @@ mod tests {
             line(&[REQUEST, "a1", "run", "--check-updates"]),
             line(&[REQUEST, "a1", "detach", "--open-logs"]),
             line(&[REQUEST, "a1", "detach", link]),
+            line(&[
+                REQUEST,
+                "a2",
+                "run",
+                "--check-link",
+                "/home/user/My Stream.acelive",
+            ]),
+            line(&[REQUEST, "a2", "detach", "/home/user/My Stream.acelive"]),
         ] {
             assert!(parse_request(&ok).is_some());
         }

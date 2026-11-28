@@ -222,6 +222,12 @@ impl Harness {
         self.extra_env.push((key.to_owned(), value.to_owned()));
     }
 
+    /// Overrides `PATH` for launchers started after this call and removes `SWARMPLAY_MPV_BIN`.
+    #[allow(dead_code)]
+    pub fn set_path_without_mpv(&mut self, path: std::ffi::OsString) {
+        self.path_without_mpv = Some(path);
+    }
+
     /// Like [`Harness::new`], but the launcher must find Flatpak `io.mpv.Mpv` itself: it gets a
     /// `PATH` that has `flatpak` and no `mpv`. `None` when Flatpak mpv is not installed.
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -393,10 +399,7 @@ impl Harness {
                 let _ = c.set_read_timeout(Some(Duration::from_secs(2)));
             });
             #[cfg(windows)]
-            let conn = fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(&endpoint);
+            let conn = open_pipe_retrying_busy(&endpoint);
             if let Ok(mut conn) = conn {
                 let req = "{\"command\":[\"get_property\",\"pid\"],\"request_id\":7}\n";
                 if conn.write_all(req.as_bytes()).is_ok() {

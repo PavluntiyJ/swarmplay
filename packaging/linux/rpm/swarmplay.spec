@@ -51,4 +51,5 @@ cp -a %{stage_root}/. %{buildroot}/
 %{_bindir}/swarmplay
 %{_prefix}/lib/swarmplay/
 %{_datadir}/applications/swarmplay.desktop
+%{_datadir}/mime/packages/swarmplay-acelive.xml
 %{_datadir}/icons/hicolor/*/apps/swarmplay.png

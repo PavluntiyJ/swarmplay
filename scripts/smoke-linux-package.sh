@@ -42,6 +42,7 @@ for f in /usr/lib/swarmplay/outpace /usr/lib/swarmplay/mpv-config/mpv.conf \
          /usr/lib/swarmplay/mpv-config/scripts/swarmplay_status.lua \
          /usr/lib/swarmplay/mpv-config/scripts/uosc/main.lua \
          /usr/share/icons/hicolor/256x256/apps/swarmplay.png \
+         /usr/share/mime/packages/swarmplay-acelive.xml \
          /usr/share/licenses/swarmplay/THIRD_PARTY_NOTICES.md \
          /usr/share/licenses/swarmplay/LICENSE \
          /usr/share/licenses/swarmplay/AGPL-3.0.txt \
@@ -75,14 +76,20 @@ step "Link registration (per-user, in the throwaway HOME)"
 swarmplay --register
 grep -q '^x-scheme-handler/acestream=swarmplay.desktop;' "${HOME}/.config/mimeapps.list" \
   || fail "--register did not set the default handler"
+grep -q '^application/x-acelive=swarmplay.desktop;' "${HOME}/.config/mimeapps.list" \
+  || fail "--register did not set the .acelive handler"
 grep -q '^StartupWMClass=swarmplay$' "${HOME}/.local/share/applications/swarmplay.desktop" \
   || fail "registered desktop entry lacks StartupWMClass"
-# The package ships the icon, so registration must not copy one into the user's data.
+# The package ships the icon and MIME definition, so registration must not copy them into user data.
 [[ ! -e "${HOME}/.local/share/icons/hicolor/256x256/apps/swarmplay.png" ]] \
   || fail "--register copied an icon although the package provides it"
+[[ ! -e "${HOME}/.local/share/mime/packages/swarmplay-acelive.xml" ]] \
+  || fail "--register copied swarmplay-acelive.xml although the package provides it"
 [[ "$(swarmplay --link-status)" == on ]] || fail "--link-status is not 'on' after --register"
 swarmplay --unregister
 [[ ! -e "${HOME}/.local/share/applications/swarmplay.desktop" ]] || fail "--unregister left the desktop entry"
+! grep -q 'swarmplay\.desktop' "${HOME}/.config/mimeapps.list" \
+  || fail "--unregister left swarmplay.desktop in mimeapps.list"
 
 step "Headless playback of the synthetic ID under Xvfb"
 Xvfb :99 -screen 0 1280x720x24 -nolisten tcp >/dev/null 2>&1 &
@@ -122,7 +129,7 @@ kill "$XVFB" 2>/dev/null || true
 
 step "Uninstall"
 uninstall
-[[ ! -e /usr/lib/swarmplay && ! -e /usr/bin/swarmplay && ! -e /usr/share/applications/swarmplay.desktop ]] \
+[[ ! -e /usr/lib/swarmplay && ! -e /usr/bin/swarmplay && ! -e /usr/share/applications/swarmplay.desktop && ! -e /usr/share/mime/packages/swarmplay-acelive.xml ]] \
   || fail "files left after uninstall"
 
 echo
