@@ -17,6 +17,7 @@ use swarmplay::dialogs;
 use swarmplay::engine::{self, SessionGuard};
 use swarmplay::engine::{EngineApi, OutpaceApi};
 use swarmplay::http::{HttpTimeouts, build_loopback_agent};
+use swarmplay::i18n;
 use swarmplay::input::{self, mask_sensitive};
 use swarmplay::logging::{LogTailer, Logger, pipe_mpv_stream_to_logger};
 use swarmplay::mpv_download;
@@ -371,7 +372,7 @@ fn ensure_mpv_ready(
                 ));
                 mpv_download::ensure_windows_mpv_interactive(&install_dir, logger)
                     .map(player::MpvProgram::Native)
-                    .map_err(|dl_err| format!("Failed to prepare mpv player: {dl_err}"))
+                    .map_err(|dl_err| format!("{}: {dl_err}", i18n::error_prefix::MPV_PREPARE))
             }
             #[cfg(not(windows))]
             {
@@ -380,9 +381,7 @@ fn ensure_mpv_ready(
                 let hint = "Please install mpv.".to_owned();
                 #[cfg(not(target_os = "macos"))]
                 let hint = player::install_hint::mpv_install_hint();
-                Err(format!(
-                    "Swarmplay needs the mpv player, which is not installed.\n\n{hint}"
-                ))
+                Err(format!("{}\n\n{hint}", i18n::error_prefix::MPV_MISSING))
             }
         }
     }
@@ -430,11 +429,6 @@ fn is_installed_build(exe_dir: &Path) -> bool {
     exe_dir.join("unins000.exe").is_file()
 }
 
-/// Labels for the first-run link question (button text says what it does).
-const REGISTER_LINKS_QUESTION: &str = "Open acestream:// links in Swarmplay?";
-const REGISTER_LINKS_ACCEPT: &str = "Yes, open links in Swarmplay";
-const REGISTER_LINKS_DECLINE: &str = "Not now";
-
 /// Portable first run: verified mpv download (Windows) and one clear link-handling question.
 /// Runs once per data directory; later changes go through the player menu ("Link handling").
 fn portable_first_run(
@@ -457,17 +451,13 @@ fn portable_first_run(
         protocol::registration_status(),
         Ok(RegistrationStatus::NotRegistered | RegistrationStatus::Other { .. })
     ) {
-        let answer = dialogs::ask_answer(
-            APP_NAME,
-            REGISTER_LINKS_QUESTION,
-            REGISTER_LINKS_ACCEPT,
-            REGISTER_LINKS_DECLINE,
-        );
+        let (question, accept, decline) = i18n::register_links_question(i18n::ui_language());
+        let answer = dialogs::ask_answer(APP_NAME, question, accept, decline);
         logger.info(&format!("First-run link handling choice: {answer:?}"));
         match answer {
             dialogs::Answer::Accepted => {
                 protocol::register(&protocol::handler_executable(exe_path))
-                    .map_err(|e| format!("Failed to turn on link handling: {e}"))?;
+                    .map_err(|e| format!("{}: {e}", i18n::error_prefix::LINK_HANDLING))?;
             }
             dialogs::Answer::Declined => {}
             // Nobody saw the question (no dialog tool or display): ask again next time
@@ -484,7 +474,7 @@ fn portable_first_run(
 
     paths
         .ensure_dirs()
-        .map_err(|e| format!("Failed to prepare Swarmplay directories: {e}"))?;
+        .map_err(|e| format!("{}: {e}", i18n::error_prefix::DIRECTORIES))?;
     fs::write(&marker, b"1\n").map_err(|e| format!("Failed to record first run: {e}"))?;
     Ok(())
 }
@@ -520,7 +510,7 @@ fn handle_open_window(
     let mpv_config_dir = resolve_mpv_config_dir_or_err(exe_dir, logger)?;
     paths
         .ensure_dirs()
-        .map_err(|e| format!("Failed to prepare Swarmplay directories: {e}"))?;
+        .map_err(|e| format!("{}: {e}", i18n::error_prefix::DIRECTORIES))?;
     // Counts as a viewer, so an engine started by a link handed to this window stays alive.
     let _session_guard = SessionGuard::acquire(&paths.sessions_dir)
         .map_err(|e| format!("Failed to acquire playback session lock: {e}"))?;
@@ -588,40 +578,6 @@ fn open_folder(path: &Path) {
     #[cfg(target_os = "macos")]
     {
         let _ = Command::new("open").arg(path).spawn();
-    }
-}
-
-/// UI language for the player overlay and menu: `ru` or `en` (default).
-/// `SWARMPLAY_UI_LANG` overrides the system language.
-fn ui_language() -> &'static str {
-    if let Ok(forced) = env::var("SWARMPLAY_UI_LANG") {
-        return if forced.trim().eq_ignore_ascii_case("ru") {
-            "ru"
-        } else {
-            "en"
-        };
-    }
-    #[cfg(windows)]
-    {
-        // Safety: no arguments; returns the user's UI LANGID.
-        let langid = unsafe { windows_sys::Win32::Globalization::GetUserDefaultUILanguage() };
-        const LANG_RUSSIAN: u16 = 0x19;
-        if langid & 0x3ff == LANG_RUSSIAN {
-            return "ru";
-        }
-        "en"
-    }
-    #[cfg(not(windows))]
-    {
-        let locale = ["LC_ALL", "LC_MESSAGES", "LANG"]
-            .iter()
-            .find_map(|key| env::var(key).ok().filter(|v| !v.is_empty()))
-            .unwrap_or_default();
-        if locale.to_ascii_lowercase().starts_with("ru") {
-            "ru"
-        } else {
-            "en"
-        }
     }
 }
 
@@ -788,7 +744,7 @@ fn run_player_window(
 
     let envs = [
         ("SWARMPLAY_LAUNCHER", exe_path.as_os_str().to_owned()),
-        ("SWARMPLAY_UI_LANG", ui_language().into()),
+        ("SWARMPLAY_UI_LANG", i18n::ui_language().code().into()),
         ("SWARMPLAY_VERSION", APP_VERSION.into()),
     ];
     let mut cmd = mpv_bin
@@ -802,7 +758,13 @@ fn run_player_window(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("Failed to launch mpv ({}): {e}", mpv_bin.describe()))?;
+        .map_err(|e| {
+            format!(
+                "{} ({}): {e}",
+                i18n::error_prefix::MPV_LAUNCH,
+                mpv_bin.describe()
+            )
+        })?;
     // Windows: mpv dies with this launcher (Job Object); Linux uses PR_SET_PDEATHSIG above.
     let _death_guard = match engine::process::bind_child_to_parent(&child) {
         Ok(guard) => Some(guard),
@@ -873,7 +835,7 @@ fn handle_play(
     debug_mode: bool,
 ) -> Result<(), String> {
     let target = input::parse_playback_input(raw_input)
-        .map_err(|err| format!("Invalid stream link: {err}"))?;
+        .map_err(|err| format!("{}: {err}", i18n::error_prefix::INVALID_LINK))?;
     logger.info(&format!("Play request received: {}", target.raw_masked));
     logger.debug(&format!(
         "Parsed target id={}",
@@ -885,7 +847,7 @@ fn handle_play(
 
     paths
         .ensure_dirs()
-        .map_err(|e| format!("Failed to prepare Swarmplay directories: {e}"))?;
+        .map_err(|e| format!("{}: {e}", i18n::error_prefix::DIRECTORIES))?;
     let _session_guard = SessionGuard::acquire(&paths.sessions_dir)
         .map_err(|e| format!("Failed to acquire playback session lock: {e}"))?;
 
@@ -893,7 +855,7 @@ fn handle_play(
         debug_mode.then(|| LogTailer::start(paths.logs_dir.join("outpace.log"), "[engine]"));
 
     let engine_handle = engine::ensure_engine_running(paths, config, logger)
-        .map_err(|e| format!("Failed to start local Outpace engine: {e}"))?;
+        .map_err(|e| format!("{}: {e}", i18n::error_prefix::ENGINE_START))?;
     logger.info(&format!(
         "Engine ready on 127.0.0.1:{} (reused={})",
         engine_handle.port, engine_handle.reused
@@ -1022,7 +984,8 @@ fn run(opts: &CliOptions, debug_mode: bool) -> Result<(), String> {
     match &opts.action {
         CliAction::Diagnose => {
             let paths = AppPaths::resolve();
-            let config = AppConfig::load(&paths).map_err(|e| format!("Config error: {e}"))?;
+            let config = AppConfig::load(&paths)
+                .map_err(|e| format!("{}: {e}", i18n::error_prefix::CONFIG))?;
             let outpace_override = env::var_os("SWARMPLAY_OUTPACE_BIN")
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from);
@@ -1055,7 +1018,8 @@ fn run(opts: &CliOptions, debug_mode: bool) -> Result<(), String> {
         }
         CliAction::CollectLogs { dest_dir } => {
             let paths = AppPaths::resolve();
-            let config = AppConfig::load(&paths).map_err(|e| format!("Config error: {e}"))?;
+            let config = AppConfig::load(&paths)
+                .map_err(|e| format!("{}: {e}", i18n::error_prefix::CONFIG))?;
             let outpace_override = env::var_os("SWARMPLAY_OUTPACE_BIN")
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from);
@@ -1086,7 +1050,8 @@ fn run(opts: &CliOptions, debug_mode: bool) -> Result<(), String> {
         }
         CliAction::SuperviseEngine { port } => {
             let paths = AppPaths::resolve();
-            let config = AppConfig::load(&paths).map_err(|e| format!("Config error: {e}"))?;
+            let config = AppConfig::load(&paths)
+                .map_err(|e| format!("{}: {e}", i18n::error_prefix::CONFIG))?;
             // Own file: the supervisor outlives launchers, and two processes rotating one
             // file would lose lines.
             let logger = Logger::new_named(&paths.logs_dir, "supervisor.log")
@@ -1096,13 +1061,15 @@ fn run(opts: &CliOptions, debug_mode: bool) -> Result<(), String> {
         }
         CliAction::OpenWindow => {
             let paths = AppPaths::resolve();
-            let config = AppConfig::load(&paths).map_err(|e| format!("Config error: {e}"))?;
+            let config = AppConfig::load(&paths)
+                .map_err(|e| format!("{}: {e}", i18n::error_prefix::CONFIG))?;
             let logger = create_launcher_logger(&paths, debug_mode)?;
             handle_open_window(&exe_path, &exe_dir, &paths, &config, &logger, debug_mode)
         }
         CliAction::Play { raw_input } => {
             let paths = AppPaths::resolve();
-            let config = AppConfig::load(&paths).map_err(|e| format!("Config error: {e}"))?;
+            let config = AppConfig::load(&paths)
+                .map_err(|e| format!("{}: {e}", i18n::error_prefix::CONFIG))?;
             let logger = create_launcher_logger(&paths, debug_mode)?;
             handle_play(
                 raw_input, &exe_path, &exe_dir, &paths, &config, &logger, debug_mode,
@@ -1115,7 +1082,10 @@ fn run(opts: &CliOptions, debug_mode: bool) -> Result<(), String> {
             }
             Err(err) => {
                 // One masked line for the overlay; the exit code tells the script it failed.
-                println!("invalid {}", mask_sensitive(&err.to_string()));
+                println!(
+                    "invalid {}",
+                    mask_sensitive(&err.localized(i18n::ui_language()))
+                );
                 let _ = io::stdout().flush();
                 Err("not a valid stream link".to_owned())
             }
@@ -1136,7 +1106,7 @@ fn run(opts: &CliOptions, debug_mode: bool) -> Result<(), String> {
             let paths = AppPaths::resolve();
             paths
                 .ensure_dirs()
-                .map_err(|e| format!("Failed to prepare Swarmplay directories: {e}"))?;
+                .map_err(|e| format!("{}: {e}", i18n::error_prefix::DIRECTORIES))?;
             open_folder(&paths.logs_dir);
             Ok(())
         }
@@ -1165,7 +1135,10 @@ fn main() -> ExitCode {
             let masked = mask_sensitive(&err);
             eprintln!("{APP_NAME} error: {masked}");
             if !dialogs::dialogs_suppressed() {
-                dialogs::show_error(&format!("{APP_NAME} Error"), &masked);
+                {
+                    let lang = i18n::ui_language();
+                    dialogs::show_error(&i18n::error_title(lang), &i18n::error_body(lang, &masked));
+                }
             }
             return ExitCode::FAILURE;
         }
@@ -1229,7 +1202,10 @@ fn main() -> ExitCode {
                     | CliAction::OpenReleases
             );
             if !is_headless {
-                dialogs::show_error(&format!("{APP_NAME} Error"), &masked);
+                {
+                    let lang = i18n::ui_language();
+                    dialogs::show_error(&i18n::error_title(lang), &i18n::error_body(lang, &masked));
+                }
             }
             ExitCode::FAILURE
         }

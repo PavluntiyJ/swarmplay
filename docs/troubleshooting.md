@@ -97,7 +97,7 @@ If a live stream hits EOF or drops temporarily while peers are scarce, `mpv` sta
   - **Check for updates** — checks GitHub Releases and opens the download page when a newer version exists.
   - **Open logs folder** — opens the folder with the masked logs.
   - **About** — version and project link.
-- Window texts follow the display language (English, or Russian): the Windows display language, or `LC_ALL` / `LC_MESSAGES` / `LANG` on Linux. Set `SWARMPLAY_UI_LANG=en` or `ru` to override.
+- Window texts, status lines and dialogs follow the display language (English, or Russian): the Windows display language, or on Linux the interface language from `LANGUAGE` (set by KDE Plasma and GNOME) and otherwise `LC_ALL` / `LC_MESSAGES` / `LANG`. Set `SWARMPLAY_UI_LANG=en` or `ru` to override. Russian error dialogs keep the technical details in English, as they appear in the logs.
 - The portable build asks once on first start whether to open links in Swarmplay (*"Yes, open links in Swarmplay"* / *"Not now"*). The installer asks with its checkbox on a fresh install only; after that, the menu item is the single place to change it, and upgrades keep the current setting.
 
 ## 5b. One Window vs. Several Windows (`multi_window`)

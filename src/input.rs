@@ -95,6 +95,30 @@ impl fmt::Display for InputError {
     }
 }
 
+impl InputError {
+    /// The reason in the user's language, for the player window (`--check-link`).
+    pub fn localized(&self, lang: crate::i18n::Lang) -> String {
+        use crate::i18n::Lang;
+        if lang == Lang::En {
+            return self.to_string();
+        }
+        match self {
+            Self::Empty => "пустая ссылка".to_owned(),
+            Self::TooLong { len, max } => {
+                format!("ссылка слишком длинная ({len} > {max} байт)")
+            }
+            Self::ControlCharacter => {
+                "в ссылке есть управляющие символы или переносы строк".to_owned()
+            }
+            Self::Whitespace => "внутри ссылки есть пробелы".to_owned(),
+            Self::InvalidCharacters => "в ссылке есть недопустимые символы".to_owned(),
+            Self::UnsupportedScheme(scheme) => format!("неподдерживаемая схема ссылки: {scheme}"),
+            Self::InvalidSelector(reason) => format!("неверный идентификатор трансляции: {reason}"),
+            Self::InvalidTargetUrl(reason) => format!("неверный адрес в ссылке: {reason}"),
+        }
+    }
+}
+
 impl Error for InputError {}
 
 /// Parses and safety-validates an untrusted CLI argument or `acestream://` URI.

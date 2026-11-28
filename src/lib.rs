@@ -6,6 +6,7 @@ pub mod diagnose;
 pub mod dialogs;
 pub mod engine;
 pub mod http;
+pub mod i18n;
 pub mod input;
 pub mod ip_mask;
 pub mod logging;
