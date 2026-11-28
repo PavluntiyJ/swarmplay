@@ -902,17 +902,24 @@ fn status_polls_go_through_the_launcher_relay_not_curl() {
 }
 
 fn assert_no_lua_errors(text: &str) {
-    let lower = text.to_ascii_lowercase();
-    for forbidden in [
-        "stack traceback",
-        "attempt to",
-        "error loading",
-        "lua error",
-    ] {
-        assert!(
-            !lower.contains(forbidden),
-            "mpv log contained `{forbidden}`:\n{text}"
-        );
+    for line in text.lines() {
+        let lower = line.to_ascii_lowercase();
+        // mpv `--log-file` records FFmpeg debug lines such as
+        // `[d][ffmpeg] tcp: Starting connection attempt to 127.0.0.1 port ...`.
+        if lower.contains("][ffmpeg]") {
+            continue;
+        }
+        for forbidden in [
+            "stack traceback",
+            "attempt to",
+            "error loading",
+            "lua error",
+        ] {
+            assert!(
+                !lower.contains(forbidden),
+                "mpv log contained `{forbidden}`:\n{text}"
+            );
+        }
     }
 }
 
