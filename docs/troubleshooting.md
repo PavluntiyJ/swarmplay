@@ -7,7 +7,11 @@ Swarmplay ships built-in diagnostics and debug logging modes that never affect n
 Run Swarmplay from a terminal with `--diagnose` to check your environment without starting playback:
 
 ```powershell
-.\swarmplay.exe --diagnose
+.\swarmplay.exe --diagnose      # Windows (portable folder or C:\Program Files\Swarmplay)
+```
+
+```bash
+swarmplay --diagnose             # Linux .rpm / .deb (AppImage: ./swarmplay-*.AppImage --diagnose)
 ```
 
 `--diagnose` prints a report and exits with code `0` on `Summary: OK` or non-zero if issues were detected:
@@ -23,18 +27,24 @@ Run Swarmplay from a terminal with `--diagnose` to check your environment withou
 
 ## 2. Terminal Debug Mode (`--debug`)
 
-Launch Swarmplay from a terminal (`cmd.exe` or PowerShell) with `--debug`:
+Launch Swarmplay from a terminal with `--debug` (before the link or command):
 
 ```powershell
 .\swarmplay.exe --debug acestream://0123456789abcdef0123456789abcdef01234567
 ```
 
-When `--debug` is passed on Windows, Swarmplay attaches to the parent terminal (`AttachConsole(ATTACH_PARENT_PROCESS)`) and prints live prefixed logs:
+```bash
+swarmplay --debug acestream://0123456789abcdef0123456789abcdef01234567
+```
+
+On Linux the logs are printed to the terminal directly. When `--debug` is passed on Windows, Swarmplay attaches to the parent terminal (`AttachConsole(ATTACH_PARENT_PROCESS)`) and prints live prefixed logs:
 - `[launcher]` — link parsing (with masked IDs), `mpv` / registration first-run steps, port selection, engine launch or reuse, `/healthz` and `/status` responses, resolved `mpv` arguments, and exit codes
 - `[engine]` — live stdout/stderr output from `outpace` (masked)
 - `[mpv]` — live stdout/stderr output from `mpv` (masked)
 
-## 3. Browser Launch Debug Console (`SWARMPLAY_DEBUG=1`)
+## 3. Browser Launch Debug Console (`SWARMPLAY_DEBUG=1`, Windows)
+
+On Linux, run `swarmplay --debug <link>` from a terminal instead (section 2).
 
 When a link is clicked in a web browser (`acestream://...`), Windows starts `swarmplay.exe` as a GUI application without a terminal window.
 
@@ -59,6 +69,8 @@ Inside **Windows Sandbox** (launched via `dist\swarmplay-sandbox.wsb`), `Desktop
 
 Swarmplay writes rotating UTF-8 logs (`1 MiB` max per file, up to 3 rotations: `.log.1`..`.log.3`) in the per-user logs directory:
 - Windows: `%LOCALAPPDATA%\swarmplay\Swarmplay\data\logs\`
+- Linux: `~/.local/share/swarmplay/logs/` (`$XDG_DATA_HOME/swarmplay/logs/`)
+- Both: the player menu → **Swarmplay** → **Open logs folder**
 - Files:
   - `swarmplay.log` — launcher events
   - `supervisor.log` — engine supervisor events (start, reuse, grace period, shutdown)
@@ -85,7 +97,7 @@ If a live stream hits EOF or drops temporarily while peers are scarce, `mpv` sta
   - **Check for updates** — checks GitHub Releases and opens the download page when a newer version exists.
   - **Open logs folder** — opens the folder with the masked logs.
   - **About** — version and project link.
-- Window texts follow the Windows display language (English, or Russian). Set `SWARMPLAY_UI_LANG=en` or `ru` to override.
+- Window texts follow the display language (English, or Russian): the Windows display language, or `LC_ALL` / `LC_MESSAGES` / `LANG` on Linux. Set `SWARMPLAY_UI_LANG=en` or `ru` to override.
 - The portable build asks once on first start whether to open links in Swarmplay (*"Yes, open links in Swarmplay"* / *"Not now"*). The installer asks with its checkbox on a fresh install only; after that, the menu item is the single place to change it, and upgrades keep the current setting.
 
 ## 5b. One Window vs. Several Windows (`multi_window`)
@@ -98,6 +110,46 @@ multi_window = true
 
 ## 6. Common Issues
 
-- **`mpv.exe SHA-256 mismatch` or missing `mpv`**: Delete the `mpv\` folder next to `swarmplay.exe` (or inside `%LOCALAPPDATA%\Swarmplay\Swarmplay\data\`) and run `swarmplay.exe` to re-download and verify the pinned archive.
-- **`acestream://` opens another player**: Run `swarmplay.exe --register` (or launch `swarmplay.exe` with no arguments and confirm registration).
+- **`mpv.exe SHA-256 mismatch` or missing `mpv` (Windows)**: Delete the `mpv\` folder next to `swarmplay.exe` (or inside `%LOCALAPPDATA%\swarmplay\Swarmplay\data\`) and run `swarmplay.exe` to re-download and verify the pinned archive.
+- **Missing `mpv` (Linux)**: Install it with your package manager (`sudo dnf install mpv`, `sudo apt install mpv`, ...) or as Flatpak (`flatpak install flathub io.mpv.Mpv`); Swarmplay shows the exact command for your distribution.
+- **`acestream://` opens another player**: Turn on **Link handling** in the player menu (right click → **Swarmplay**), or run `swarmplay --register` (`swarmplay.exe --register` on Windows). The first-run question is asked only once.
+- **No dialogs on Linux**: Dialogs use `zenity`, or `kdialog` on KDE; install one of them. Without either, the first-run question is asked again on the next start, and `swarmplay --register` does the same job.
+- **Launcher shows no icon right after installing on KDE**: Plasma remembers icons it could not find; run `systemctl --user restart plasma-plasmashell` or log in again.
 - **Zero peers or stalled buffering**: Check firewall/VPN rules, verify internet connectivity, and inspect `[engine]` lines in `outpace.log` for peer/tracker errors.
+
+## 7. Configuration (`config.toml`)
+
+Swarmplay works without a configuration file. To change a setting, create `config.toml`:
+- Windows: `%APPDATA%\swarmplay\Swarmplay\config\config.toml`
+- Linux: `~/.config/swarmplay/config.toml` (`$XDG_CONFIG_HOME/swarmplay/config.toml`)
+
+Every key is optional; unknown keys are ignored. Restart playback (close all Swarmplay windows and wait for the engine to stop) after a change.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `multi_window` | `false` | `true` opens every link in its own window (section 5b). |
+| `preferred_port` | `0` | Port of the local engine API on `127.0.0.1`. `0` picks a random free port at every engine start (recommended: web pages cannot guess it). A fixed number pins the port (for example `6878` for sites that talk to that port directly). |
+| `enable_inbound` | `false` | `true` lets peers connect to you (full participant; Windows Firewall will ask once). |
+| `peer_listen` | `"0.0.0.0:8621"` | Address and port for incoming peer connections when `enable_inbound = true`. |
+| `enable_seeding` | `true` | Upload pieces to peers over connections Swarmplay opened itself. |
+| `prebuffer_ms` | engine default (`30000`) | How much the engine buffers before playback starts, in milliseconds. |
+| `grace_period_secs` | `15` | How long the engine keeps running after the last window closes, so the next link starts faster. |
+
+Example:
+
+```toml
+multi_window = true
+grace_period_secs = 30
+```
+
+## 8. Uninstalling
+
+Turn link handling off **before** removing Swarmplay, so links do not point at a missing program:
+
+- **Windows installer**: *Settings → Apps → Swarmplay → Uninstall*. The uninstaller turns link handling off itself (only if it points at that installation) and asks whether to delete your settings and logs.
+- **Windows portable**: run `swarmplay.exe --unregister` (or turn **Link handling** off in the menu), then delete the folder and, optionally, `%LOCALAPPDATA%\swarmplay` and `%APPDATA%\swarmplay`.
+- **Linux `.rpm` / `.deb`**: run `swarmplay --unregister`, then `sudo dnf remove swarmplay` or `sudo apt remove swarmplay`.
+- **Linux AppImage / `.tar.gz`**: run `--unregister` with that copy (`./swarmplay-*.AppImage --unregister`), then delete it.
+- **Settings and logs (Linux)**: delete `~/.config/swarmplay` and `~/.local/share/swarmplay` if you no longer need them.
+
+If the program is already gone: delete `~/.local/share/applications/swarmplay.desktop` (Linux), or the `HKCU\Software\Classes\acestream` key (Windows), to stop links pointing at it.

@@ -16,13 +16,6 @@ pub mod launcher_bridge;
 pub mod single_window;
 pub mod window_icon;
 
-/// Resolved `mpv` executable and programmatic argument vector ready for spawning.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MpvInvocation {
-    pub binary: PathBuf,
-    pub args: Vec<String>,
-}
-
 /// Errors produced when locating the `mpv` executable or constructing player arguments.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlayerError {

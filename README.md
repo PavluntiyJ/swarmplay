@@ -42,7 +42,7 @@ Early releases of Swarmplay are **unsigned**. When running the installer or port
 
 ### Network, Firewall, and Seeding
 - By default, Swarmplay runs Outpace with **outbound-only reciprocal seeding** (`OUTPACE_ENABLE_INBOUND=0`, `OUTPACE_ENABLE_SEEDING=1`). It uploads pieces over connections it opens itself and does **not** open a listening port (`8621`), so Windows Firewall will not prompt you and no admin privileges are needed.
-- Advanced users can opt into full-participant inbound seeding (TCP `8621`) in Swarmplay's configuration file if desired.
+- Advanced users can opt into full-participant inbound seeding (TCP `8621`) with `enable_inbound = true` in [`config.toml`](docs/troubleshooting.md#7-configuration-configtoml).
 - Swarmplay binds the local HTTP API strictly to `127.0.0.1` on a **random free port** chosen each time the engine starts, so web pages cannot guess it and it never conflicts with another local P2P engine on the common default port `6878`. A fixed port can be set with `preferred_port` in the configuration file.
 - **Browser JavaScript port `6878` note**: Websites that talk directly to `http://127.0.0.1:6878` via browser JavaScript instead of opening stream links are **not** supported unless you deliberately configure Swarmplay to bind to port `6878`.
 
@@ -56,9 +56,12 @@ Early releases of Swarmplay are **unsigned**. When running the installer or port
 ## Troubleshooting
 
 - **"Connecting..." takes 20–60 s or shows "No peers found"**: Public P2P swarms need time to locate peers via DHT/trackers. If zero peers respond, the stream may currently have no active seeders.
-- **Linux says `mpv` is missing**: Run the command shown in the dialog. It is one of: install `mpv` with your package manager (`sudo apt install mpv`, `sudo dnf install mpv`, `sudo pacman -S mpv`) or, for the AppImage, from Flatpak (`flatpak install flathub io.mpv.Mpv`, for example on Fedora Atomic / Bazzite). The `.deb` and `.rpm` packages install it automatically. With Flatpak mpv, turn link handling on with `swarmplay --register` (the player menu hides that item).
+- **Linux says `mpv` is missing**: Run the command shown in the dialog. It is one of: install `mpv` with your package manager (`sudo apt install mpv`, `sudo dnf install mpv`, `sudo pacman -S mpv`) or, for the AppImage, from Flatpak (`flatpak install flathub io.mpv.Mpv`, for example on Fedora Atomic / Bazzite). The `.deb` and `.rpm` packages install it automatically.
 - **Links do not open on Linux**: Turn link handling on in the player menu (right click → **Swarmplay**) or run `swarmplay --register`. It writes a per-user `swarmplay.desktop` and sets it as the default in `~/.config/mimeapps.list`; `swarmplay --unregister` removes it again. Dialogs (the first-run question, errors) use `zenity`, or `kdialog` on KDE; the packages recommend both. Without either, the first-run question is asked again on the next start, and `swarmplay --register` turns link handling on.
-- **Logs**: Rotating logs are stored in your per-user Swarmplay data directory (with content IDs masked). Check them before opening a bug report.
+- **Logs**: Rotating logs are stored in your per-user Swarmplay data directory (with content IDs masked): player menu → **Swarmplay** → **Open logs folder**. Check them before opening a bug report.
+- **Settings** (one window or several, engine port, seeding, buffering): optional `config.toml`, see [Configuration](docs/troubleshooting.md#7-configuration-configtoml).
+- **Uninstalling**: run `swarmplay --unregister` first (the Windows installer does it itself), see [Uninstalling](docs/troubleshooting.md#8-uninstalling).
+- More: [docs/troubleshooting.md](docs/troubleshooting.md).
 
 ---
 

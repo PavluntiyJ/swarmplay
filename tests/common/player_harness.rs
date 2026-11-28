@@ -149,9 +149,7 @@ impl Harness {
             config_dir.join("config.toml"),
             // preferred_port = 0 -> OS-assigned ephemeral port, so parallel tests never probe
             // (and accidentally reuse) each other's engine on the shared 16878.. range.
-            format!(
-                "multi_window = {multi_window}\ncheck_for_updates = false\npreferred_port = 0\n"
-            ),
+            format!("multi_window = {multi_window}\npreferred_port = 0\n"),
         )
         .expect("write config.toml");
 

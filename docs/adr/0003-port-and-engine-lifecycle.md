@@ -31,7 +31,7 @@ Swarmplay separates the **launcher** (one invocation per clicked link) from a li
 1. When `swarmplay <link>` runs:
    - Acquire `<data_dir>/engine.lock`.
    - If `<data_dir>/engine.json` points to a healthy Swarmplay engine (`GET /healthz` returns `200 ok`), reuse that port and release `engine.lock`.
-   - Otherwise, select a free loopback port, spawn a detached hidden `swarmplay --supervise-engine --port <port>` process, wait for `engine.json` + `/healthz` readiness (while `mpv` starts immediately in parallel), and release `engine.lock`.
+   - Otherwise, select a free loopback port, spawn a detached hidden `swarmplay --supervise-engine --port <port>` process, wait for `engine.json` + `/healthz` readiness, and release `engine.lock`. `mpv` starts after that (or, in single-window mode, the open window receives the new stream over IPC).
 2. **Active viewer tracking via OS file locks**:
    - Each launcher creates `<data_dir>/sessions/<pid>.lock` and holds an OS-level exclusive lock on it for the lifetime of its `mpv` child process.
    - If a launcher crashes or is terminated, the OS kernel immediately releases its lock.

@@ -33,8 +33,6 @@ pub struct AppConfig {
     pub preferred_port: u16,
     /// Seconds to keep the engine running after the last playback session ends.
     pub grace_period_secs: u64,
-    /// Whether to perform a non-blocking GitHub release check on startup.
-    pub check_for_updates: bool,
     /// Open every link in its own `mpv` window. `false` (default) reuses one window: a new
     /// link replaces the current stream through mpv JSON IPC, like a classic single-window player.
     pub multi_window: bool,
@@ -49,7 +47,6 @@ impl Default for AppConfig {
             prebuffer_ms: None,
             preferred_port: DEFAULT_PREFERRED_PORT,
             grace_period_secs: DEFAULT_GRACE_PERIOD_SECS,
-            check_for_updates: true,
             multi_window: false,
         }
     }
@@ -355,7 +352,6 @@ mod tests {
         assert_eq!(cfg.prebuffer_ms, None);
         assert_eq!(cfg.preferred_port, 0);
         assert_eq!(cfg.grace_period_secs, 15);
-        assert!(cfg.check_for_updates);
         assert!(!cfg.multi_window);
     }
 
@@ -370,7 +366,6 @@ mod tests {
             prebuffer_ms: Some(12000),
             preferred_port: 16880,
             grace_period_secs: 30,
-            check_for_updates: false,
             multi_window: true,
         };
 
@@ -383,6 +378,15 @@ mod tests {
         assert_eq!(partial.preferred_port, 16890);
         assert_eq!(partial.grace_period_secs, 15);
         assert!(partial.enable_seeding);
+
+        // Files from earlier versions keep loading: the removed `check_for_updates` key is ignored.
+        fs::write(
+            &paths.config_file,
+            "check_for_updates = true\nmulti_window = true\n",
+        )
+        .expect("write old toml");
+        let old = AppConfig::load_from_file(&paths.config_file).expect("load old config");
+        assert!(old.multi_window);
 
         let _ = fs::remove_dir_all(root);
     }

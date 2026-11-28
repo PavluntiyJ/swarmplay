@@ -1,6 +1,6 @@
 # AI Development Tools
 
-Swarmplay configures two project-scoped MCP servers in [`.mcp.json`](../../.mcp.json) for AI-assisted development:
+Swarmplay configures two project-scoped MCP servers for AI-assisted development, declared identically for each supported client: [`.mcp.json`](../../.mcp.json) (Claude Code), `.codex/config.toml` (Codex), `.agents/mcp_config.json` (Antigravity) and `opencode.json` (OpenCode). `scripts/check-mcp-configs.py` (run in CI) checks that they stay in sync:
 
 1. **Context7 (`https://mcp.context7.com/mcp`)**
    - Used to look up version-specific documentation for Rust crates pinned in `Cargo.lock`, Inno Setup, Renovate, GitHub Actions, AppImage tooling, `mpv`, and `uosc` instead of relying on stale model memory.
@@ -9,4 +9,4 @@ Swarmplay configures two project-scoped MCP servers in [`.mcp.json`](../../.mcp.
 
 ## GitHub Operations
 
-Use the **`gh` CLI** (authenticated locally) for GitHub issues, pull requests, releases, and workflow runs rather than adding a GitHub MCP server. Do not add other MCP servers to `.mcp.json` without maintainer approval.
+Use the **`gh` CLI** (authenticated locally) for GitHub issues, pull requests, releases, and workflow runs rather than adding a GitHub MCP server. Do not add other MCP servers to these files without maintainer approval.

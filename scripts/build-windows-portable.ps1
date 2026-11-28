@@ -74,6 +74,7 @@ Get-ChildItem -LiteralPath $srcMpvConfig -Recurse -File | ForEach-Object {
 Copy-Item -LiteralPath (Join-Path $RepoRoot "target\release\swarmplay.exe") -Destination (Join-Path $StageDir "swarmplay.exe") -Force
 Copy-Item -LiteralPath (Join-Path $RepoRoot "LICENSE") -Destination (Join-Path $StageDir "LICENSE") -Force
 Copy-Item -LiteralPath (Join-Path $RepoRoot "THIRD_PARTY_NOTICES.md") -Destination (Join-Path $StageDir "THIRD_PARTY_NOTICES.md") -Force
+Copy-Item -LiteralPath (Join-Path $RepoRoot "README.md") -Destination (Join-Path $StageDir "README.md") -Force
 Copy-Item -LiteralPath (Join-Path $RepoRoot "licenses") -Destination (Join-Path $StageDir "licenses") -Recurse -Force
 
 $peDepsToCheck = @(

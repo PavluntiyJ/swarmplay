@@ -988,7 +988,7 @@ mod tests {
     #[test]
     fn parses_acestream_authority_forms() {
         let uri = format!("acestream://{SAMPLE_HEX_UPPER}?index=0#frag");
-        let target = parse_playback_input(&uri).expect("valid acestream authority");
+        let target = parse_playback_input(&uri).expect("valid authority-form link");
         assert_eq!(
             target.selector,
             StreamSelector::ContentId(SAMPLE_HEX_LOWER.to_owned())
@@ -1321,12 +1321,13 @@ mod tests {
         assert_eq!(find_ascii_case_insensitive("🎥🎥🎥", "title:"), None);
         assert_eq!(find_ascii_case_insensitive("é", "title:"), None);
         assert_eq!(
-            strip_prefix_ignore_ascii_case("ACESTREAM:Ж", "acestream:"),
+            strip_prefix_ignore_ascii_case("MAGNET:Ж", "magnet:"),
             Some("Ж")
         );
         assert_eq!(strip_prefix_ignore_ascii_case("Ж", "a"), None);
         assert_eq!(
-            strip_prefix_ignore_ascii_case("аcestream:", "acestream:"),
+            // Cyrillic "а" first: never equal to the ASCII prefix, and never sliced mid-character.
+            strip_prefix_ignore_ascii_case("аmagnet:", "magnet:"),
             None
         );
     }

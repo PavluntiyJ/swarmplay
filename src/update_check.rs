@@ -83,14 +83,9 @@ fn parse_semver(raw: &str) -> Option<ParsedSemver> {
     })
 }
 
-/// Queries the GitHub Releases API with a 3-second timeout and returns `Some(UpdateNotice)`
-/// only when a newer release exists. Returns `None` silently on any network or parse failure.
-pub fn check_for_update_non_blocking(current_version: &str) -> Option<UpdateNotice> {
-    check_for_update(current_version).ok().flatten()
-}
-
-/// Like [`check_for_update_non_blocking`], but reports why a check failed, so the player
-/// menu's "Check for updates" never claims "up to date" after a network error.
+/// Queries the GitHub Releases API (3-second timeout) when the user asks for it (player menu
+/// "Check for updates" / `--check-updates`; Swarmplay never checks on its own). Reports why a
+/// check failed, so the menu never claims "up to date" after a network error.
 pub fn check_for_update(current_version: &str) -> Result<Option<UpdateNotice>, String> {
     let agent = build_http_agent(HttpTimeouts::total(UPDATE_CHECK_TIMEOUT));
     let user_agent = format!("{APP_NAME}/{APP_VERSION}");

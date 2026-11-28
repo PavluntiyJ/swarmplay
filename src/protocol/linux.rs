@@ -24,7 +24,7 @@ use super::{ProtocolError, RegistrationStatus};
 const ICON_PNG: &[u8] = include_bytes!("../../assets/icon/png/swarmplay-256.png");
 const ICON_SUBPATH: &str = "icons/hicolor/256x256/apps/swarmplay.png";
 
-/// MIME type that desktops use for the `acestream:` URI scheme.
+/// MIME type that desktops use for the stream link scheme.
 pub const SCHEME_MIME_TYPE: &str = "x-scheme-handler/acestream";
 /// Desktop file id Swarmplay registers.
 pub const DESKTOP_ID: &str = "swarmplay.desktop";

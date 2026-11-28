@@ -37,7 +37,6 @@ pub enum EngineError {
     PrematureExit {
         status: Option<i32>,
     },
-    InvalidState(String),
 }
 
 impl fmt::Display for EngineError {
@@ -62,7 +61,6 @@ impl fmt::Display for EngineError {
                 Some(code) => write!(f, "outpace exited prematurely with status code {code}"),
                 None => write!(f, "outpace exited prematurely via signal"),
             },
-            Self::InvalidState(msg) => write!(f, "invalid engine state: {msg}"),
         }
     }
 }

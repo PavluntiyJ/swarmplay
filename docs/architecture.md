@@ -2,7 +2,7 @@
 
 Swarmplay is a thin, native Rust launcher (`swarmplay` / `swarmplay.exe`) with no embedded browser, webview, or custom video renderer. It connects `acestream://` links from a browser or command line to two external processes:
 
-1. **Outpace engine (`outpace serve`)**: unmodified official release binary handling P2P swarm discovery, piece verification, and local loopback HTTP delivery.
+1. **Outpace engine (`outpace serve`)**: unmodified upstream engine (the official release binary on Linux; on Windows built from the unmodified pinned source with a static C runtime, see `THIRD_PARTY_NOTICES.md`) handling P2P swarm discovery, piece verification, and local loopback HTTP delivery.
 2. **mpv + uosc + Lua status overlay**: handles the entire video window, playback controls, and live connection/buffering status OSD.
 
 ## End-to-End User Journey
@@ -20,7 +20,7 @@ flowchart TD
     E -->|Running| F["Reuse existing engine port"]
     E -->|Not running| G["Pick a random free loopback port; spawn hidden supervisor"]
     G --> H["Supervisor spawns outpace serve in Job Object / PR_SET_PDEATHSIG"]
-    F --> I["Hold OS session lock; launch mpv immediately with stream URL + --config-dir"]
+    F --> I["Hold OS session lock; after /healthz, open the stream (or hand it to the open window) and launch mpv with --config-dir"]
     H --> I
     I --> J["Lua script polls /status (or compat stat_url) -> shows peers & buffer on OSD"]
     J --> K["Stream plays via uosc UI"]

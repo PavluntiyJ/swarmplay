@@ -1,6 +1,6 @@
 # ADR 0002: Live Stream Transport (Direct MPEG-TS vs. HLS) & Startup Prebuffer
 
-- **Status**: Proposed (pending empirical measurement in Phase 2)
+- **Status**: Accepted for `v0.1.0` (2026-11-27); the prebuffer measurement below follows after the release
 - **Date**: 2026-11-26
 
 ## Context
@@ -13,7 +13,7 @@ Additionally, Outpace's live startup reservoir defaults to `OUTPACE_PREBUFFER_MS
 
 ## Decision
 
-1. **Default transport**: Default to **Direct MPEG-TS** for `mpv`, and benchmark it against HLS in Phase 2.
+1. **Default transport**: Default to **Direct MPEG-TS** for `mpv`.
    - Lower startup latency: avoids waiting for `OUTPACE_HLS_STARTUP_SEGMENTS=6` (~30s of keyframe-aligned segments) *after* the prebuffer releases, and avoids `503` startup timeouts.
    - Full audio compatibility without FFmpeg: `mpv` decodes AC3, MP2/MP3, E-AC3, DTS, and AAC directly from MPEG-TS without enabling `OUTPACE_HLS_AUDIO_NORMALIZE`.
    - Preserves stream titles via `Icy-Name` on native TS routes and tracks `clients` accurately in `/status`.
@@ -61,4 +61,4 @@ Record the measured numbers in a table here; change the default only on a clear 
 ## Consequences
 
 - `mpv.conf` tunes demuxer cache and lavf reconnect behavior for continuous HTTP MPEG-TS.
-- Phase 2 includes an explicit measurement step before `v0.1.0` ships.
+- *Amended 2026-11-27:* `v0.1.0` ships with Direct MPEG-TS and the upstream prebuffer default (`30000` ms), both proven in the Windows Sandbox observations above and in manual live tests. The `30000` vs `10000` ms measurement is moved to after the release; `prebuffer_ms` in `config.toml` lets users tune it meanwhile, and a change of the default needs the measured numbers in this ADR.

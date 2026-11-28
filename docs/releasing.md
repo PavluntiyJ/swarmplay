@@ -32,7 +32,7 @@ SourceForge does not have a built-in Renovate datasource. Rather than maintainin
    `https://sourceforge.net/projects/mpv-player-windows/rss?path=/64bit`
 2. Pick a newer baseline `mpv-x86_64-<YYYYMMDD>-git-<hash>.7z` archive (avoid `x86_64-v3` so older CPUs remain supported).
 3. Download the archive locally and verify its SHA-256 checksum (and cross-check against `shinchiro/mpv-winbuild-cmake` release digests if still within the 30-build window).
-4. Update `[mpv_windows]` in `third-party.toml` (`version`, `archive`, `url`, `sha256`, `size_bytes`).
+4. Update `[mpv_windows]` in `third-party.toml` (`version`, `archive`, `url`, `sha256`, `size_bytes`, and `exe_sha256`). `exe_sha256` is the SHA-256 of `mpv.exe` inside the archive (extract it, then `sha256sum mpv.exe`); the installer build, the installer itself and `--diagnose` all check it.
 5. Open a PR (`chore(deps): update windows mpv pin to <version>`), let CI pass (including headless `mpv` + `uosc` + Lua contract checks), perform a manual live check on Windows, and merge.
 
 ## 4. Incident & Breakage Playbook

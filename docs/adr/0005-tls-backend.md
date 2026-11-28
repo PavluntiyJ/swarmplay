@@ -7,7 +7,7 @@
 
 Swarmplay makes HTTPS requests in several places:
 1. Downloading the pinned `mpv` `.7z` archive from SourceForge (`https://downloads.sourceforge.net/...`) on Windows (`src/mpv_download.rs`).
-2. Checking GitHub Releases (`https://api.github.com/...`) when `check_for_updates` is enabled (`src/update_check.rs`).
+2. Checking GitHub Releases (`https://api.github.com/...`) when the user asks for it (player menu "Check for updates" / `--check-updates`; there is no automatic check, `src/update_check.rs`).
 3. Probing `https://` reachability during `swarmplay --diagnose` (`src/diagnose.rs`).
 
 Early Phase 2 builds configured `ureq = { version = "2", default-features = false, features = ["native-tls"] }` without calling `.tls_connector(...)` on `ureq::AgentBuilder`. In `ureq` 2.x, `native-tls` alone is a passive trait feature: without either `ureq`'s `tls` feature or an explicit `.tls_connector(...)`, every `https://` call fails immediately with `Unknown Scheme: cannot make HTTPS request because no TLS backend is configured`.
