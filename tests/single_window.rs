@@ -250,3 +250,53 @@ fn multi_window_mode_opens_a_second_player_window() {
         h.diagnostics()
     );
 }
+
+/// Switching streams back to back while status requests are in flight must not leave stale
+/// timers or callbacks behind: no Lua errors, every switch handled, and the window keeps running.
+#[test]
+fn rapid_switches_leave_no_stale_lua_callbacks() {
+    let Some(mpv_bin) = find_mpv() else { return };
+    let mut h = Harness::new("rapid-switch", false, mpv_bin);
+
+    let first = h.launch(&format!("acestream://{ID}"));
+    assert!(
+        h.wait_for_request(&format!("GET /streams/ace/{ID}"), Duration::from_secs(30)),
+        "first window never requested its stream\n{}",
+        h.diagnostics()
+    );
+
+    for link in [
+        format!("acestream:?infohash={ID}"),
+        format!("acestream://{ID}"),
+    ] {
+        let idx = h.launch(&link);
+        let status = h.wait_exit(idx, Duration::from_secs(20));
+        assert!(
+            matches!(status, Some(s) if s.success()),
+            "launcher should hand off and exit successfully, got {status:?}\n{}",
+            h.diagnostics()
+        );
+    }
+
+    thread::sleep(Duration::from_secs(3));
+    assert!(
+        h.is_running(first),
+        "the window must survive rapid switches\n{}",
+        h.diagnostics()
+    );
+    let log = h.mpv_log();
+    assert_eq!(
+        log.matches("[switch] replacing stream").count(),
+        2,
+        "both switches must be handled once\n{}",
+        h.diagnostics()
+    );
+    let lower = log.to_ascii_lowercase();
+    for forbidden in ["stack traceback", "attempt to", "lua error"] {
+        assert!(
+            !lower.contains(forbidden),
+            "mpv.log contains `{forbidden}`\n{}",
+            h.diagnostics()
+        );
+    }
+}
