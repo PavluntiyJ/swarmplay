@@ -50,8 +50,10 @@ local UI_LANG = (os.getenv("SWARMPLAY_UI_LANG") == "ru") and "ru" or "en"
 -- Texts of the window and the status overlay. English is the fallback.
 local TEXTS = {
     en = {
-        idle_hint = "Click a stream link in your browser, or drag it here, or paste it (Ctrl+V or the button below)",
-        paste_button = "Paste link",
+        idle_title = "Paste a stream link or ID",
+        idle_hint = "Ctrl+V, drag it into this window, or click a stream link in your browser",
+        paste_button = "Paste",
+        menu_paste = "Paste link or ID",
         paste_hint = "Ctrl+V",
         paste_empty = "The clipboard has no text to open.",
         link_invalid = "That is not a stream link: %s",
@@ -98,8 +100,10 @@ local TEXTS = {
         err_no_space = "Not enough free disk space.",
     },
     ru = {
-        idle_hint = "Нажмите на ссылку на трансляцию в браузере, перетащите её сюда или вставьте (Ctrl+V или кнопка ниже)",
-        paste_button = "Вставить ссылку",
+        idle_title = "Вставьте ссылку или ID трансляции",
+        idle_hint = "Ctrl+V, перетащите в окно или нажмите на ссылку в браузере",
+        paste_button = "Вставить",
+        menu_paste = "Вставить ссылку или ID",
         paste_hint = "Ctrl+V",
         paste_empty = "В буфере обмена нет текста.",
         link_invalid = "Это не ссылка на трансляцию: %s",
@@ -198,9 +202,12 @@ overlay.res_y = 720
 
 -- Retry button hit-box in virtual 1280x720 ASS coordinates (wider for the longer Russian label).
 local RETRY_BTN = { x1 = 32, y1 = 84, x2 = (UI_LANG == "ru") and 272 or 212, y2 = 126 }
--- "Paste link" button of the idle screen (same coordinate space), centered below the idle hint.
--- Sized for the longer Russian label in both languages.
-local PASTE_BTN = { x1 = 470, y1 = 412, x2 = 810, y2 = 456 }
+-- "Paste" button of the idle screen (same coordinate space), centered below the hint. The drawn
+-- box and the click hit-box are this same rectangle.
+local PASTE_BTN = { x1 = 520, y1 = 408, x2 = 760, y2 = 464 }
+-- Idle screen layout: title, the smaller hint below it, then the button.
+local IDLE_TITLE_Y = 304
+local IDLE_HINT_Y = 352
 local paste_bindings_active = false
 
 local state = IDLE_MODE and "idle" or "connecting" -- "idle" | "connecting" | "playing" | "reconnecting" | "failed"
@@ -1039,19 +1046,44 @@ local MAX_LINK_LEN = 4096
 local link_state = nil
 
 
-local function show_center(text, is_error)
+-- ASS drawing of a filled rounded rectangle `w` x `h` with corner radius `r`, its top-left
+-- corner at (x, y). Each corner is one cubic Bezier through the rectangle's corner point.
+local function rounded_box_ass(x, y, w, h, r, fill)
+    return string.format(
+        "{\\an7\\pos(%d,%d)\\bord0\\shad0\\1c&H%s&\\p1}"
+            .. "m %d 0 l %d 0 b %d 0 %d 0 %d %d l %d %d b %d %d %d %d %d %d "
+            .. "l %d %d b 0 %d 0 %d 0 %d l 0 %d b 0 0 0 0 %d 0{\\p0}",
+        x, y, fill,
+        r, w - r, w, w, w, r,
+        w, h - r, w, h, w, h, w - r, h,
+        r, h, h, h, h - r,
+        r, r
+    )
+end
+
+-- The idle screen's "Paste" button: a filled box in the app's accent color with a white label.
+local function paste_button_ass()
+    local w = PASTE_BTN.x2 - PASTE_BTN.x1
+    local h = PASTE_BTN.y2 - PASTE_BTN.y1
+    return rounded_box_ass(PASTE_BTN.x1, PASTE_BTN.y1, w, h, 12, "B0409A")
+        .. string.format(
+            "\n{\\an5\\pos(%d,%d)\\fs28\\b1\\bord0\\shad0\\c&HFFFFFF&}%s",
+            math.floor((PASTE_BTN.x1 + PASTE_BTN.x2) / 2),
+            math.floor((PASTE_BTN.y1 + PASTE_BTN.y2) / 2),
+            ass_escape(tr("paste_button"))
+        )
+end
+
+-- Centered text while waiting for a link: the idle title and hint, or a notice (`text`) that
+-- temporarily replaces both. The "Paste" button stays in the idle state either way.
+local function show_center(text, is_error, hint)
     if shutting_down then
         return
     end
     local color = is_error and "\\c&H6B6BFF&" or "\\c&HFFFFFF&"
     local button_ass = ""
     if state == "idle" then
-        button_ass = string.format(
-            "\n{\\an5\\pos(%d,%d)\\fs26\\bord2\\shad1\\c&H202020&\\3c&HFFFFFF&\\4c&HE0E0E0&} [ %s ] ",
-            math.floor((PASTE_BTN.x1 + PASTE_BTN.x2) / 2),
-            math.floor((PASTE_BTN.y1 + PASTE_BTN.y2) / 2),
-            ass_escape(tr("paste_button"))
-        )
+        button_ass = "\n" .. paste_button_ass()
         if not paste_bindings_active then
             paste_bindings_active = true
             -- Shadows `MBTN_LEFT cycle pause` from input.conf only while the idle screen is
@@ -1076,10 +1108,21 @@ local function show_center(text, is_error)
             end)
         end
     end
+    local hint_ass = ""
+    if hint then
+        hint_ass = string.format(
+            "\n{\\an5\\pos(640,%d)\\fs22\\bord1.5\\shad0\\c&HC8C8C8&\\3c&H101010&}%s",
+            IDLE_HINT_Y,
+            to_ass(hint)
+        )
+    end
+    local text_y = hint and IDLE_TITLE_Y or math.floor((IDLE_TITLE_Y + IDLE_HINT_Y) / 2)
     overlay.data = string.format(
-        "{\\an5\\pos(640,360)\\fs28\\bord2.5\\shad1%s\\3c&H101010&}%s%s",
+        "{\\an5\\pos(640,%d)\\fs34\\bord2.5\\shad1%s\\3c&H101010&}%s%s%s",
+        text_y,
         color,
         to_ass(text),
+        hint_ass,
         button_ass
     )
     overlay:update()
@@ -1087,7 +1130,7 @@ end
 
 local function show_idle_hint()
     if state == "idle" then
-        show_center(tr("idle_hint"), false)
+        show_center(tr("idle_title"), false, tr("idle_hint"))
     end
 end
 
@@ -1392,7 +1435,7 @@ local function build_menu(current)
         }
     end
     local items = {}
-    items[#items + 1] = item("paste_button", "paste-link", tr("paste_hint"))
+    items[#items + 1] = item("menu_paste", "paste-link", tr("paste_hint"))
     if not SANDBOXED then
         items[#items + 1] = item("link_handling", "toggle-links", link_state_label(current))
     end
@@ -1519,6 +1562,16 @@ mp.observe_property("paused-for-cache", "bool", on_paused_for_cache)
 
 if DEBUG_ENABLED then
     stats_timer = mp.add_periodic_timer(STATS_INTERVAL_SECS, log_debug_stats)
+end
+
+-- Keep the window size and position the user has when playback starts or the stream changes:
+-- by default mpv resizes the window to each video's native size (a 1080p stream would widen a
+-- 960 px window to almost the whole screen). Set here rather than in mpv.conf because a system
+-- mpv on Linux may predate the option; there the call fails quietly and nothing else changes.
+-- `mp.set_property` returns true, or nil and an error; pcall guards against a raised error.
+local call_ok, set_ok, set_err = pcall(mp.set_property, "auto-window-resize", "no")
+if not (call_ok and set_ok) then
+    mp.msg.verbose("[window] this mpv cannot keep the window size: " .. tostring(call_ok and set_err or set_ok))
 end
 
 -- The launcher verified /healthz before starting mpv; without a status URL there is nothing
