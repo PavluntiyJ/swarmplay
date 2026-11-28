@@ -78,6 +78,8 @@ impl ProgressState {
         &self.cancelled
     }
 
+    /// Read by the Windows window thread only.
+    #[cfg_attr(not(windows), allow(dead_code))]
     fn is_finished(&self) -> bool {
         self.finished.load(Ordering::Relaxed)
     }
