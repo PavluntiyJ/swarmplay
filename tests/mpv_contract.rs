@@ -851,7 +851,7 @@ fn status_polls_go_through_the_launcher_relay_not_curl() {
         "native",
         30000,
     );
-    let endpoint = swarmplay::player::single_window::private_ipc_endpoint(&root);
+    let endpoint = swarmplay::player::single_window::private_ipc_endpoint(&root, &|_| {}).unwrap();
     let sep_idx = args.iter().position(|a| a == "--").expect("-- separator");
     args.splice(
         sep_idx..sep_idx,

@@ -16,6 +16,7 @@ pub mod player;
 pub mod private_fs;
 pub mod progress_window;
 pub mod protocol;
+pub mod socket_dir;
 pub mod update_check;
 
 /// Human-readable application name.

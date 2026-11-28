@@ -56,9 +56,11 @@ pub enum HandoffOutcome {
 const WINDOW_PIPE_RECORD: &str = "window-ipc.txt";
 
 /// IPC endpoint of the single-window player of this data directory (the window may or may not
-/// be running).
+/// be running). A pure lookup: nothing is created.
 ///
-/// Unix: a socket inside the per-user data directory (`0700`, see `AppPaths::ensure_dirs`).
+/// Unix: a socket in the per-user data directory (`0700`, see `AppPaths::ensure_dirs`), or in
+/// a short private directory when that path would exceed `sun_path` (see
+/// `crate::socket_dir`). Both launchers derive the same path from the same data directory.
 /// Windows: pipe names live in one machine-wide namespace, so a predictable name could be
 /// created first by another local user. Each window therefore gets a random pipe name
 /// ([`new_ipc_endpoint`]) recorded in the per-user data directory; without a record this
@@ -71,46 +73,58 @@ pub fn ipc_endpoint(data_dir: &Path) -> String {
             .filter(|name| is_swarmplay_pipe_name(name))
             .unwrap_or_else(random_pipe_name)
     } else {
-        unix_socket_path(data_dir)
+        let name = unix_socket_name(data_dir);
+        // An unusable path cannot be bound or connected anyway: nothing listens there.
+        crate::socket_dir::socket_path(data_dir, &name)
+            .unwrap_or_else(|_| data_dir.join(&name))
+            .to_string_lossy()
+            .into_owned()
     }
 }
 
 /// Endpoint for a new single-window player. Windows: a fresh random pipe name, recorded for
-/// later launchers (call while holding `window.lock`).
-pub fn new_ipc_endpoint(data_dir: &Path) -> io::Result<String> {
+/// later launchers (call while holding `window.lock`). Unix: creates the fallback socket
+/// directory when needed; `note` receives debug messages about the chosen directory.
+pub fn new_ipc_endpoint(data_dir: &Path, note: &dyn Fn(&str)) -> io::Result<String> {
     if cfg!(windows) {
         let name = random_pipe_name();
         let record = data_dir.join(WINDOW_PIPE_RECORD);
         crate::private_fs::write_atomic_private(&record, name.as_bytes())?;
         Ok(name)
     } else {
-        Ok(unix_socket_path(data_dir))
+        prepared_socket(data_dir, &unix_socket_name(data_dir), note)
     }
 }
 
 /// Endpoint for a window that is not the single-window target (multi-window mode, Flatpak
 /// bridge): only the launcher that started it connects, for the status relay and the bridge.
-pub fn private_ipc_endpoint(data_dir: &Path) -> String {
+pub fn private_ipc_endpoint(data_dir: &Path, note: &dyn Fn(&str)) -> io::Result<String> {
     if cfg!(windows) {
-        random_pipe_name()
+        Ok(random_pipe_name())
     } else {
-        data_dir
-            .join(format!(
-                "player-{}.sock",
-                &crate::private_fs::random_tag()[..16]
-            ))
-            .to_string_lossy()
-            .into_owned()
+        let name = format!("player-{}.sock", &crate::private_fs::random_tag()[..16]);
+        prepared_socket(data_dir, &name, note)
     }
 }
 
-fn unix_socket_path(data_dir: &Path) -> String {
+/// Socket file name of the single-window player: a hash of the data directory, so launchers
+/// of the same data directory agree on it.
+fn unix_socket_name(data_dir: &Path) -> String {
     let digest = Sha256::digest(data_dir.to_string_lossy().as_bytes());
-    let tag = hex::encode(&digest[..6]);
-    data_dir
-        .join(format!("mpv-ipc-{tag}.sock"))
-        .to_string_lossy()
-        .into_owned()
+    format!("mpv-ipc-{}.sock", hex::encode(&digest[..6]))
+}
+
+/// Socket path for `name`, creating the fallback directory when the data directory is too
+/// long. Never reached on Windows (named pipes), where it just joins the data directory.
+fn prepared_socket(data_dir: &Path, name: &str, note: &dyn Fn(&str)) -> io::Result<String> {
+    #[cfg(unix)]
+    let path = crate::socket_dir::prepare_socket_path(data_dir, name, note)?;
+    #[cfg(not(unix))]
+    let path = {
+        let _ = note;
+        data_dir.join(name)
+    };
+    Ok(path.to_string_lossy().into_owned())
 }
 
 fn random_pipe_name() -> String {
@@ -419,18 +433,18 @@ mod tests {
         std::fs::create_dir_all(&dir_a).unwrap();
         std::fs::create_dir_all(&dir_b).unwrap();
 
-        let new_a = new_ipc_endpoint(&dir_a).unwrap();
+        let new_a = new_ipc_endpoint(&dir_a, &|_| {}).unwrap();
         assert_eq!(
             ipc_endpoint(&dir_a),
             new_a,
             "later launchers find the window"
         );
-        let new_b = new_ipc_endpoint(&dir_b).unwrap();
+        let new_b = new_ipc_endpoint(&dir_b, &|_| {}).unwrap();
         assert_ne!(new_a, new_b);
         if cfg!(windows) {
             // Random per window, never derived from the (predictable) data path.
             assert!(is_swarmplay_pipe_name(&new_a), "{new_a}");
-            assert_ne!(new_ipc_endpoint(&dir_a).unwrap(), new_a);
+            assert_ne!(new_ipc_endpoint(&dir_a, &|_| {}).unwrap(), new_a);
             assert_ne!(
                 ipc_endpoint(&root.join("none")),
                 ipc_endpoint(&root.join("none"))

@@ -533,7 +533,8 @@ fn handle_open_window(
     }
 
     let mut args = player::build_idle_mpv_args(&mpv_config_dir, debug_mode);
-    let start_lock = prepare_new_window_ipc(ipc_endpoint.is_some(), start_lock, paths, &mut args)?;
+    let start_lock =
+        prepare_new_window_ipc(ipc_endpoint.is_some(), start_lock, paths, logger, &mut args)?;
     logger.info("Opening the Swarmplay window (waiting for a link)");
     run_player_window(
         &mpv_bin,
@@ -618,12 +619,13 @@ fn prepare_new_window_ipc(
     single_window_mode: bool,
     lock: Option<engine::EngineLock>,
     paths: &AppPaths,
+    logger: &Logger,
     args: &mut Vec<String>,
 ) -> Result<Option<WindowStartLock>, String> {
     if !single_window_mode {
         return Ok(None);
     }
-    let endpoint = single_window::new_ipc_endpoint(&paths.data_dir)
+    let endpoint = single_window::new_ipc_endpoint(&paths.data_dir, &|m| logger.debug(m))
         .map_err(|e| format!("Failed to prepare the player IPC endpoint: {e}"))?;
     single_window::insert_before_separator(args, single_window::ipc_server_arg(&endpoint));
     Ok(lock.map(|lock| WindowStartLock {
@@ -667,23 +669,29 @@ impl Drop for PlayerIpc {
 
 /// Reuses the single-window IPC endpoint in `args` (mpv serves several clients) or adds a
 /// private one.
-fn ensure_player_ipc(paths: &AppPaths, args: &mut Vec<String>) -> PlayerIpc {
+fn ensure_player_ipc(
+    paths: &AppPaths,
+    logger: &Logger,
+    args: &mut Vec<String>,
+) -> Result<PlayerIpc, String> {
     if let Some(existing) = args
         .iter()
         .find_map(|a| a.strip_prefix("--input-ipc-server="))
     {
-        return PlayerIpc {
+        return Ok(PlayerIpc {
             endpoint: existing.to_owned(),
             own_socket: None,
-        };
+        });
     }
-    // Unix: in the data directory, private (0700) and shared with a Flatpak sandbox.
-    let endpoint = single_window::private_ipc_endpoint(&paths.data_dir);
+    // Unix: in the data directory (private, 0700, shared with a Flatpak sandbox) or, when that
+    // path is too long for sun_path, in a short private fallback directory.
+    let endpoint = single_window::private_ipc_endpoint(&paths.data_dir, &|m| logger.debug(m))
+        .map_err(|e| format!("Failed to prepare the player IPC endpoint: {e}"))?;
     single_window::insert_before_separator(args, single_window::ipc_server_arg(&endpoint));
-    PlayerIpc {
+    Ok(PlayerIpc {
         own_socket: (!cfg!(windows)).then(|| PathBuf::from(&endpoint)),
         endpoint,
-    }
+    })
 }
 
 /// Flatpak mpv: the player script's launcher actions come back to this process (see
@@ -724,7 +732,7 @@ fn run_player_window(
     start_lock: Option<WindowStartLock>,
 ) -> Result<(), String> {
     let mut args = args.to_vec();
-    let ipc = ensure_player_ipc(paths, &mut args);
+    let ipc = ensure_player_ipc(paths, logger, &mut args)?;
     // Started before mpv: it connects once the window's IPC endpoint exists.
     #[cfg(all(unix, not(target_os = "macos")))]
     let launcher_bridge = start_launcher_bridge(mpv_bin, &ipc, &mut args, exe_path, logger);
@@ -930,7 +938,8 @@ fn handle_play(
         prebuffer_ms,
         debug_mode,
     );
-    let start_lock = prepare_new_window_ipc(ipc_endpoint.is_some(), start_lock, paths, &mut args)?;
+    let start_lock =
+        prepare_new_window_ipc(ipc_endpoint.is_some(), start_lock, paths, logger, &mut args)?;
     logger.info(&format!(
         "Launching mpv ({}) for {}",
         mpv_bin.describe(),

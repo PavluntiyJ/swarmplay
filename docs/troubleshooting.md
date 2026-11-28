@@ -116,6 +116,7 @@ multi_window = true
 - **`acestream://` opens another player**: Turn on **Link handling** in the player menu (right click → **Swarmplay**), or run `swarmplay --register` (`swarmplay.exe --register` on Windows). The first-run question is asked only once.
 - **No dialogs on Linux**: Dialogs use `zenity`, or `kdialog` on KDE; install one of them. Without either, the first-run question is asked again on the next start, and `swarmplay --register` does the same job.
 - **Launcher shows no icon right after installing on KDE**: Plasma remembers icons it could not find; run `systemctl --user restart plasma-plasmashell` or log in again.
+- **Long home directory (Linux)**: Unix socket paths are limited to about 100 bytes. When the data directory would exceed that, Swarmplay puts its player sockets in `$XDG_RUNTIME_DIR/swarmplay` (or `/tmp/swarmplay-<uid>`), created owner-only; `--debug` shows the chosen directory. Flatpak mpv only sees the data directory, so with a very long path use a shorter `XDG_DATA_HOME`.
 - **Zero peers or stalled buffering**: Check firewall/VPN rules, verify internet connectivity, and inspect `[engine]` lines in `outpace.log` for peer/tracker errors.
 
 ## 7. Configuration (`config.toml`)

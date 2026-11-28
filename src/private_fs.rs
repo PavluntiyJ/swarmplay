@@ -56,6 +56,30 @@ pub fn write_atomic_private(path: &Path, contents: &[u8]) -> io::Result<()> {
     result
 }
 
+/// Creates `dir` with mode `0700` (one level, the parent must exist) or accepts an existing
+/// one, and verifies it is a real directory (not a symlink) owned by `uid` with no group or
+/// other permissions.
+#[cfg(unix)]
+pub fn ensure_private_dir(dir: &Path, uid: u32) -> io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    match fs::DirBuilder::new().mode(0o700).create(dir) {
+        Ok(()) => {}
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(err) => return Err(err),
+    }
+    let meta = fs::symlink_metadata(dir)?;
+    if !meta.file_type().is_dir() {
+        return Err(io::Error::other("not a real directory (symlink or file)"));
+    }
+    if meta.uid() != uid {
+        return Err(io::Error::other("owned by another user"));
+    }
+    if meta.mode() & 0o077 != 0 {
+        return Err(io::Error::other("accessible by group or other users"));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -88,5 +112,26 @@ mod tests {
             "never opens an existing file"
         );
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_dir_is_created_and_checked() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("swarmplay-pd-{}", random_tag()));
+        fs::create_dir_all(&base).unwrap();
+        let uid = unsafe { libc::geteuid() };
+        let dir = base.join("sock");
+        ensure_private_dir(&dir, uid).unwrap();
+        ensure_private_dir(&dir, uid).unwrap();
+        let mode = fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
+        assert!(ensure_private_dir(&dir, uid.wrapping_add(1)).is_err());
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o750)).unwrap();
+        assert!(ensure_private_dir(&dir, uid).is_err());
+        let link = base.join("link");
+        std::os::unix::fs::symlink(&base, &link).unwrap();
+        assert!(ensure_private_dir(&link, uid).is_err());
+        let _ = fs::remove_dir_all(&base);
     }
 }
