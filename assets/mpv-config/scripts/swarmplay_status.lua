@@ -1,5 +1,6 @@
 -- Swarmplay connection, prebuffering, stream-drop reconnect, and debug telemetry script for mpv.
--- Polls Outpace's /streams/ace/<id>/status (or compat stat_url) asynchronously,
+-- Polls Outpace's /streams/ace/<id>/status (or compat stat_url) asynchronously (through the
+-- launcher's status relay, or `curl` as the fallback),
 -- renders an ASS OSD status/retry overlay, keeps mpv open across temporary EOF drops
 -- to retry playback, and emits 10s diagnostic stats in --debug mode.
 
@@ -23,6 +24,8 @@ local opts = {
     -- 1 = launcher actions go to the waiting launcher over IPC (sandboxed mpv, see
     -- src/player/launcher_bridge.rs) instead of starting SWARMPLAY_LAUNCHER here.
     launcher_bridge = 0,
+    -- 1 = the launcher answers engine requests over IPC (src/player/status_relay.rs).
+    status_relay = 0,
 }
 options.read_options(opts, "swarmplay")
 
@@ -311,6 +314,85 @@ local function run_curl_async(url, callback)
     }, callback)
 end
 
+-- Status relay (src/player/status_relay.rs): the launcher that started this window answers
+-- engine requests over IPC with one keep-alive connection, so no `curl` process is started
+-- per poll. `curl` stays the fallback until the relay is ready or when it stops answering.
+local RELAY_PROPERTY = "user-data/swarmplay/status_relay"
+local RELAY_TIMEOUT_SECS = 3
+local RELAY_MAX_FAILURES = 3
+-- The relay connects right after mpv opens its IPC endpoint. Requests made before that wait
+-- for it this long instead of starting `curl`.
+local RELAY_EXPECTED = (tonumber(opts.status_relay) or 0) == 1
+local RELAY_WAIT_SECS = 2
+local RELAY_WAIT_STEP_SECS = 0.1
+local relay_wait_until = mp.get_time() + RELAY_WAIT_SECS
+local relay_failures = 0
+local relay_next_id = 0
+local relay_pending = {}
+
+local function relay_ready()
+    return relay_failures < RELAY_MAX_FAILURES and mp.get_property_native(RELAY_PROPERTY) == true
+end
+
+mp.register_script_message("swarmplay-status-reply", function(id, code, body)
+    local pending = relay_pending[id]
+    if not pending then
+        return
+    end
+    relay_pending[id] = nil
+    pending.timer:kill()
+    relay_failures = 0
+    local http_code = tonumber(code)
+    if not http_code or http_code == 0 then
+        pending.callback(nil, nil)
+    else
+        pending.callback(http_code, body or "")
+    end
+end)
+
+-- GET `url` from the local engine; calls `callback(http_code, body)`, or `callback(nil, nil)`
+-- when the engine did not answer.
+local function http_get_async(url, callback)
+    if relay_ready() then
+        relay_next_id = relay_next_id + 1
+        local id = tostring(relay_next_id)
+        relay_pending[id] = {
+            callback = callback,
+            timer = mp.add_timeout(RELAY_TIMEOUT_SECS, function()
+                if not relay_pending[id] then
+                    return
+                end
+                relay_pending[id] = nil
+                relay_failures = relay_failures + 1
+                if relay_failures >= RELAY_MAX_FAILURES then
+                    mp.msg.warn("[status] launcher relay stopped answering; using curl")
+                end
+                callback(nil, nil)
+            end),
+        }
+        mp.commandv("script-message", "swarmplay-status-request", id, url)
+        return
+    end
+    if RELAY_EXPECTED and relay_failures == 0 and mp.get_time() < relay_wait_until then
+        mp.add_timeout(RELAY_WAIT_STEP_SECS, function()
+            http_get_async(url, callback)
+        end)
+        return
+    end
+    run_curl_async(url, function(success, result, _err)
+        if not success or not result or result.status ~= 0 then
+            callback(nil, nil)
+            return
+        end
+        local body, http_code = split_http_response(result.stdout)
+        if not http_code or http_code == 0 then
+            callback(nil, nil)
+            return
+        end
+        callback(http_code, body or "")
+    end)
+end
+
 local function trigger_reopen(reason, force_now)
     if shutting_down then
         return
@@ -593,36 +675,27 @@ function poll_status()
 
     poll_in_flight = true
     local poll_generation = generation
-    run_curl_async(opts.status_url, function(success, result, _err)
+    http_get_async(opts.status_url, function(http_code, body)
         poll_in_flight = false
         if shutting_down or state == "failed" or poll_generation ~= generation then
             return
         end
 
-        if not success or not result or result.status ~= 0 then
+        if not http_code then
             if state == "connecting" and not engine_healthy and opts.health_url and opts.health_url ~= "" then
-                run_curl_async(opts.health_url, function(h_ok, h_res, _h_err)
+                http_get_async(opts.health_url, function(h_code, _h_body)
                     if shutting_down or state ~= "connecting" or poll_generation ~= generation then
                         return
                     end
-                    if h_ok and h_res and h_res.status == 0 then
-                        local _, h_code = split_http_response(h_res.stdout)
-                        if h_code and h_code >= 200 and h_code < 500 then
-                            engine_healthy = true
-                            show_status("Connecting... peers: 0", false)
-                            return
-                        end
+                    if h_code and h_code >= 200 and h_code < 500 then
+                        engine_healthy = true
+                        show_status("Connecting... peers: 0", false)
+                        return
                     end
                     check_startup_or_reconnect_timeout()
                 end)
                 return
             end
-            check_startup_or_reconnect_timeout()
-            return
-        end
-
-        local body, http_code = split_http_response(result.stdout)
-        if not http_code or http_code == 0 then
             check_startup_or_reconnect_timeout()
             return
         end
@@ -648,7 +721,7 @@ function poll_status()
         end
 
         if http_code >= 200 and http_code < 300 and body ~= "" then
-            -- Playback may have started before this first answer arrived (a slow first `curl`,
+            -- Playback may have started before this first answer arrived (a slow first request,
             -- typical on Windows); `mark_playing` then stopped polling. Start the watchdog now,
             -- or a session the engine closes mid-playback would go unnoticed.
             if not saw_active_status and state == "playing" and not poll_timer then

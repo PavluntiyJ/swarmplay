@@ -14,6 +14,7 @@ pub mod install_hint;
 #[cfg(all(unix, not(target_os = "macos")))]
 pub mod launcher_bridge;
 pub mod single_window;
+pub mod status_relay;
 pub mod window_icon;
 
 /// Errors produced when locating the `mpv` executable or constructing player arguments.

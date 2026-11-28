@@ -27,6 +27,35 @@ pub fn select_loopback_port(preferred: u16) -> io::Result<u16> {
     Ok(listener.local_addr()?.port())
 }
 
+/// Delays between `/healthz` attempts while the engine starts: short at first (it is often up
+/// within tens of milliseconds), then capped so a slow start does not flood it.
+#[derive(Debug)]
+pub struct HealthPollBackoff {
+    next: Duration,
+}
+
+impl HealthPollBackoff {
+    const FIRST: Duration = Duration::from_millis(20);
+    const MAX: Duration = Duration::from_millis(100);
+
+    pub fn new() -> Self {
+        Self { next: Self::FIRST }
+    }
+
+    /// The delay before the next attempt (20, 40, 80, then 100 ms).
+    pub fn next_delay(&mut self) -> Duration {
+        let delay = self.next;
+        self.next = (self.next * 2).min(Self::MAX);
+        delay
+    }
+}
+
+impl Default for HealthPollBackoff {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Probes the engine readiness URL and returns the formatted response status/body on success
 /// (`HTTP 200 ok`) or a descriptive error reason on failure.
 ///
@@ -42,6 +71,16 @@ pub fn probe_healthz(port: u16, timeout: Duration) -> bool {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn health_poll_backoff_starts_short_and_caps() {
+        let mut backoff = HealthPollBackoff::new();
+        let delays: Vec<u64> = (0..6)
+            .map(|_| backoff.next_delay().as_millis() as u64)
+            .collect();
+        assert_eq!(delays, [20, 40, 80, 100, 100, 100]);
+    }
+
     use super::*;
     use std::io::{Read, Write};
     use std::thread;

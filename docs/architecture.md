@@ -22,7 +22,7 @@ flowchart TD
     G --> H["Supervisor spawns outpace serve in Job Object / PR_SET_PDEATHSIG"]
     F --> I["Hold OS session lock; after /healthz, open the stream (or hand it to the open window) and launch mpv with --config-dir"]
     H --> I
-    I --> J["Lua script polls /status (or compat stat_url) -> shows peers & buffer on OSD"]
+    I --> J["Lua script asks the launcher (status relay over mpv IPC) for /status (or compat stat_url) -> shows peers & buffer on OSD"]
     J --> K["Stream plays via uosc UI"]
     K --> L["User closes mpv -> launcher releases session lock"]
     L --> M["Supervisor sees 0 locks -> 15s grace period -> stops outpace cleanly"]
@@ -43,6 +43,7 @@ All engine communication goes through one module, `src/engine/api.rs` (`EngineAp
 4. **Status & error reporting**: `GET /streams/ace/<selector>/status` (and compat `stat_url`) JSON fields (`phase`, `error.code`, `peers`, `buffer_ms`, `bitrate`, `metadata.title`) and HTTP error responses (`404`, `422`, `503`).
 
 ### mpv Contract Points
-1. **Invocation arguments**: `--config-dir=<swarmplay_mpv_config_dir>` (isolated from user config), `--force-window=immediate`, `--title=Swarmplay`, and `--script-opts=...` passing the status URL to `swarmplay_status.lua`. In single-window mode (default `multi_window = false`) also `--input-ipc-server=<per-user pipe/socket>`.
+1. **Invocation arguments**: `--config-dir=<swarmplay_mpv_config_dir>` (isolated from user config), `--force-window=immediate`, `--title=Swarmplay`, and `--script-opts=...` passing the status URL to `swarmplay_status.lua`. Always `--input-ipc-server=<pipe/socket>`: the per-user single-window endpoint (default `multi_window = false`), or a private one per window for the status relay.
 2. **JSON IPC (single-window mode)**: a later launcher sends `get_property user-data/swarmplay/stream_url` / `path` / `pid` and `script-message-to swarmplay_status swarmplay-switch <stream> <status> <reopen> <health> <api_mode>`; the Lua script resets its state and runs `loadfile ... replace`. The launcher then `DELETE`s the previous native engine session and focuses the window.
-3. **Headless / UI verification**: `mpv` parses `mpv.conf` + `input.conf`, loads `uosc` and `scripts/swarmplay_status.lua` without Lua runtime errors, and plays MPEG-TS served by the local engine.
+3. **Status relay (every window)**: the launcher that started the window connects to its IPC endpoint (the single-window one, or a private one in multi-window mode), sets `user-data/swarmplay/status_relay`, and answers `script-message swarmplay-status-request <id> <url>` with `script-message-to swarmplay_status swarmplay-status-reply <id> <http code or 0> <body>` over one keep-alive loopback connection. Only `GET http://127.0.0.1:<port>/...` is allowed. mpv gets `--script-opts-append=swarmplay-status_relay=1`; the script waits up to 2 s for the relay and falls back to `curl` if it never comes or stops answering (`src/player/status_relay.rs`).
+4. **Headless / UI verification**: `mpv` parses `mpv.conf` + `input.conf`, loads `uosc` and `scripts/swarmplay_status.lua` without Lua runtime errors, and plays MPEG-TS served by the local engine.

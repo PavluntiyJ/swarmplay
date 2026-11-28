@@ -307,10 +307,16 @@ pub fn run_diagnostics(ctx: &DiagnoseContext<'_>) -> DiagnoseReport {
         }
     };
 
-    // 5. Verify HTTPS TLS client connectivity against pinned mpv download URL
-    let probe_url = ctx
-        .https_probe_url_override
-        .unwrap_or(&pinned.mpv_windows.url);
+    // 5. Verify HTTPS TLS client connectivity against the pinned mpv download URL. Only
+    // Windows downloads mpv; Linux uses the system mpv, so it skips this up-to-20 s request.
+    let probe_url = match ctx.https_probe_url_override {
+        Some(url) => url,
+        None if cfg!(windows) => &pinned.mpv_windows.url,
+        None => {
+            lines.push("  HTTPS check: skipped (mpv comes from the system on Linux)".to_owned());
+            return finish(ctx, lines, issues, outpace_bin_for_pe, mpv_bin_for_pe);
+        }
+    };
     let default_agent;
     let probe_agent = match ctx.https_agent_override {
         Some(agent) => agent,
@@ -336,7 +342,17 @@ pub fn run_diagnostics(ctx: &DiagnoseContext<'_>) -> DiagnoseReport {
         }
     }
 
-    // 6. Inspect Windows PE dependencies
+    finish(ctx, lines, issues, outpace_bin_for_pe, mpv_bin_for_pe)
+}
+
+/// 6. Inspects Windows PE dependencies and builds the report.
+fn finish(
+    ctx: &DiagnoseContext<'_>,
+    mut lines: Vec<String>,
+    mut issues: Vec<String>,
+    outpace_bin_for_pe: Option<PathBuf>,
+    mpv_bin_for_pe: Option<PathBuf>,
+) -> DiagnoseReport {
     if cfg!(windows) {
         check_pe_entry("swarmplay.exe", ctx.exe_path, &mut lines, &mut issues);
         if let Some(outpace_path) = &outpace_bin_for_pe {
@@ -346,7 +362,6 @@ pub fn run_diagnostics(ctx: &DiagnoseContext<'_>) -> DiagnoseReport {
             check_pe_entry("mpv.exe", mpv_path, &mut lines, &mut issues);
         }
     }
-
     DiagnoseReport { lines, issues }
 }
 

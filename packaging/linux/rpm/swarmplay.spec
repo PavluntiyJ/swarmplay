@@ -16,7 +16,7 @@ ExclusiveArch:  x86_64
 
 Requires:       mpv
 Requires:       hicolor-icon-theme
-# The player script polls the local engine's status with curl.
+# The player script falls back to curl for engine status when the launcher's relay is gone.
 Requires:       curl
 # Native dialogs (first-run question, errors): zenity, or kdialog on KDE.
 Recommends:     (zenity or kdialog)

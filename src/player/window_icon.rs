@@ -9,8 +9,7 @@
 //!
 //! Other platforms take the icon from the `.desktop` entry, so the guard does nothing there.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 #[cfg(windows)]
 use std::thread;
 use std::thread::JoinHandle;
@@ -26,16 +25,47 @@ const FAST_PHASE: Duration = Duration::from_secs(10);
 #[cfg(windows)]
 const SLOW_POLL: Duration = Duration::from_secs(1);
 
+/// Set when the guard is dropped; the watcher sleeps on the condvar between checks.
+#[derive(Default)]
+struct StopSignal {
+    stopped: Mutex<bool>,
+    wake: Condvar,
+}
+
+impl StopSignal {
+    fn stop(&self) {
+        if let Ok(mut stopped) = self.stopped.lock() {
+            *stopped = true;
+        }
+        self.wake.notify_all();
+    }
+
+    /// Waits up to `timeout`; returns `true` once stopped.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn wait(&self, timeout: std::time::Duration) -> bool {
+        let Ok(stopped) = self.stopped.lock() else {
+            return true;
+        };
+        match self
+            .wake
+            .wait_timeout_while(stopped, timeout, |stopped| !*stopped)
+        {
+            Ok((stopped, _)) => *stopped,
+            Err(_) => true,
+        }
+    }
+}
+
 /// Applies the Swarmplay icon to mpv's window until dropped.
 pub struct WindowIconGuard {
-    stop: Arc<AtomicBool>,
+    stop: Arc<StopSignal>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl WindowIconGuard {
     /// Starts watching the windows of process `pid` (the spawned mpv).
     pub fn start(pid: u32) -> Self {
-        let stop = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(StopSignal::default());
         #[cfg(windows)]
         let thread = {
             let stop = Arc::clone(&stop);
@@ -52,7 +82,7 @@ impl WindowIconGuard {
 
 impl Drop for WindowIconGuard {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
+        self.stop.stop();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -60,20 +90,19 @@ impl Drop for WindowIconGuard {
 }
 
 #[cfg(windows)]
-fn watch(pid: u32, stop: &AtomicBool) {
+fn watch(pid: u32, stop: &StopSignal) {
     let started = Instant::now();
     let mut icons = imp::Icons::default();
-    while !stop.load(Ordering::SeqCst) {
+    loop {
         imp::apply(pid, &mut icons);
         let interval = if started.elapsed() < FAST_PHASE {
             FAST_POLL
         } else {
             SLOW_POLL
         };
-        // Sleep in short steps so dropping the guard never waits for a full slow interval.
-        let wake = Instant::now() + interval;
-        while !stop.load(Ordering::SeqCst) && Instant::now() < wake {
-            thread::sleep(FAST_POLL.min(wake.saturating_duration_since(Instant::now())));
+        // Dropping the guard wakes the wait at once.
+        if stop.wait(interval) {
+            return;
         }
     }
 }
@@ -204,5 +233,32 @@ mod imp {
             ICON_SMALL as WPARAM,
             icons.small as LPARAM,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn stop_signal_times_out_then_wakes_at_once() {
+        let signal = Arc::new(StopSignal::default());
+        assert!(!signal.wait(Duration::from_millis(20)));
+
+        let waiter = {
+            let signal = Arc::clone(&signal);
+            std::thread::spawn(move || {
+                let started = Instant::now();
+                let stopped = signal.wait(Duration::from_secs(30));
+                (stopped, started.elapsed())
+            })
+        };
+        std::thread::sleep(Duration::from_millis(50));
+        signal.stop();
+        let (stopped, waited) = waiter.join().unwrap();
+        assert!(stopped);
+        assert!(waited < Duration::from_secs(5), "{waited:?}");
+        assert!(signal.wait(Duration::from_secs(30)));
     }
 }
