@@ -47,7 +47,7 @@ local SANDBOXED = (os.getenv("SWARMPLAY_MPV_SANDBOX") or "") ~= "" and not BRIDG
 local APP_VERSION = os.getenv("SWARMPLAY_VERSION") or ""
 local UI_LANG = (os.getenv("SWARMPLAY_UI_LANG") == "ru") and "ru" or "en"
 
--- Texts of the window itself (hint, paste errors, Swarmplay menu). English is the fallback.
+-- Texts of the window and the status overlay. English is the fallback.
 local TEXTS = {
     en = {
         idle_hint = "Click a stream link in your browser, or paste it here (Ctrl+V)",
@@ -74,13 +74,33 @@ local TEXTS = {
         open_logs = "Open logs folder",
         about = "About",
         about_text = "Swarmplay %s\nOpen-source player for public P2P live streams (MIT license).\nEngine: Outpace. Player: mpv with uosc.\nhttps://github.com/PavluntiyJ/swarmplay",
+        -- Status overlay.
+        connecting = "Connecting...",
+        reconnecting = "Reconnecting...",
+        waiting_data = "Stream interrupted, waiting for data... %d s,",
+        peers = "peers: %d",
+        buffer = "buffer: %d%%",
+        interrupted_retrying = "Stream interrupted (%s) Retrying...",
+        retry_hint = "Press R or click [ Retry ] to reconnect.",
+        retry_button = "Retry",
+        err_timeout = "Stream timed out while waiting for data.",
+        err_reconnect_timeout = "Stream interrupted (reconnect timeout).",
+        err_session_closed = "Stream session closed and did not recover.",
+        err_engine_start = "Engine failed to start.",
+        err_engine_stream = "Engine failed to start the stream.",
+        err_no_peers = "No peers found for this stream.",
+        err_unavailable = "Stream not found or unavailable.",
+        err_protected = "Encrypted or restricted streams are not supported.",
+        err_network = "Network or catalog error. Check your connection.",
+        err_capacity = "Engine is busy. Please retry.",
+        err_no_space = "Not enough free disk space.",
     },
     ru = {
         idle_hint = "Нажмите на ссылку на трансляцию в браузере или вставьте её сюда (Ctrl+V)",
         paste_empty = "В буфере обмена нет текста.",
         link_invalid = "Это не ссылка на трансляцию: %s",
         opening = "Открываю ссылку...",
-        no_launcher = "Не удаётся открыть ссылку из этого окна (не найден запуск Swarmplay).",
+        no_launcher = "Не удаётся открыть ссылку из этого окна (не найдена программа Swarmplay).",
         menu_title = "Swarmplay",
         link_handling = "Обработка ссылок",
         state_on = "вкл.",
@@ -100,6 +120,25 @@ local TEXTS = {
         open_logs = "Открыть папку с журналами",
         about = "О программе",
         about_text = "Swarmplay %s\nПлеер с открытым исходным кодом для публичных P2P-трансляций (лицензия MIT).\nДвижок: Outpace. Плеер: mpv и uosc.\nhttps://github.com/PavluntiyJ/swarmplay",
+        connecting = "Подключение...",
+        reconnecting = "Переподключение...",
+        waiting_data = "Трансляция прервалась, жду данные... %d с,",
+        peers = "пиров: %d",
+        buffer = "буфер: %d%%",
+        interrupted_retrying = "Трансляция прервалась (%s) Пробую снова...",
+        retry_hint = "Нажмите R или кнопку [ Повторить ], чтобы переподключиться.",
+        retry_button = "Повторить",
+        err_timeout = "Данные трансляции так и не пришли.",
+        err_reconnect_timeout = "Трансляция прервалась и не восстановилась.",
+        err_session_closed = "Сеанс трансляции закрылся и не восстановился.",
+        err_engine_start = "Движок не запустился.",
+        err_engine_stream = "Движок не смог открыть трансляцию.",
+        err_no_peers = "Для этой трансляции не нашлось пиров.",
+        err_unavailable = "Трансляция не найдена или недоступна.",
+        err_protected = "Зашифрованные трансляции и трансляции с ограниченным доступом не поддерживаются.",
+        err_network = "Ошибка сети или каталога. Проверьте подключение.",
+        err_capacity = "Движок занят. Попробуйте ещё раз.",
+        err_no_space = "Недостаточно места на диске.",
     },
 }
 
@@ -111,15 +150,25 @@ local function has_status_url()
     return opts.status_url ~= nil and opts.status_url ~= ""
 end
 
+-- Engine `error.code` -> text key.
 local ERROR_MESSAGES = {
-    no_peers = "No peers found for this stream.",
-    unresolvable = "Stream not found or unavailable.",
-    not_found = "Stream not found or unavailable.",
-    protected = "Encrypted or restricted streams are not supported.",
-    network = "Network or catalog error. Check your connection.",
-    capacity = "Engine is busy. Please retry.",
-    no_space = "Not enough free disk space.",
+    no_peers = "err_no_peers",
+    unresolvable = "err_unavailable",
+    not_found = "err_unavailable",
+    protected = "err_protected",
+    network = "err_network",
+    capacity = "err_capacity",
+    no_space = "err_no_space",
 }
+
+-- "<label> peers: N" (plus optional extra parts), in the UI language.
+local function peers_line(label, peers, extra)
+    local line = label .. " " .. string.format(tr("peers"), peers)
+    if extra then
+        line = line .. ", " .. extra
+    end
+    return line
+end
 
 local FATAL_CODES = {
     protected = true,
@@ -143,8 +192,8 @@ local overlay = mp.create_osd_overlay("ass-events")
 overlay.res_x = 1280
 overlay.res_y = 720
 
--- Retry button hit-box in virtual 1280x720 ASS coordinates.
-local RETRY_BTN = { x1 = 32, y1 = 84, x2 = 212, y2 = 126 }
+-- Retry button hit-box in virtual 1280x720 ASS coordinates (wider for the longer Russian label).
+local RETRY_BTN = { x1 = 32, y1 = 84, x2 = (UI_LANG == "ru") and 272 or 212, y2 = 126 }
 
 local state = IDLE_MODE and "idle" or "connecting" -- "idle" | "connecting" | "playing" | "reconnecting" | "failed"
 local start_time = mp.get_time()
@@ -174,11 +223,7 @@ local function waiting_seconds()
 end
 
 local function waiting_text()
-    return string.format(
-        "Stream interrupted, waiting for data... %d s, peers: %d",
-        waiting_seconds(),
-        last_known_peers
-    )
+    return peers_line(string.format(tr("waiting_data"), waiting_seconds()), last_known_peers)
 end
 
 local function get_reopen_url()
@@ -226,9 +271,10 @@ local function show_status(text, is_error)
         local button_ass = ""
         if state == "failed" then
             button_ass = string.format(
-                "\n{\\an7\\pos(%d,%d)\\fs22\\bord2\\shad1\\c&H202020&\\3c&HFFFFFF&\\4c&HE0E0E0&} [ Retry ] ",
+                "\n{\\an7\\pos(%d,%d)\\fs22\\bord2\\shad1\\c&H202020&\\3c&HFFFFFF&\\4c&HE0E0E0&} [ %s ] ",
                 RETRY_BTN.x1,
-                RETRY_BTN.y1
+                RETRY_BTN.y1,
+                ass_escape(tr("retry_button"))
             )
         end
         overlay.data = string.format(
@@ -273,9 +319,9 @@ end
 
 local function map_error_code(code)
     if type(code) == "string" and ERROR_MESSAGES[code] then
-        return ERROR_MESSAGES[code]
+        return tr(ERROR_MESSAGES[code])
     end
-    return "Engine failed to start the stream."
+    return tr("err_engine_stream")
 end
 
 local function split_http_response(stdout)
@@ -417,7 +463,7 @@ local function give_up(message)
     state = "failed"
     stop_polling()
     mp.msg.warn("[reconnect] gave up; showing retry prompt: " .. tostring(message))
-    show_status(message .. "\nPress R or click [ Retry ] to reconnect.", true)
+    show_status(message .. "\n" .. tr("retry_hint"), true)
 
     if not retry_bindings_active then
         retry_bindings_active = true
@@ -459,7 +505,7 @@ function manual_retry()
     reconnect_started = mp.get_time()
     last_reopen_at = 0
     saw_active_status = false
-    show_status("Reconnecting... peers: " .. tostring(last_known_peers), false)
+    show_status(peers_line(tr("reconnecting"), last_known_peers), false)
     schedule_polling(POLL_INTERVAL_SECS)
     trigger_reopen("manual retry", true)
 end
@@ -483,7 +529,7 @@ local function enter_reconnecting(reason, reopen_immediately)
     reopen_immediately = reopen_immediately and first_transition
     show_status(waiting_text(), false)
     if reconnect_started and (mp.get_time() - reconnect_started) >= RECONNECT_TIMEOUT_SECS then
-        give_up("Stream timed out while waiting for data.")
+        give_up(tr("err_timeout"))
         return
     end
     trigger_reopen(reason, reopen_immediately)
@@ -491,9 +537,9 @@ end
 
 local function waiting_label()
     if state == "reconnecting" then
-        return string.format("Stream interrupted, waiting for data... %d s,", waiting_seconds())
+        return string.format(tr("waiting_data"), waiting_seconds())
     end
-    return "Connecting..."
+    return tr("connecting")
 end
 
 local function handle_native_payload(data)
@@ -518,7 +564,7 @@ local function handle_native_payload(data)
                 give_up(map_error_code(code))
                 return
             end
-            show_status(string.format("Stream interrupted (%s) Retrying... peers: %d", map_error_code(code), peers), false)
+            show_status(peers_line(string.format(tr("interrupted_retrying"), map_error_code(code)), peers), false)
             trigger_reopen("engine phase failed", false)
             return
         end
@@ -539,14 +585,14 @@ local function handle_native_payload(data)
         local prebuffer_ms = math.max(tonumber(opts.prebuffer_ms) or 30000, 1)
         local buffer_ms = tonumber(data.buffer_ms) or 0
         local pct = math.min(100, math.max(0, math.floor((buffer_ms / prebuffer_ms) * 100)))
-        show_status(string.format("%s peers: %d, buffer: %d%%", waiting_label(), peers, pct), false)
+        show_status(peers_line(waiting_label(), peers, string.format(tr("buffer"), pct)), false)
     else
-        show_status(string.format("%s peers: %d", waiting_label(), peers), false)
+        show_status(peers_line(waiting_label(), peers), false)
     end
 
     if state == "reconnecting" and (phase == "connecting" or phase == "buffering" or phase == "playing") then
         if reconnect_started and (mp.get_time() - reconnect_started) >= RECONNECT_TIMEOUT_SECS then
-            give_up("Stream timed out while waiting for data.")
+            give_up(tr("err_timeout"))
             return
         end
         trigger_reopen("status phase=" .. tostring(phase), false)
@@ -564,7 +610,7 @@ local function handle_compat_payload(data)
             code = data.error.code
         end
         if state == "reconnecting" then
-            show_status(string.format("Stream interrupted (%s) Retrying...", map_error_code(code)), false)
+            show_status(string.format(tr("interrupted_retrying"), map_error_code(code)), false)
             trigger_reopen("compat error", false)
             return
         end
@@ -575,7 +621,7 @@ local function handle_compat_payload(data)
     local resp = data.response
     if type(resp) ~= "table" then
         if state ~= "playing" then
-            show_status(waiting_label() .. " peers: 0", false)
+            show_status(peers_line(waiting_label(), 0), false)
         end
         return
     end
@@ -599,7 +645,7 @@ local function handle_compat_payload(data)
             enter_reconnecting("compat status failed mid-playback", true)
             return
         end
-        give_up("Engine failed to start the stream.")
+        give_up(tr("err_engine_stream"))
         return
     end
 
@@ -612,16 +658,16 @@ local function handle_compat_payload(data)
     local speed_down = tonumber(resp.speed_down) or 0
     if speed_down > 0 then
         show_status(
-            string.format("%s peers: %d, %d KiB/s", waiting_label(), peers, math.floor(speed_down)),
+            peers_line(waiting_label(), peers, string.format("%d KiB/s", math.floor(speed_down))),
             false
         )
     else
-        show_status(string.format("%s peers: %d", waiting_label(), peers), false)
+        show_status(peers_line(waiting_label(), peers), false)
     end
 
     if state == "reconnecting" then
         if reconnect_started and (mp.get_time() - reconnect_started) >= RECONNECT_TIMEOUT_SECS then
-            give_up("Stream timed out while waiting for data.")
+            give_up(tr("err_timeout"))
             return
         end
         trigger_reopen("compat status=" .. tostring(status), false)
@@ -634,7 +680,7 @@ local function check_startup_or_reconnect_timeout()
     end
     if state == "reconnecting" and reconnect_started then
         if (mp.get_time() - reconnect_started) >= RECONNECT_TIMEOUT_SECS then
-            give_up("Stream interrupted (reconnect timeout).")
+            give_up(tr("err_reconnect_timeout"))
         end
         return
     end
@@ -642,7 +688,7 @@ local function check_startup_or_reconnect_timeout()
         return
     end
     if (mp.get_time() - start_time) >= STARTUP_TIMEOUT_SECS then
-        give_up("Engine failed to start.")
+        give_up(tr("err_engine_start"))
     end
 end
 
@@ -689,7 +735,7 @@ function poll_status()
                     end
                     if h_code and h_code >= 200 and h_code < 500 then
                         engine_healthy = true
-                        show_status("Connecting... peers: 0", false)
+                        show_status(peers_line(tr("connecting"), 0), false)
                         return
                     end
                     check_startup_or_reconnect_timeout()
@@ -708,14 +754,14 @@ function poll_status()
                 enter_reconnecting("status 404 mid-playback", true)
             elseif state == "reconnecting" then
                 if reconnect_started and (mp.get_time() - reconnect_started) >= RECONNECT_TIMEOUT_SECS then
-                    give_up("Stream session closed and did not recover.")
+                    give_up(tr("err_session_closed"))
                 else
                     show_status(waiting_text(), false)
                     trigger_reopen("status 404", false)
                 end
             else
                 -- Before initial playback starts, /status can briefly return 404 (or always 404 for 302 Origin HLS).
-                show_status("Connecting... peers: 0", false)
+                show_status(peers_line(tr("connecting"), 0), false)
             end
             return
         end
@@ -1326,7 +1372,7 @@ local function on_switch(stream_url, status_url, reopen_url, health_url, api_mod
     initial_stream_url = stream_url
     publish_current_stream(stream_url)
 
-    show_status("Connecting... peers: 0", false)
+    show_status(peers_line(tr("connecting"), 0), false)
     schedule_polling(POLL_INTERVAL_SECS)
     mp.commandv("loadfile", stream_url, "replace")
     mp.set_property_bool("pause", false)
@@ -1353,7 +1399,7 @@ if IDLE_MODE then
     show_idle_hint()
 else
     publish_current_stream(opts.reopen_url)
-    show_status("Connecting... peers: 0", false)
+    show_status(peers_line(tr("connecting"), 0), false)
     schedule_polling(POLL_INTERVAL_SECS)
     poll_status()
 end

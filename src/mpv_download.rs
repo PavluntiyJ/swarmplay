@@ -358,15 +358,12 @@ pub fn ensure_windows_mpv_interactive(
             }
             Err(err) => {
                 logger.error(&format!("mpv download failed: {err}"));
-                let message = format!(
-                    "Swarmplay could not download or verify mpv ({}):\n{err}",
-                    spec.archive
+                let (title, message, retry) = crate::i18n::mpv_download_failed(
+                    crate::i18n::ui_language(),
+                    &spec.archive,
+                    &err.to_string(),
                 );
-                if !ask_retry(
-                    "Swarmplay — mpv Download Failed",
-                    &message,
-                    "Retry download",
-                ) {
+                if !ask_retry(&title, &message, &retry) {
                     return Err(err);
                 }
             }
