@@ -694,94 +694,66 @@ fn wait_for_window_ipc(endpoint: &str, child: &mut std::process::Child) {
     }
 }
 
-/// Flatpak mpv: where the player script's launcher actions come back to this process (see
-/// `player::launcher_bridge`) instead of running inside the sandbox.
-#[derive(Default)]
-struct BridgePlan {
-    /// mpv's IPC endpoint to listen on.
-    endpoint: Option<String>,
-    /// A socket created only for the bridge (removed when the window closes).
+/// mpv's JSON IPC endpoint used by this launcher while the window runs: the status relay
+/// (`player::status_relay`) and, for Flatpak mpv, the launcher bridge connect to it.
+struct PlayerIpc {
+    endpoint: String,
+    /// A socket created only for this window (removed when it closes).
     own_socket: Option<PathBuf>,
 }
 
-/// Bridge for a running window; removes its own socket file when dropped.
-struct BridgeGuard {
-    #[cfg(all(unix, not(target_os = "macos")))]
-    _bridge: Option<player::launcher_bridge::LauncherBridge>,
-    own_socket: Option<PathBuf>,
-}
-
-impl Drop for BridgeGuard {
+impl Drop for PlayerIpc {
     fn drop(&mut self) {
-        #[cfg(all(unix, not(target_os = "macos")))]
-        drop(self._bridge.take());
         if let Some(path) = self.own_socket.take() {
             let _ = fs::remove_file(path);
         }
     }
 }
 
-impl BridgePlan {
-    fn start(self, exe_path: &Path, logger: &Arc<Logger>) -> BridgeGuard {
-        #[cfg(all(unix, not(target_os = "macos")))]
-        let bridge = self.endpoint.map(|endpoint| {
-            player::launcher_bridge::LauncherBridge::start(
-                endpoint,
-                exe_path.to_owned(),
-                Arc::clone(logger),
-            )
-        });
-        #[cfg(not(all(unix, not(target_os = "macos"))))]
-        let _ = (exe_path, logger, self.endpoint);
-        BridgeGuard {
-            #[cfg(all(unix, not(target_os = "macos")))]
-            _bridge: bridge,
-            own_socket: self.own_socket,
-        }
+/// Reuses the single-window IPC endpoint in `args` (mpv serves several clients) or adds a
+/// private one.
+fn ensure_player_ipc(paths: &AppPaths, args: &mut Vec<String>) -> PlayerIpc {
+    if let Some(existing) = args
+        .iter()
+        .find_map(|a| a.strip_prefix("--input-ipc-server="))
+    {
+        return PlayerIpc {
+            endpoint: existing.to_owned(),
+            own_socket: None,
+        };
+    }
+    // Unix: in the data directory, private (0700) and shared with a Flatpak sandbox.
+    let endpoint = single_window::private_ipc_endpoint(&paths.data_dir);
+    single_window::insert_before_separator(args, single_window::ipc_server_arg(&endpoint));
+    PlayerIpc {
+        own_socket: (!cfg!(windows)).then(|| PathBuf::from(&endpoint)),
+        endpoint,
     }
 }
 
-/// Adds the bridge's IPC endpoint and script option to `args` when mpv runs in Flatpak. The
-/// single-window IPC endpoint is reused when there is one (mpv serves several clients).
-fn prepare_launcher_bridge(
+/// Flatpak mpv: the player script's launcher actions come back to this process (see
+/// `player::launcher_bridge`) instead of running inside the sandbox. Adds the script option
+/// and starts the bridge on the window's IPC endpoint.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn start_launcher_bridge(
     mpv_bin: &player::MpvProgram,
-    paths: &AppPaths,
-    args: &[String],
-) -> (Vec<String>, BridgePlan) {
-    #[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(unused_mut))]
-    let mut args = args.to_vec();
-    #[cfg(all(unix, not(target_os = "macos")))]
-    if matches!(mpv_bin, player::MpvProgram::Flatpak { .. }) {
-        let mut plan = BridgePlan::default();
-        let endpoint = match args
-            .iter()
-            .find_map(|a| a.strip_prefix("--input-ipc-server="))
-        {
-            Some(existing) => existing.to_owned(),
-            None => {
-                // In the data directory: private (0700) and shared with the sandbox.
-                let path = paths.data_dir.join(format!(
-                    "bridge-{}.sock",
-                    &swarmplay::private_fs::random_tag()[..16]
-                ));
-                let endpoint = path.to_string_lossy().into_owned();
-                single_window::insert_before_separator(
-                    &mut args,
-                    single_window::ipc_server_arg(&endpoint),
-                );
-                plan.own_socket = Some(path);
-                endpoint
-            }
-        };
-        single_window::insert_before_separator(
-            &mut args,
-            player::launcher_bridge::SCRIPT_OPT_ARG.to_owned(),
-        );
-        plan.endpoint = Some(endpoint);
-        return (args, plan);
+    ipc: &PlayerIpc,
+    args: &mut Vec<String>,
+    exe_path: &Path,
+    logger: &Arc<Logger>,
+) -> Option<player::launcher_bridge::LauncherBridge> {
+    if !matches!(mpv_bin, player::MpvProgram::Flatpak { .. }) {
+        return None;
     }
-    let _ = (mpv_bin, paths);
-    (args, BridgePlan::default())
+    single_window::insert_before_separator(
+        args,
+        player::launcher_bridge::SCRIPT_OPT_ARG.to_owned(),
+    );
+    Some(player::launcher_bridge::LauncherBridge::start(
+        ipc.endpoint.clone(),
+        exe_path.to_owned(),
+        Arc::clone(logger),
+    ))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -796,7 +768,17 @@ fn run_player_window(
     status_url: Option<&str>,
     start_lock: Option<WindowStartLock>,
 ) -> Result<(), String> {
-    let (args, bridge) = prepare_launcher_bridge(mpv_bin, paths, args);
+    let mut args = args.to_vec();
+    let ipc = ensure_player_ipc(paths, &mut args);
+    // Started before mpv: it connects once the window's IPC endpoint exists.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let launcher_bridge = start_launcher_bridge(mpv_bin, &ipc, &mut args, exe_path, logger);
+    single_window::insert_before_separator(
+        &mut args,
+        player::status_relay::SCRIPT_OPT_ARG.to_owned(),
+    );
+    let status_relay =
+        player::status_relay::StatusRelay::start(ipc.endpoint.clone(), Arc::clone(logger));
     logger.debug(&format!("mpv args: {}", args.join(" ")));
     let mpv_logger = Arc::new(
         Logger::new_named(&paths.logs_dir, "mpv.log")
@@ -833,7 +815,6 @@ fn run_player_window(
     };
     // Swarmplay icon on mpv's window and taskbar button (Windows) while mpv runs.
     let window_icon = player::window_icon::WindowIconGuard::start(child.id());
-    let launcher_bridge = bridge.start(exe_path, logger);
 
     let mut mpv_readers = Vec::new();
     if let Some(stdout) = child.stdout.take() {
@@ -868,7 +849,10 @@ fn run_player_window(
         .map_err(|e| format!("Failed waiting for mpv exit: {e}"))?;
     drop(window_icon);
     drop(status_monitor);
+    drop(status_relay);
+    #[cfg(all(unix, not(target_os = "macos")))]
     drop(launcher_bridge);
+    drop(ipc);
     for reader in mpv_readers {
         let _ = reader.join();
     }

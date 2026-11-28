@@ -88,6 +88,22 @@ pub fn new_ipc_endpoint(data_dir: &Path) -> io::Result<String> {
     }
 }
 
+/// Endpoint for a window that is not the single-window target (multi-window mode, Flatpak
+/// bridge): only the launcher that started it connects, for the status relay and the bridge.
+pub fn private_ipc_endpoint(data_dir: &Path) -> String {
+    if cfg!(windows) {
+        random_pipe_name()
+    } else {
+        data_dir
+            .join(format!(
+                "player-{}.sock",
+                &crate::private_fs::random_tag()[..16]
+            ))
+            .to_string_lossy()
+            .into_owned()
+    }
+}
+
 fn unix_socket_path(data_dir: &Path) -> String {
     let digest = Sha256::digest(data_dir.to_string_lossy().as_bytes());
     let tag = hex::encode(&digest[..6]);
@@ -203,7 +219,7 @@ fn read_replies<R: io::Read>(reader: R) -> Replies {
 }
 
 #[cfg(windows)]
-fn connect(endpoint: &str) -> io::Result<std::fs::File> {
+pub(crate) fn connect(endpoint: &str) -> io::Result<std::fs::File> {
     const ERROR_PIPE_BUSY: i32 = 231;
     let mut last_err = None;
     for _ in 0..10 {
@@ -228,7 +244,7 @@ fn connect(endpoint: &str) -> io::Result<std::fs::File> {
 }
 
 #[cfg(unix)]
-fn connect(endpoint: &str) -> io::Result<std::os::unix::net::UnixStream> {
+pub(crate) fn connect(endpoint: &str) -> io::Result<std::os::unix::net::UnixStream> {
     let stream = std::os::unix::net::UnixStream::connect(endpoint)?;
     // Reader threads give up on their own instead of blocking for the rest of the session.
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;

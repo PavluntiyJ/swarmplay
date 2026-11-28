@@ -10,7 +10,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::APP_VERSION;
 use crate::config::{AppConfig, AppPaths};
 use crate::engine::EngineError;
-use crate::engine::port::{probe_healthz, probe_healthz_detailed, select_loopback_port};
+use crate::engine::port::{
+    HealthPollBackoff, probe_healthz, probe_healthz_detailed, select_loopback_port,
+};
 use crate::engine::process::{ManagedChild, build_outpace_command, resolve_outpace_binary};
 use crate::engine::state::{
     ENGINE_KIND_OUTPACE, EngineLock, EngineState, count_active_sessions, read_engine_state,
@@ -219,6 +221,7 @@ where
 
     let started = Instant::now();
     let deadline = started + DEFAULT_STARTUP_TIMEOUT;
+    let mut backoff = HealthPollBackoff::new();
     loop {
         match probe_healthz_detailed(port, Duration::from_millis(250)) {
             // Keep `engine.lock` until the supervisor has published `engine.json`;
@@ -278,7 +281,7 @@ where
         thread::sleep(
             deadline
                 .saturating_duration_since(now)
-                .min(Duration::from_millis(100)),
+                .min(backoff.next_delay()),
         );
     }
 }
@@ -335,6 +338,7 @@ pub fn run_supervisor_with_options(
 
     let started = Instant::now();
     let startup_deadline = started + options.startup_timeout;
+    let mut backoff = HealthPollBackoff::new();
     loop {
         if let Ok(detail) = probe_healthz_detailed(port, Duration::from_millis(250)) {
             logger.debug(&format!(
@@ -382,7 +386,7 @@ pub fn run_supervisor_with_options(
         thread::sleep(
             startup_deadline
                 .saturating_duration_since(now)
-                .min(Duration::from_millis(100)),
+                .min(backoff.next_delay()),
         );
     }
 

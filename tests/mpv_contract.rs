@@ -753,3 +753,146 @@ fn mpv_reopens_session_on_mid_playback_status_404() {
         status_hits.load(Ordering::SeqCst)
     );
 }
+
+/// Reads one request head; returns the path and the `User-Agent` header (lowercased).
+fn read_http_head(socket: &mut TcpStream) -> Option<(String, String)> {
+    let _ = socket.set_nonblocking(false);
+    let _ = socket.set_read_timeout(Some(Duration::from_secs(2)));
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 1024];
+    while !buf.windows(4).any(|w| w == b"\r\n\r\n") && buf.len() < 16 * 1024 {
+        match socket.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+        }
+    }
+    let head = String::from_utf8_lossy(&buf).to_ascii_lowercase();
+    let path = head.lines().next()?.split_whitespace().nth(1)?.to_owned();
+    let agent = head
+        .lines()
+        .find_map(|l| l.strip_prefix("user-agent:"))
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+    Some((path, agent))
+}
+
+#[test]
+fn status_polls_go_through_the_launcher_relay_not_curl() {
+    let Some(mpv_bin) = require_mpv_bin() else {
+        return;
+    };
+    let root = unique_temp_dir("status-relay");
+    let _cleanup = DirCleanup(root.clone());
+    fs::create_dir_all(&root).expect("mkdir temp");
+
+    let ts_bytes = Arc::new(build_playable_synthetic_ts(150, 0));
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock engine");
+    listener
+        .set_nonblocking(true)
+        .expect("nonblocking listener");
+    let addr = listener.local_addr().expect("mock engine addr");
+    let stop = Arc::new(AtomicBool::new(false));
+    let agents = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+
+    let server = {
+        let stop = Arc::clone(&stop);
+        let agents = Arc::clone(&agents);
+        let ts = Arc::clone(&ts_bytes);
+        thread::spawn(move || {
+            let status_body = format!(
+                r#"{{"network":"ace","id":"cid:{SAMPLE_HEX_ID}","phase":"playing","error":null,"clients":1,"peers":3,"buffer_ms":5000}}"#
+            );
+            while !stop.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut socket, _)) => {
+                        let Some((path, agent)) = read_http_head(&mut socket) else {
+                            continue;
+                        };
+                        if path.ends_with("/status") {
+                            agents.lock().unwrap().push(agent);
+                            let _ = write!(
+                                socket,
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{status_body}",
+                                status_body.len()
+                            );
+                        } else if path.starts_with("/streams/ace/") {
+                            let ts = Arc::clone(&ts);
+                            thread::spawn(move || {
+                                let _ = write!(
+                                    socket,
+                                    "HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                    ts.len()
+                                );
+                                let _ = socket.write_all(&ts);
+                            });
+                        } else {
+                            let _ = socket.write_all(
+                                b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                            );
+                        }
+                    }
+                    Err(err) if err.kind() == ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        })
+    };
+
+    let config_dir = resolve_mpv_config_dir(&PathBuf::from("."))
+        .expect("assets/mpv-config must resolve during tests");
+    let mut args = build_mpv_args(
+        &config_dir,
+        &format!("http://{addr}/streams/ace/{SAMPLE_HEX_ID}"),
+        &format!("http://{addr}/streams/ace/{SAMPLE_HEX_ID}/status"),
+        &format!("http://{addr}/healthz"),
+        "native",
+        30000,
+    );
+    let endpoint = swarmplay::player::single_window::private_ipc_endpoint(&root);
+    let sep_idx = args.iter().position(|a| a == "--").expect("-- separator");
+    args.splice(
+        sep_idx..sep_idx,
+        [
+            "--vo=null".to_owned(),
+            "--ao=null".to_owned(),
+            "--force-window=no".to_owned(),
+            "--idle=no".to_owned(),
+            "--keep-open=no".to_owned(),
+            "--end=4".to_owned(),
+            "--msg-level=all=warn,swarmplay_status=info".to_owned(),
+            swarmplay::player::single_window::ipc_server_arg(&endpoint),
+            swarmplay::player::status_relay::SCRIPT_OPT_ARG.to_owned(),
+        ],
+    );
+
+    let logger =
+        Arc::new(swarmplay::logging::Logger::new_named(&root, "relay.log").expect("relay logger"));
+    let relay = swarmplay::player::status_relay::StatusRelay::start(endpoint, logger);
+    let output = Command::new(&mpv_bin)
+        .args(&args)
+        .output()
+        .expect("execute mpv binary");
+    drop(relay);
+    stop.store(true, Ordering::Relaxed);
+    let _ = server.join();
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let agents = agents.lock().unwrap().clone();
+    assert!(
+        !agents.is_empty(),
+        "no status request reached the engine\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        agents.iter().all(|a| a.starts_with("ureq")),
+        "status requests must come from the launcher relay, got {agents:?}\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    let lower = format!("{stdout}\n{stderr}").to_ascii_lowercase();
+    assert!(
+        !lower.contains("stack traceback") && !lower.contains("lua error"),
+        "Lua error:\n{stdout}\n{stderr}"
+    );
+}

@@ -54,7 +54,6 @@ Deferred by the maintainer on 2026-11-27; none of these blocks the first release
 
 - **Windows portable first run**: show download progress for the ~35 MB `mpv` archive (native progress dialog) and take a lock so two simultaneous first starts do not download twice (audit F-16).
 - **Localization**: the remaining Russian texts (section 6) and honoring `LANGUAGE` on Linux (F-34).
-- **Status polling**: replace the overlay's per-second `curl` processes with a status push from the launcher over mpv IPC, faster cold-start `/healthz` polling, and skipping the SourceForge probe in Linux `--diagnose` (F-50, F-53, F-55).
 - **Smaller fixes**: window icon `WM_SETICON` timeout/DPI handling, Lua timer/retry details, `SUN_LEN` guard (F-54, F-56, F-58).
 - **Test reliability**: the engine startup-timeout test, offline/isolated diagnose tests, Windows window-icon and single-window edge cases, and Flatpak end-to-end tests in CI (F-48, F-49, F-62).
 - **ADR 0002 measurement**: startup prebuffer `30000` vs `10000` ms on cold and warm starts.
