@@ -18,6 +18,27 @@ pub const ID: &str = "0123456789abcdef0123456789abcdef01234567";
 /// Serializes `requests.log` appends across the fake engine's connection threads.
 static REQUEST_LOG_LOCK: Mutex<()> = Mutex::new(());
 
+/// Opens mpv's JSON IPC named pipe, retrying while every pipe instance is busy.
+///
+/// mpv serves one client per pipe instance and creates the next instance only after a client
+/// connects, so while the launcher's status relay holds a connection a plain `open` can fail
+/// with `ERROR_PIPE_BUSY` (231). The launcher's own `single_window::connect` retries the same way.
+#[cfg(windows)]
+fn open_pipe_retrying_busy(endpoint: &str) -> std::io::Result<fs::File> {
+    const ERROR_PIPE_BUSY: i32 = 231;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match fs::OpenOptions::new().read(true).write(true).open(endpoint) {
+            Err(err)
+                if err.raw_os_error() == Some(ERROR_PIPE_BUSY) && Instant::now() < deadline =>
+            {
+                thread::sleep(Duration::from_millis(50));
+            }
+            result => return result,
+        }
+    }
+}
+
 /// Fake `outpace serve` entry point (same pattern as `tests/engine_lifecycle.rs`).
 ///
 /// `build_outpace_command` runs `<bin> serve`, so libtest runs only tests whose name contains
@@ -293,11 +314,7 @@ impl Harness {
         let endpoint = swarmplay::player::single_window::ipc_endpoint(&self.root.join("data"));
         let line = format!("{}\n", serde_json::json!({ "command": command }));
         #[cfg(windows)]
-        let mut conn = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&endpoint)
-            .expect("connect to mpv IPC pipe");
+        let mut conn = open_pipe_retrying_busy(&endpoint).expect("connect to mpv IPC pipe");
         #[cfg(unix)]
         let mut conn =
             std::os::unix::net::UnixStream::connect(&endpoint).expect("connect to mpv IPC socket");
