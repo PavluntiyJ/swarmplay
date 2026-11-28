@@ -107,7 +107,7 @@ pub trait EngineApi {
     fn close_session(&self, session_url: &str) -> Result<u16, String>;
 }
 
-/// Outpace HTTP API (`outpace serve`, v1.3.0; see docs/engine-notes.md). Compatible forks that
+/// Outpace HTTP API (`outpace serve`, pinned in third-party.toml; see docs/engine-notes.md). Compatible forks that
 /// keep the same routes and `OUTPACE_*` variables use this implementation unchanged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OutpaceApi {

@@ -189,7 +189,7 @@ $workDir = Join-Path ([System.IO.Path]::GetTempPath()) ("swarmplay-fetch-" + [Sy
 New-Item -ItemType Directory -Path $workDir -Force | Out-Null
 
 try {
-    # 1. Stage unmodified Outpace v1.3.0 built with static CRT (+crt-static) via local cache
+    # 1. Stage unmodified pinned Outpace built with static CRT (+crt-static) via local cache
     $outpaceDest = Join-Path $OutDir "outpace.exe"
     & (Join-Path $ScriptDir "build-outpace-windows.ps1") -OutPath $outpaceDest -ManifestPath $ManifestPath
     Write-Host "Staged outpace.exe -> $outpaceDest"

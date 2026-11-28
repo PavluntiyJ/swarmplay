@@ -50,7 +50,7 @@ struct SharedState {
     ts_payload: Vec<u8>,
 }
 
-/// In-process HTTP mock of Outpace `v1.3.0` on `127.0.0.1:<ephemeral_port>`.
+/// In-process HTTP mock of the Outpace API (as of `v1.3.0`, unchanged for these routes in `v1.4.0`) on `127.0.0.1:<ephemeral_port>`.
 pub struct FakeEngine {
     shared: Arc<SharedState>,
     handle: Option<JoinHandle<()>>,
