@@ -27,7 +27,20 @@ const RUNTIME_SUBDIR: &str = "swarmplay";
 
 /// True when `path` fits into `sun_path` with the NUL and the safety margin.
 fn fits(path: &Path, limit: usize) -> bool {
-    path.to_string_lossy().len() + 1 + SAFETY_MARGIN <= limit
+    path_byte_len(path) + 1 + SAFETY_MARGIN <= limit
+}
+
+/// Exact byte length on Unix (what `sun_path` holds).
+#[cfg(unix)]
+fn path_byte_len(path: &Path) -> usize {
+    use std::os::unix::ffi::OsStrExt;
+    path.as_os_str().as_bytes().len()
+}
+
+/// Approximation elsewhere (sockets are not used there; this only serves the tests).
+#[cfg(not(unix))]
+fn path_byte_len(path: &Path) -> usize {
+    path.to_string_lossy().len()
 }
 
 /// Candidate directories for a socket called `file_name`, in order of preference, keeping
@@ -79,10 +92,29 @@ pub fn plan_socket_path(
     uid: u32,
     limit: usize,
 ) -> io::Result<PathBuf> {
-    candidate_dirs(data_dir, file_name, runtime_dir, uid, limit)
+    plan_existing_socket_path(data_dir, file_name, runtime_dir, uid, limit, |_| false)
+}
+
+/// Like [`plan_socket_path`], but prefers the first candidate whose socket file `exists`.
+/// Creation may skip an unusable candidate (see `prepare_socket_path`) and use a later one,
+/// so a lookup has to find the socket wherever it ended up.
+pub fn plan_existing_socket_path(
+    data_dir: &Path,
+    file_name: &str,
+    runtime_dir: Option<&Path>,
+    uid: u32,
+    limit: usize,
+    exists: impl Fn(&Path) -> bool,
+) -> io::Result<PathBuf> {
+    let paths: Vec<PathBuf> = candidate_dirs(data_dir, file_name, runtime_dir, uid, limit)
         .into_iter()
-        .next()
         .map(|dir| dir.join(file_name))
+        .collect();
+    paths
+        .iter()
+        .find(|path| exists(path))
+        .or_else(|| paths.first())
+        .cloned()
         .ok_or_else(|| too_long(data_dir, file_name, limit))
 }
 
@@ -104,12 +136,13 @@ fn runtime_dir_from_env() -> Option<PathBuf> {
 pub fn socket_path(data_dir: &Path, file_name: &str) -> io::Result<PathBuf> {
     #[cfg(unix)]
     {
-        plan_socket_path(
+        plan_existing_socket_path(
             data_dir,
             file_name,
             runtime_dir_from_env().as_deref(),
             current_uid(),
             SUN_PATH_LEN,
+            |path| path.exists(),
         )
     }
     #[cfg(not(unix))]
@@ -248,6 +281,22 @@ mod tests {
             candidate_dirs(data, name, None, 1, need - 1),
             vec![data.to_path_buf()]
         );
+    }
+
+    #[test]
+    fn lookup_finds_the_socket_where_creation_put_it() {
+        let name = "mpv-ipc-0123456789ab.sock";
+        let runtime = Path::new("/run/user/1000");
+        let second = PathBuf::from("/tmp/swarmplay-1000").join(name);
+        let found = plan_existing_socket_path(&long_dir(), name, Some(runtime), 1000, LIMIT, |p| {
+            p == second
+        })
+        .unwrap();
+        assert_eq!(found, second);
+        let none = |_: &Path| false;
+        let first =
+            plan_existing_socket_path(&long_dir(), name, Some(runtime), 1000, LIMIT, none).unwrap();
+        assert_eq!(first, Path::new("/run/user/1000/swarmplay").join(name));
     }
 
     #[test]
