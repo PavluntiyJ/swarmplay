@@ -2,9 +2,11 @@
 
 use std::error::Error;
 use std::fmt;
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -13,6 +15,7 @@ use sha2::{Digest, Sha256};
 use crate::dialogs::ask_retry;
 use crate::http::{HttpTimeouts, build_http_agent};
 use crate::logging::Logger;
+use crate::progress_window::{Phase, ProgressWindow};
 use crate::{APP_NAME, APP_VERSION};
 
 const THIRD_PARTY_TOML: &str = include_str!("../third-party.toml");
@@ -71,14 +74,20 @@ pub fn pinned_versions() -> PinnedVersions {
 #[derive(Debug)]
 pub enum DownloadError {
     Network(String),
-    ChecksumMismatch { expected: String, actual: String },
+    ChecksumMismatch {
+        expected: String,
+        actual: String,
+    },
     Extraction(String),
     Io(io::Error),
+    /// The user clicked Cancel in the progress window.
+    Cancelled,
 }
 
 impl fmt::Display for DownloadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Cancelled => write!(f, "download cancelled by the user"),
             Self::Network(msg) => write!(f, "network download failed: {msg}"),
             Self::ChecksumMismatch { expected, actual } => {
                 write!(
@@ -96,7 +105,10 @@ impl Error for DownloadError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Io(err) => Some(err),
-            Self::Network(_) | Self::ChecksumMismatch { .. } | Self::Extraction(_) => None,
+            Self::Network(_)
+            | Self::ChecksumMismatch { .. }
+            | Self::Extraction(_)
+            | Self::Cancelled => None,
         }
     }
 }
@@ -158,11 +170,40 @@ pub fn download_and_install_mpv_with_agent<F>(
     url: &str,
     expected_sha256: &str,
     dest_dir: &Path,
-    mut on_progress: F,
+    on_progress: F,
 ) -> Result<PathBuf, DownloadError>
 where
     F: FnMut(u64, Option<u64>),
 {
+    let never_cancelled = AtomicBool::new(false);
+    download_and_install_mpv_with_cancel(
+        agent,
+        url,
+        expected_sha256,
+        dest_dir,
+        on_progress,
+        &never_cancelled,
+    )
+}
+
+/// Like [`download_and_install_mpv_with_agent`], but stops with [`DownloadError::Cancelled`]
+/// (removing the partial file) as soon as `cancel` is set. It is checked before the request
+/// and after every received chunk, never during the checksum or the extraction.
+pub fn download_and_install_mpv_with_cancel<F>(
+    agent: &ureq::Agent,
+    url: &str,
+    expected_sha256: &str,
+    dest_dir: &Path,
+    mut on_progress: F,
+    cancel: &AtomicBool,
+) -> Result<PathBuf, DownloadError>
+where
+    F: FnMut(u64, Option<u64>),
+{
+    let is_cancelled = || cancel.load(Ordering::Relaxed);
+    if is_cancelled() {
+        return Err(DownloadError::Cancelled);
+    }
     if let Some(parent) = dest_dir.parent()
         && !parent.as_os_str().is_empty()
     {
@@ -210,6 +251,9 @@ where
     let mut buf = [0u8; CHUNK_SIZE];
 
     loop {
+        if is_cancelled() {
+            return Err(DownloadError::Cancelled);
+        }
         let read_bytes = reader
             .read(&mut buf)
             .map_err(|err| DownloadError::Network(format!("stream read failed: {err}")))?;
@@ -321,7 +365,54 @@ pub fn extract_verified_archive(
     Ok(mpv_exe)
 }
 
-/// Ensures `dest_dir/mpv.exe` exists, prompting the user to retry if downloading fails.
+/// How often a waiting process checks the install lock and the Cancel button.
+const LOCK_POLL_INTERVAL: Duration = Duration::from_millis(200);
+
+/// Takes the exclusive install lock for `dest_dir` (`<dest_dir>.install.lock`), so two
+/// Swarmplay processes started at the same time never download into the same folder.
+///
+/// While another process holds the lock, `on_wait` runs once and the lock is polled until it
+/// is free or `cancel` is set ([`DownloadError::Cancelled`]). The lock is released when the
+/// returned file is dropped, or by the OS when the holder exits or crashes. The small lock
+/// file itself is left in place: deleting it would let a waiting process lock a file that a
+/// third one can no longer open.
+pub fn acquire_install_lock(
+    dest_dir: &Path,
+    cancel: &AtomicBool,
+    on_wait: impl FnOnce(),
+) -> Result<File, DownloadError> {
+    let lock_path = sibling_path(dest_dir, ".install.lock")?;
+    if let Some(parent) = lock_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
+    }
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&lock_path)?;
+    let mut on_wait = Some(on_wait);
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(TryLockError::WouldBlock) => {
+                if let Some(notify) = on_wait.take() {
+                    notify();
+                }
+                if cancel.load(Ordering::Relaxed) {
+                    return Err(DownloadError::Cancelled);
+                }
+                thread::sleep(LOCK_POLL_INTERVAL);
+            }
+            Err(TryLockError::Error(err)) => return Err(DownloadError::Io(err)),
+        }
+    }
+}
+
+/// Ensures `dest_dir/mpv.exe` exists: downloads it behind a progress window with a Cancel
+/// button, and prompts the user to retry if downloading fails.
 pub fn ensure_windows_mpv_interactive(
     dest_dir: &Path,
     logger: &Logger,
@@ -332,29 +423,14 @@ pub fn ensure_windows_mpv_interactive(
     }
 
     let spec = pinned_mpv_spec();
+    let agent = build_http_agent(HttpTimeouts::download(CONNECT_TIMEOUT, READ_TIMEOUT));
     loop {
-        logger.info(&format!(
-            "Downloading pinned mpv {} ({})...",
-            spec.version, spec.archive
-        ));
-
-        let mut next_pct = 20u64;
-        match download_and_install_mpv(&spec.url, &spec.sha256, dest_dir, |downloaded, total| {
-            if let Some(total_bytes) = total
-                && total_bytes > 0
-            {
-                let pct = downloaded.saturating_mul(100) / total_bytes;
-                while pct >= next_pct && next_pct <= 100 {
-                    logger.debug(&format!(
-                        "mpv download progress: {next_pct}% ({downloaded}/{total_bytes} bytes)"
-                    ));
-                    next_pct += 20;
-                }
-            }
-        }) {
-            Ok(path) => {
-                logger.info("Pinned mpv download and SHA-256 verification succeeded.");
-                return Ok(path);
+        // The window and the lock are gone before a retry question is shown.
+        match download_with_progress_window(&agent, &spec, dest_dir, logger) {
+            Ok(path) => return Ok(path),
+            Err(DownloadError::Cancelled) => {
+                logger.info("mpv download cancelled by the user");
+                return Err(DownloadError::Cancelled);
             }
             Err(err) => {
                 logger.error(&format!("mpv download failed: {err}"));
@@ -369,6 +445,60 @@ pub fn ensure_windows_mpv_interactive(
             }
         }
     }
+}
+
+/// One download attempt: progress window, install lock, download, verification, extraction.
+fn download_with_progress_window(
+    agent: &ureq::Agent,
+    spec: &PinnedMpvSpec,
+    dest_dir: &Path,
+    logger: &Logger,
+) -> Result<PathBuf, DownloadError> {
+    let window = ProgressWindow::open(crate::i18n::ui_language());
+    let progress = window.state();
+    progress.set_progress(0, spec.size_bytes);
+
+    let _lock = acquire_install_lock(dest_dir, progress.cancel_flag(), || {
+        logger.info("Another Swarmplay process is downloading mpv; waiting for it to finish");
+        progress.set_phase(Phase::Waiting);
+    })?;
+    let existing = dest_dir.join("mpv.exe");
+    if existing.is_file() {
+        logger.info("mpv was installed by another Swarmplay process");
+        return Ok(existing);
+    }
+
+    progress.set_phase(Phase::Downloading);
+    logger.info(&format!(
+        "Downloading pinned mpv {} ({})...",
+        spec.version, spec.archive
+    ));
+    let mut next_pct = 20u64;
+    let path = download_and_install_mpv_with_cancel(
+        agent,
+        &spec.url,
+        &spec.sha256,
+        dest_dir,
+        |downloaded, total| {
+            // Without a Content-Length the pinned size still gives a useful bar.
+            let total_bytes = total.filter(|len| *len > 0).unwrap_or(spec.size_bytes);
+            progress.set_progress(downloaded, total_bytes);
+            if downloaded >= total_bytes {
+                progress.set_phase(Phase::Installing);
+            }
+            if let Some(pct) = downloaded.saturating_mul(100).checked_div(total_bytes) {
+                while pct >= next_pct && next_pct <= 100 {
+                    logger.debug(&format!(
+                        "mpv download progress: {next_pct}% ({downloaded}/{total_bytes} bytes)"
+                    ));
+                    next_pct += 20;
+                }
+            }
+        },
+        progress.cancel_flag(),
+    )?;
+    logger.info("Pinned mpv download and SHA-256 verification succeeded.");
+    Ok(path)
 }
 
 fn locate_mpv_root(staging_dir: &Path) -> Result<PathBuf, DownloadError> {

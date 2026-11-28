@@ -180,9 +180,80 @@ pub fn mpv_download_failed(lang: Lang, archive: &str, err: &str) -> (String, Str
     }
 }
 
+/// Error text of a launch the user stopped on purpose (no error dialog is shown for it).
+pub const USER_CANCELLED: &str = "Cancelled by the user";
+
+/// Text of the mpv download progress window: (main instruction, content).
+pub fn mpv_progress_text(
+    lang: Lang,
+    phase: crate::progress_window::Phase,
+    downloaded: u64,
+    total: u64,
+) -> (String, String) {
+    use crate::progress_window::Phase;
+    match (lang, phase) {
+        (Lang::En, Phase::Downloading) => (
+            "Downloading the mpv video player".to_owned(),
+            format!(
+                "Swarmplay needs it to play streams. This happens only once.\n{} of {}",
+                megabytes(lang, downloaded),
+                megabytes(lang, total)
+            ),
+        ),
+        (Lang::En, Phase::Waiting) => (
+            "Waiting for another Swarmplay window".to_owned(),
+            "It is already downloading the mpv video player. Swarmplay continues when it is done."
+                .to_owned(),
+        ),
+        (Lang::En, Phase::Installing) => (
+            "Installing the mpv video player".to_owned(),
+            "Checking the download and unpacking it…".to_owned(),
+        ),
+        (Lang::Ru, Phase::Downloading) => (
+            "Загрузка видеоплеера mpv".to_owned(),
+            format!(
+                "Он нужен Swarmplay для воспроизведения трансляций. Загрузка нужна только один раз.\n{} из {}",
+                megabytes(lang, downloaded),
+                megabytes(lang, total)
+            ),
+        ),
+        (Lang::Ru, Phase::Waiting) => (
+            "Ожидание другого окна Swarmplay".to_owned(),
+            "Оно уже загружает видеоплеер mpv. Swarmplay продолжит, когда загрузка закончится."
+                .to_owned(),
+        ),
+        (Lang::Ru, Phase::Installing) => (
+            "Установка видеоплеера mpv".to_owned(),
+            "Проверка и распаковка загруженного файла…".to_owned(),
+        ),
+    }
+}
+
+/// `bytes` in MB (1 MB = 1024 × 1024 bytes, like Windows Explorer) with one decimal.
+fn megabytes(lang: Lang, bytes: u64) -> String {
+    let tenths = (u128::from(bytes) * 10 + (1 << 19)) / (1 << 20);
+    let (whole, frac) = (tenths / 10, tenths % 10);
+    match lang {
+        Lang::En => format!("{whole}.{frac} MB"),
+        Lang::Ru => format!("{whole},{frac} МБ"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mpv_progress_text_shows_megabytes_per_language() {
+        use crate::progress_window::Phase;
+        let (title, body) = mpv_progress_text(Lang::En, Phase::Downloading, 12_897_484, 34_145_102);
+        assert_eq!(title, "Downloading the mpv video player");
+        assert!(body.ends_with("\n12.3 MB of 32.6 MB"), "{body}");
+        let (_, body) = mpv_progress_text(Lang::Ru, Phase::Downloading, 0, 34_145_102);
+        assert!(body.ends_with("\n0,0 МБ из 32,6 МБ"), "{body}");
+        assert_eq!(megabytes(Lang::En, 1 << 20), "1.0 MB");
+        assert_eq!(megabytes(Lang::En, u64::MAX), "17592186044416.0 MB");
+    }
 
     fn env_of(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
         let pairs: Vec<(String, String)> = pairs
