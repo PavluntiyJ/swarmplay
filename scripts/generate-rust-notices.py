@@ -7,8 +7,11 @@ ISC, MPL-2.0, Unicode-3.0, ...) travel with every package. The list comes from
 LICENSE / COPYING / NOTICE files inside each crate. Identical texts are printed once, followed
 by the crates that use them. No local paths are written.
 
+The file is not kept in git: scripts/build-linux-packages.sh and
+scripts/build-windows-portable.ps1 run this script for every package.
+
 Usage: scripts/generate-rust-notices.py [--check]
-  --check  exit 1 if licenses/rust-crates.txt is not up to date (CI)
+  --check  exit 1 if licenses/rust-crates.txt is missing or not up to date
 Run `cargo fetch` first so that the sources of all target-specific crates are present.
 """
 

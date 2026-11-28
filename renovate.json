@@ -38,8 +38,5 @@
         "Reminder: verify SHA-256 digests in `third-party.toml`, wait for CI on Windows and Linux, and perform one manual live playback check before merging (see `docs/releasing.md`)."
       ]
     }
-  ],
-  "gitIgnoredAuthors": [
-    "41898282+github-actions[bot]@users.noreply.github.com"
   ]
 }
