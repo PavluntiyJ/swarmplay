@@ -26,6 +26,8 @@ Local `.acelive` playback never uses the shared `outpace` engine:
    - Built via `build_isolated_local_transport_outpace_command` with `OUTPACE_ALLOW_NON_GLOBAL_TRANSPORT=1`.
    - Bound to its own ephemeral loopback port (`127.0.0.1:0`), never reads or writes `engine.json`, and is never reused by other launchers.
    - The shared engine keeps `OUTPACE_ALLOW_NON_GLOBAL_TRANSPORT` unset (`0`).
+   - Uses its own `OUTPACE_DATA_DIR`, `<data_dir>/outpace-local/<launcher pid>` (`IsolatedDataDir`, `src/engine/isolated_data.rs`): the shared engine may run at the same time, and two Outpace processes must not announce the same node identity or write the same peer cache. The directory starts empty, is removed after the isolated engine has exited, and directories of launchers that are no longer running are removed on the next start. The isolated engine therefore always starts with a fresh identity and a cold peer cache.
+   - Writes its output to its own `outpace-local.log` (collected by `--collect-logs`), so its lines never mix with the shared engine's `outpace.log`.
    - Swarmplay resolves the stream through `OutpaceApi::open_stream` using `Forward("url=<percent-encoded LocalTransportServer URL>")`.
 
 ### 2. Privacy
@@ -44,4 +46,5 @@ Local `.acelive` playback never uses the shared `outpace` engine:
 ## Consequences
 
 - The shared `outpace` engine remains protected against SSRF (`OUTPACE_ALLOW_NON_GLOBAL_TRANSPORT` stays unset/`0`).
+- Residual risk (accepted): while a local `.acelive` session runs, the isolated engine accepts non-global `url=` targets on its random loopback port. A local web page that finds that port could ask it to fetch a loopback or private-network URL. The exposure is limited to the session's lifetime and an unpredictable ephemeral port.
 - Local `.acelive` files work from CLI arguments, file associations, and drag-and-drop into the waiting or playing window without leaving orphan `outpace` processes or leaking local paths into logs.

@@ -123,14 +123,18 @@ pub fn build_outpace_command(
 /// Builds an isolated `outpace serve` `Command` for local `.acelive` playback.
 ///
 /// Sets `OUTPACE_ALLOW_NON_GLOBAL_TRANSPORT=1` only on this per-session process so the shared
-/// Outpace engine keeps SSRF protection enabled.
+/// Outpace engine keeps SSRF protection enabled, and points `OUTPACE_DATA_DIR` at the
+/// session's own directory (see `IsolatedDataDir`) so it never shares node identity or peer
+/// cache with the shared engine.
 pub fn build_isolated_local_transport_outpace_command(
     bin: &Path,
     port: u16,
     paths: &AppPaths,
     config: &AppConfig,
+    data_dir: &Path,
 ) -> Command {
     let mut cmd = build_outpace_command(bin, port, paths, config);
+    cmd.env("OUTPACE_DATA_DIR", data_dir);
     cmd.env("OUTPACE_ALLOW_NON_GLOBAL_TRANSPORT", "1");
     cmd
 }
@@ -474,8 +478,22 @@ mod tests {
         assert!(!envs.contains_key("OUTPACE_PREBUFFER_MS"));
         assert!(!envs.contains_key("OUTPACE_ALLOW_NON_GLOBAL_TRANSPORT"));
 
-        let isolated = build_isolated_local_transport_outpace_command(&bin, 16879, &paths, &config);
+        let isolated_dir = root.join("data").join("outpace-local").join("4242");
+        let isolated = build_isolated_local_transport_outpace_command(
+            &bin,
+            16879,
+            &paths,
+            &config,
+            &isolated_dir,
+        );
         let isolated_envs = collect_envs(&isolated);
+        assert_eq!(
+            isolated_envs
+                .get("OUTPACE_DATA_DIR")
+                .and_then(|v| v.as_deref()),
+            Some(isolated_dir.to_string_lossy().as_ref()),
+            "the isolated engine must not share the shared engine's data directory"
+        );
         assert_eq!(
             isolated_envs
                 .get("OUTPACE_ALLOW_NON_GLOBAL_TRANSPORT")

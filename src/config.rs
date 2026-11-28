@@ -140,7 +140,7 @@ impl AppPaths {
 }
 
 #[cfg(unix)]
-fn make_private(dir: &Path) -> std::io::Result<()> {
+pub(crate) fn make_private(dir: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let meta = fs::symlink_metadata(dir)?;
     // Safety: `getuid` has no preconditions.
@@ -161,7 +161,7 @@ fn make_private(dir: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(not(unix))]
-fn make_private(_dir: &Path) -> std::io::Result<()> {
+pub(crate) fn make_private(_dir: &Path) -> std::io::Result<()> {
     // Windows: the per-user profile folders already carry a user-only ACL.
     Ok(())
 }
