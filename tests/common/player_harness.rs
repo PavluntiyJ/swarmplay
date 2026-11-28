@@ -39,6 +39,21 @@ fn open_pipe_retrying_busy(endpoint: &str) -> std::io::Result<fs::File> {
     }
 }
 
+/// Sends one JSON IPC command to the single-window player whose data directory is `data_dir`.
+pub fn send_ipc_to(data_dir: &Path, command: &[&str]) {
+    let endpoint = swarmplay::player::single_window::ipc_endpoint(data_dir);
+    let line = format!("{}\n", serde_json::json!({ "command": command }));
+    #[cfg(windows)]
+    let mut conn = open_pipe_retrying_busy(&endpoint).expect("connect to mpv IPC pipe");
+    #[cfg(unix)]
+    let mut conn =
+        std::os::unix::net::UnixStream::connect(&endpoint).expect("connect to mpv IPC socket");
+    conn.write_all(line.as_bytes()).expect("write IPC command");
+    conn.flush().expect("flush IPC command");
+    // Give mpv a moment to read the command before the handle closes.
+    thread::sleep(Duration::from_millis(200));
+}
+
 /// Fake `outpace serve` entry point (same pattern as `tests/engine_lifecycle.rs`).
 ///
 /// `build_outpace_command` runs `<bin> serve`, so libtest runs only tests whose name contains
@@ -311,17 +326,42 @@ impl Harness {
 
     /// Sends one JSON IPC command to the single-window player of this harness.
     pub fn send_ipc(&self, command: &[&str]) {
+        send_ipc_to(&self.root.join("data"), command);
+    }
+
+    /// Reads a string property of the single-window player over JSON IPC (`None` when it is
+    /// unset, not a string, or the player does not answer in time).
+    #[allow(dead_code)]
+    pub fn get_string_property(&self, name: &str, timeout: Duration) -> Option<String> {
+        use std::io::{BufRead, BufReader};
         let endpoint = swarmplay::player::single_window::ipc_endpoint(&self.root.join("data"));
-        let line = format!("{}\n", serde_json::json!({ "command": command }));
-        #[cfg(windows)]
-        let mut conn = open_pipe_retrying_busy(&endpoint).expect("connect to mpv IPC pipe");
-        #[cfg(unix)]
-        let mut conn =
-            std::os::unix::net::UnixStream::connect(&endpoint).expect("connect to mpv IPC socket");
-        conn.write_all(line.as_bytes()).expect("write IPC command");
-        conn.flush().expect("flush IPC command");
-        // Give mpv a moment to read the command before the handle closes.
-        thread::sleep(Duration::from_millis(200));
+        let req = format!(
+            "{}\n",
+            serde_json::json!({ "command": ["get_property", name], "request_id": 8 })
+        );
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            #[cfg(unix)]
+            let conn = std::os::unix::net::UnixStream::connect(&endpoint).inspect(|c| {
+                let _ = c.set_read_timeout(Some(Duration::from_secs(2)));
+            });
+            #[cfg(windows)]
+            let conn = open_pipe_retrying_busy(&endpoint);
+            if let Ok(mut conn) = conn
+                && conn.write_all(req.as_bytes()).is_ok()
+            {
+                for line in BufReader::new(&mut conn).lines().map_while(Result::ok) {
+                    let Ok(reply) = serde_json::from_str::<serde_json::Value>(&line) else {
+                        continue;
+                    };
+                    if reply["request_id"] == 8 {
+                        return reply["data"].as_str().map(str::to_owned);
+                    }
+                }
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        None
     }
 
     /// Asks the single-window player for its process id over JSON IPC.
