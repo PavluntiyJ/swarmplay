@@ -224,7 +224,8 @@ fn pasted_bare_id_and_local_engine_url_play() {
 /// Fills mpv's `clipboard/text` over IPC and triggers the "Paste link" menu action
 /// (`swarmplay-menu paste-link`), which is what the idle button and the menu item run.
 /// Note: this writes the real system clipboard of the test machine, so every clipboard check
-/// lives in ONE test (parallel tests would race on the shared clipboard).
+/// lives in ONE test (parallel tests would race on the shared clipboard), and
+/// [`ClipboardRestore`] puts the previous text back afterwards.
 #[cfg(windows)]
 fn paste_from_clipboard(h: &Harness, text: &str) {
     h.send_ipc(&["set_property", "clipboard/text", text]);
@@ -236,6 +237,26 @@ fn paste_from_clipboard(h: &Harness, text: &str) {
     ]);
 }
 
+/// Restores the clipboard text that was there before the test (also when the test panics), so
+/// `cargo test` does not leave a developer's clipboard overwritten.
+#[cfg(windows)]
+struct ClipboardRestore {
+    data_dir: std::path::PathBuf,
+    previous: Option<String>,
+}
+
+#[cfg(windows)]
+impl Drop for ClipboardRestore {
+    fn drop(&mut self) {
+        if let Some(text) = self.previous.take() {
+            common::player_harness::send_ipc_to(
+                &self.data_dir,
+                &["set_property", "clipboard/text", &text],
+            );
+        }
+    }
+}
+
 // Windows only: mpv writes the OS clipboard there. Headless Linux CI has no clipboard backend,
 // so the same check would not be deterministic.
 #[cfg(windows)]
@@ -243,6 +264,11 @@ fn paste_from_clipboard(h: &Harness, text: &str) {
 fn menu_paste_link_uses_the_clipboard() {
     let Some((mut h, first)) = open_idle_window("idle-menu-paste") else {
         return;
+    };
+    // Declared after `h`, so it is dropped first, while the player window still runs.
+    let _restore = ClipboardRestore {
+        data_dir: h.root.join("data"),
+        previous: h.get_string_property("clipboard/text", Duration::from_secs(5)),
     };
 
     // Invalid clipboard text: rejected by the launcher, nothing reaches the engine, the
