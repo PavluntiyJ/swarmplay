@@ -214,7 +214,7 @@ raw-window-handle 0.6.2
   Source:  https://github.com/rust-windowing/raw-window-handle
   Linked on: Windows
 
-rfd 0.15.4
+rfd 0.18.0
   License: MIT
   Source:  https://github.com/PolyMeilex/rfd
   Linked on: Windows
@@ -3174,7 +3174,7 @@ Permission is granted to anyone to use this software for any purpose, including 
 3. This notice may not be removed or altered from any source distribution.
 
 ------------------------------------------------------------------------------
-Used by: rfd 0.15.4 (LICENSE)
+Used by: rfd 0.18.0 (LICENSE)
 ------------------------------------------------------------------------------
 
 MIT License
