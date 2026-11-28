@@ -80,10 +80,15 @@ cargo fetch --locked
 if ($LASTEXITCODE -ne 0) {
     throw "cargo fetch --locked failed with exit code $LASTEXITCODE"
 }
+# Probe each candidate: the Microsoft Store "App execution alias" stubs in WindowsApps
+# resolve on PATH but exit with 9009 instead of running Python.
 $python = $null
 foreach ($name in @("python", "python3", "py")) {
-    $cmd = Get-Command $name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($cmd) { $python = $cmd.Source; break }
+    foreach ($cmd in @(Get-Command $name -CommandType Application -All -ErrorAction SilentlyContinue)) {
+        & $cmd.Source -c "import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)" 2>$null | Out-Null
+        if ($LASTEXITCODE -eq 0) { $python = $cmd.Source; break }
+    }
+    if ($python) { break }
 }
 if (-not $python) {
     throw "Python 3 is required to generate licenses\rust-crates.txt"
