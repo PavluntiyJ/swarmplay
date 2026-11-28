@@ -16,6 +16,14 @@ use swarmplay::mpv_download::{
 };
 
 /// The production agent is HTTPS-only; these tests serve plain HTTP from a local mock.
+fn plain_http_agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .proxy(None)
+        .http_status_as_error(false)
+        .build()
+        .new_agent()
+}
+
 fn download_and_install_mpv<F>(
     url: &str,
     expected_sha256: &str,
@@ -25,7 +33,7 @@ fn download_and_install_mpv<F>(
 where
     F: FnMut(u64, Option<u64>),
 {
-    let agent = ureq::AgentBuilder::new().build();
+    let agent = plain_http_agent();
     download_and_install_mpv_with_agent(&agent, url, expected_sha256, dest_dir, on_progress)
 }
 
@@ -346,7 +354,7 @@ fn cancel_during_download_stops_and_cleans_up() {
     let (url, server) = spawn_single_response_server(http_200_response(&body));
     let dest_dir = root.join("install").join("mpv");
     let cancel = AtomicBool::new(false);
-    let agent = ureq::AgentBuilder::new().build();
+    let agent = plain_http_agent();
 
     let mut calls = 0;
     let err = download_and_install_mpv_with_cancel(

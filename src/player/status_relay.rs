@@ -180,14 +180,14 @@ fn is_engine_url(raw: &str) -> bool {
 
 /// Returns the HTTP status and body, or `0` when the engine did not answer.
 fn fetch(agent: &ureq::Agent, url: &str) -> (u16, String) {
-    let response = match agent.get(url).call() {
-        Ok(resp) | Err(ureq::Error::Status(_, resp)) => resp,
-        Err(ureq::Error::Transport(_)) => return (0, String::new()),
+    let Ok(response) = agent.get(url).call() else {
+        return (0, String::new());
     };
-    let code = response.status();
+    let code = response.status().as_u16();
     let mut body = Vec::new();
     // Reading the body to its end keeps the connection reusable for the next poll.
     match response
+        .into_body()
         .into_reader()
         .take(MAX_BODY_BYTES)
         .read_to_end(&mut body)

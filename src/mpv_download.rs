@@ -218,24 +218,19 @@ where
 
     let response = agent
         .get(url)
-        .set("User-Agent", &user_agent)
+        .header("User-Agent", &user_agent)
         .call()
-        .map_err(|err| match err {
-            ureq::Error::Status(code, _) => {
-                DownloadError::Network(format!("HTTP {code} from {url}"))
-            }
-            ureq::Error::Transport(transport) => DownloadError::Network(transport.to_string()),
-        })?;
+        .map_err(|err| DownloadError::Network(err.to_string()))?;
 
-    if !(200..300).contains(&response.status()) {
-        return Err(DownloadError::Network(format!(
-            "unexpected HTTP status {}",
-            response.status()
-        )));
+    let status = response.status().as_u16();
+    if !(200..300).contains(&status) {
+        return Err(DownloadError::Network(format!("HTTP {status} from {url}")));
     }
 
     let total_bytes = response
-        .header("Content-Length")
+        .headers()
+        .get("Content-Length")
+        .and_then(|val| val.to_str().ok())
         .and_then(|val| val.trim().parse::<u64>().ok());
     if total_bytes.is_some_and(|len| len > MAX_DOWNLOAD_BYTES) {
         return Err(DownloadError::Network(format!(
@@ -243,7 +238,7 @@ where
         )));
     }
 
-    let mut reader = response.into_reader();
+    let mut reader = response.into_body().into_reader();
     let file = File::create(&part_path)?;
     let mut writer = BufWriter::new(file);
     let mut hasher = Sha256::new();

@@ -61,16 +61,19 @@ fn live_stream_ttfp_and_stability_benchmark() {
     let stop_poller = Arc::new(AtomicBool::new(false));
     let poller_flag = Arc::clone(&stop_poller);
     let poller = thread::spawn(move || {
-        let agent = ureq::AgentBuilder::new()
-            .timeout(Duration::from_secs(2))
-            .build();
+        let agent = ureq::Agent::config_builder()
+            .proxy(None)
+            .timeout_global(Some(Duration::from_secs(2)))
+            .build()
+            .new_agent();
         let mut max_reconnects = 0u64;
         let mut low_buffer_polls = 0u64;
         let mut last_peers = 0u64;
 
         while !poller_flag.load(Ordering::Acquire) {
             if let Ok(resp) = agent.get(&status_url).call()
-                && let Ok(json) = serde_json::from_reader::<_, Value>(resp.into_reader())
+                && let Ok(json) =
+                    serde_json::from_reader::<_, Value>(resp.into_body().into_reader())
             {
                 if let Some(reconnects) = json["recovery"]["upstream_reconnects"].as_u64() {
                     max_reconnects = max_reconnects.max(reconnects);
@@ -91,17 +94,19 @@ fn live_stream_ttfp_and_stability_benchmark() {
     });
 
     let start = Instant::now();
-    let stream_agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(10))
-        .timeout_read(Duration::from_secs(45))
-        .build();
+    let stream_agent = ureq::Agent::config_builder()
+        .proxy(None)
+        .timeout_connect(Some(Duration::from_secs(10)))
+        .timeout_per_read(Some(Duration::from_secs(45)))
+        .build()
+        .new_agent();
     let response = stream_agent
         .get(&playback_url)
         .call()
         .expect("connect to live playback stream");
     assert_eq!(response.status(), 200);
 
-    let mut reader = response.into_reader();
+    let mut reader = response.into_body().into_reader();
     let mut ts_buf = [0u8; 188];
     reader
         .read_exact(&mut ts_buf)

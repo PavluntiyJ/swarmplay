@@ -49,9 +49,8 @@ fn wait_healthy(api: &impl EngineApi, timeout: Duration) -> Result<String, Strin
 
 fn http_status(agent: &ureq::Agent, url: &str) -> u16 {
     match agent.get(url).call() {
-        Ok(resp) => resp.status(),
-        Err(ureq::Error::Status(code, _)) => code,
-        Err(ureq::Error::Transport(err)) => panic!("transport error for {url}: {err}"),
+        Ok(resp) => resp.status().as_u16(),
+        Err(err) => panic!("transport error for {url}: {err}"),
     }
 }
 
@@ -91,9 +90,12 @@ fn engine_satisfies_launcher_contract() {
         "[core] engine must be addressed on loopback only"
     );
 
-    let agent = ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(5))
-        .build();
+    let agent = ureq::Agent::config_builder()
+        .proxy(None)
+        .http_status_as_error(false)
+        .timeout_global(Some(Duration::from_secs(5)))
+        .build()
+        .new_agent();
     let base = api.base_url();
 
     // [core] Status of an inactive stream is a 404 and never starts a session (the overlay
@@ -130,7 +132,7 @@ fn engine_satisfies_launcher_contract() {
         .call()
         .expect("[core] compat API must answer get_version");
     let version_json: Value =
-        serde_json::from_reader(version_resp.into_reader()).expect("compat JSON");
+        serde_json::from_reader(version_resp.into_body().into_reader()).expect("compat JSON");
     assert!(
         !version_json["result"].is_null(),
         "[core] compat get_version must return `result`: {version_json}"
@@ -143,6 +145,7 @@ fn engine_satisfies_launcher_contract() {
                 .get(&format!("{base}/streams"))
                 .call()
                 .expect("GET /streams")
+                .into_body()
                 .into_reader(),
         )
         .expect("parse /streams JSON");

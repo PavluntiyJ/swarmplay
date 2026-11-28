@@ -1,11 +1,13 @@
 //! Centralized HTTP/HTTPS client construction backed by `rustls` and `rustls-platform-verifier`.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 use rustls::pki_types::CertificateDer;
-use rustls::{ClientConfig, RootCertStore};
-use rustls_platform_verifier::BuilderVerifierExt;
+use ureq::Agent;
+use ureq::config::ConfigBuilder;
+use ureq::tls::{Certificate, RootCerts, TlsConfig, TlsProvider};
+use ureq::typestate::AgentScope;
 
 /// Configurable per-stage timeouts for [`build_http_agent`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -17,7 +19,7 @@ pub struct HttpTimeouts {
 }
 
 impl HttpTimeouts {
-    /// Applies an overall request timeout (`ureq::AgentBuilder::timeout`).
+    /// Applies an overall request timeout (`timeout_global`).
     pub const fn total(duration: Duration) -> Self {
         Self {
             connect: None,
@@ -27,7 +29,8 @@ impl HttpTimeouts {
         }
     }
 
-    /// Applies connect and read timeouts suitable for streamed file downloads.
+    /// Applies connect and per-read timeouts suitable for streamed file downloads: a stalled
+    /// transfer fails, a slow one that keeps receiving data does not.
     pub const fn download(connect: Duration, read: Duration) -> Self {
         Self {
             connect: Some(connect),
@@ -37,7 +40,7 @@ impl HttpTimeouts {
         }
     }
 
-    /// Applies the same timeout to connect, read, write, and total request duration.
+    /// Applies the same timeout to connect, each read and write, and the total request duration.
     pub const fn all(duration: Duration) -> Self {
         Self {
             connect: Some(duration),
@@ -48,58 +51,56 @@ impl HttpTimeouts {
     }
 }
 
-/// TLS settings with the OS trust store. If the OS verifier cannot be set up (for example no
-/// CA certificates on a minimal system), HTTPS falls back to an empty trust store: requests
-/// then fail with a certificate error instead of crashing the launcher.
-fn default_tls_config() -> Arc<ClientConfig> {
-    static TLS_CONFIG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
-    Arc::clone(TLS_CONFIG.get_or_init(|| {
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let builder = ClientConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
-            // Invariant: the ring provider always supports TLS 1.2 and 1.3.
-            .expect("ring provider supports safe default TLS versions");
-        let config = match builder.clone().with_platform_verifier() {
-            Ok(verified) => verified.with_no_client_auth(),
-            Err(_) => builder
-                .with_root_certificates(RootCertStore::empty())
-                .with_no_client_auth(),
-        };
-        Arc::new(config)
-    }))
+/// TLS settings for Internet HTTPS: `rustls` with `ring` and the OS trust store verifier.
+/// If the OS verifier cannot be set up (for example no CA certificates on a minimal system),
+/// the request fails with an error instead of crashing the launcher.
+fn platform_tls_config() -> TlsConfig {
+    tls_config_with_roots(RootCerts::PlatformVerifier)
 }
 
-fn apply_timeouts(mut builder: ureq::AgentBuilder, timeouts: HttpTimeouts) -> ureq::AgentBuilder {
-    if let Some(d) = timeouts.connect {
-        builder = builder.timeout_connect(d);
-    }
-    if let Some(d) = timeouts.read {
-        builder = builder.timeout_read(d);
-    }
-    if let Some(d) = timeouts.write {
-        builder = builder.timeout_write(d);
-    }
-    if let Some(d) = timeouts.total {
-        builder = builder.timeout(d);
-    }
-    builder
+fn tls_config_with_roots(roots: RootCerts) -> TlsConfig {
+    TlsConfig::builder()
+        .provider(TlsProvider::Rustls)
+        .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        // Always explicit: the ureq default (bundled WebPKI roots) is not compiled in.
+        .root_certs(roots)
+        .build()
+}
+
+/// Settings shared by every agent: no proxy from the environment, status codes returned as
+/// responses (callers read error bodies and decide), and the timeouts.
+fn base_config(timeouts: HttpTimeouts, tls: TlsConfig) -> ConfigBuilder<AgentScope> {
+    Agent::config_builder()
+        .proxy(None)
+        .http_status_as_error(false)
+        .tls_config(tls)
+        .timeout_connect(timeouts.connect)
+        .timeout_per_read(timeouts.read)
+        .timeout_per_write(timeouts.write)
+        .timeout_global(timeouts.total)
 }
 
 /// Builds a `ureq::Agent` for Internet HTTPS (`rustls` with the OS trust store verifier).
 /// Plain `http://` requests and HTTPS-to-HTTP redirects are refused.
-pub fn build_http_agent(timeouts: HttpTimeouts) -> ureq::Agent {
-    apply_timeouts(ureq::AgentBuilder::new(), timeouts)
-        .tls_config(default_tls_config())
+pub fn build_http_agent(timeouts: HttpTimeouts) -> Agent {
+    base_config(timeouts, platform_tls_config())
         .https_only(true)
         .build()
+        .new_agent()
 }
 
 /// Builds a `ureq::Agent` for the local engine (`http://127.0.0.1:<port>`): no OS trust store
-/// is loaded and redirects are not followed, so engine calls cannot be sent elsewhere.
-pub fn build_loopback_agent(timeouts: HttpTimeouts) -> ureq::Agent {
-    apply_timeouts(ureq::AgentBuilder::new(), timeouts)
-        .redirects(0)
-        .build()
+/// is loaded, no proxy is used, and redirects are not followed (a 3xx is returned as the
+/// response), so engine calls cannot be sent elsewhere.
+pub fn build_loopback_agent(timeouts: HttpTimeouts) -> Agent {
+    base_config(
+        timeouts,
+        tls_config_with_roots(RootCerts::new_with_certs(&[])),
+    )
+    .max_redirects(0)
+    .max_redirects_will_error(false)
+    .build()
+    .new_agent()
 }
 
 /// Builds a `ureq::Agent` configured with an explicit set of trusted root certificates.
@@ -108,22 +109,18 @@ pub fn build_loopback_agent(timeouts: HttpTimeouts) -> ureq::Agent {
 pub fn build_http_agent_with_roots(
     timeouts: HttpTimeouts,
     root_certs: impl IntoIterator<Item = CertificateDer<'static>>,
-) -> Result<ureq::Agent, String> {
-    let mut store = RootCertStore::empty();
-    for cert in root_certs {
-        store
-            .add(cert)
-            .map_err(|err| format!("invalid root certificate: {err}"))?;
+) -> Result<Agent, String> {
+    let certs: Vec<Certificate<'static>> = root_certs
+        .into_iter()
+        .map(|der| Certificate::from_der(der.as_ref()).to_owned())
+        .collect();
+    if certs.is_empty() {
+        return Err("no root certificates given".to_owned());
     }
-
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let config = ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(|err| format!("failed configuring TLS protocol versions: {err}"))?
-        .with_root_certificates(store)
-        .with_no_client_auth();
-
-    Ok(apply_timeouts(ureq::AgentBuilder::new(), timeouts)
-        .tls_config(Arc::new(config))
-        .build())
+    Ok(base_config(
+        timeouts,
+        tls_config_with_roots(RootCerts::new_with_certs(&certs)),
+    )
+    .build()
+    .new_agent())
 }

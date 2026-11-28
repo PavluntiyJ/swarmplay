@@ -202,6 +202,7 @@ fn fake_engine_error_paths_and_compat_handshake() {
         ureq::get(&status_url)
             .call()
             .expect("status response")
+            .into_body()
             .into_reader(),
     )
     .expect("parse status JSON");
@@ -218,6 +219,7 @@ fn fake_engine_error_paths_and_compat_handshake() {
             ureq::get(&status_url)
                 .call()
                 .expect("poll status")
+                .into_body()
                 .into_reader(),
         )
         .expect("parse poll status");
@@ -233,6 +235,7 @@ fn fake_engine_error_paths_and_compat_handshake() {
         ureq::get(&compat_url)
             .call()
             .expect("compat lease")
+            .into_body()
             .into_reader(),
     )
     .expect("parse compat lease");
@@ -246,6 +249,7 @@ fn fake_engine_error_paths_and_compat_handshake() {
         ureq::get(stat_url)
             .call()
             .expect("compat stat")
+            .into_body()
             .into_reader(),
     )
     .expect("parse compat stat");
@@ -256,6 +260,7 @@ fn fake_engine_error_paths_and_compat_handshake() {
     ureq::get(playback_url)
         .call()
         .expect("playback stream")
+        .into_body()
         .into_reader()
         .read_to_end(&mut ts_bytes)
         .expect("read MPEG-TS bytes");

@@ -195,13 +195,11 @@ impl EngineApi for OutpaceApi {
         let response = agent
             .get(&self.health_url())
             .call()
-            .map_err(|err| match err {
-                ureq::Error::Status(code, _) => format!("HTTP {code}"),
-                ureq::Error::Transport(t) => format!("transport error: {t}"),
-            })?;
-        let status = response.status();
+            .map_err(|err| format!("transport error: {err}"))?;
+        let status = response.status().as_u16();
         let mut body = String::new();
         if let Err(err) = response
+            .into_body()
             .into_reader()
             .take(MAX_HEALTH_BODY_BYTES)
             .read_to_string(&mut body)
@@ -270,9 +268,9 @@ impl EngineApi for OutpaceApi {
         logger.debug(&format!("Requesting compat lease: {lease_url}"));
         let agent = build_loopback_agent(HttpTimeouts::total(LEASE_TIMEOUT));
         match agent.get(&lease_url).call() {
-            Ok(resp) => {
-                let status = resp.status();
-                match resp.into_string() {
+            Ok(resp) if resp.status().as_u16() < 400 => {
+                let status = resp.status().as_u16();
+                match resp.into_body().read_to_string() {
                     Ok(body) => {
                         logger.debug(&format!("Compat lease HTTP {status}: {body}"));
                         match lease_from_body(&body, &base)? {
@@ -291,8 +289,9 @@ impl EngineApi for OutpaceApi {
                     }
                 }
             }
-            Err(ureq::Error::Status(code, resp)) => {
-                let body = resp.into_string().unwrap_or_default();
+            Ok(resp) => {
+                let code = resp.status().as_u16();
+                let body = resp.into_body().read_to_string().unwrap_or_default();
                 logger.debug(&format!("Compat lease error HTTP {code}: {body}"));
                 // An engine error in JSON is reported; anything else (plain-text or empty
                 // error pages) falls back to the direct URL below.
@@ -302,7 +301,7 @@ impl EngineApi for OutpaceApi {
                 ));
                 Ok(fallback())
             }
-            Err(ureq::Error::Transport(err)) => {
+            Err(err) => {
                 logger.warn(&format!(
                     "compat lease transport error ({err}); falling back to direct compat URL"
                 ));
@@ -330,11 +329,13 @@ impl EngineApi for OutpaceApi {
 
     fn close_session(&self, session_url: &str) -> Result<u16, String> {
         let agent = build_loopback_agent(HttpTimeouts::total(CLOSE_TIMEOUT));
-        match agent.delete(session_url).call() {
-            Ok(resp) => Ok(resp.status()),
-            Err(ureq::Error::Status(404, _)) => Ok(404),
-            Err(ureq::Error::Status(code, _)) => Err(format!("HTTP {code}")),
-            Err(ureq::Error::Transport(err)) => Err(err.to_string()),
+        let resp = agent
+            .delete(session_url)
+            .call()
+            .map_err(|err| err.to_string())?;
+        match resp.status().as_u16() {
+            code @ (200..400 | 404) => Ok(code),
+            code => Err(format!("HTTP {code}")),
         }
     }
 }
