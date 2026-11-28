@@ -5,6 +5,8 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # renovate-notices.yml dispatches CI after it commits to a Renovate branch.
+  workflow_dispatch:
   # release.yml runs the full suite and ships the artifacts it built and smoke-tested.
   workflow_call:
     inputs:
