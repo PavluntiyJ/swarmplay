@@ -333,6 +333,14 @@ impl Harness {
     /// unset, not a string, or the player does not answer in time).
     #[allow(dead_code)]
     pub fn get_string_property(&self, name: &str, timeout: Duration) -> Option<String> {
+        self.get_property(name, timeout)
+            .and_then(|data| data.as_str().map(str::to_owned))
+    }
+
+    /// Reads a property of the single-window player over JSON IPC (`None` when it is
+    /// unavailable or the player does not answer in time).
+    #[allow(dead_code)]
+    pub fn get_property(&self, name: &str, timeout: Duration) -> Option<serde_json::Value> {
         use std::io::{BufRead, BufReader};
         let endpoint = swarmplay::player::single_window::ipc_endpoint(&self.root.join("data"));
         let req = format!(
@@ -355,7 +363,7 @@ impl Harness {
                         continue;
                     };
                     if reply["request_id"] == 8 {
-                        return reply["data"].as_str().map(str::to_owned);
+                        return reply.get("data").filter(|d| !d.is_null()).cloned();
                     }
                 }
             }

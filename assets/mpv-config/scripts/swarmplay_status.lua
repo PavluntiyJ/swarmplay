@@ -873,7 +873,8 @@ function poll_status()
 end
 
 local function mark_playing()
-    if shutting_down then
+    -- Also ignores late time-pos / playback-restart events of a stream that Esc just stopped.
+    if shutting_down or state == "idle" then
         return
     end
     local was_reconnecting = (state == "reconnecting")
@@ -1031,8 +1032,10 @@ end
 
 -- Expose the engine URL being served so a later launcher can close the previous engine session
 -- even while mpv idles between reconnect attempts (`path` is unset then). Requires mpv >= 0.36.
+local published_stream_url = ""
 function publish_current_stream(url)
-    pcall(mp.set_property_native, "user-data/swarmplay/stream_url", url or "")
+    published_stream_url = url or ""
+    pcall(mp.set_property_native, "user-data/swarmplay/stream_url", published_stream_url)
 end
 
 -- ---------------------------------------------------------------------------------------
@@ -1552,6 +1555,76 @@ local function on_switch(stream_url, status_url, reopen_url, health_url, api_mod
 end
 
 mp.register_script_message("swarmplay-switch", on_switch)
+
+-- Esc (input.conf: `ESC script-message-to swarmplay_status swarmplay-escape`) steps back
+-- instead of quitting:
+--   fullscreen      -> leave fullscreen, nothing else;
+--   a stream shown  -> stop it and return this same window to the waiting screen;
+--   waiting screen  -> nothing.
+-- The binding lives in input.conf (not forced), so uosc's own forced Esc binding, which exists
+-- only while one of its menus is open, takes precedence and closes the menu first.
+local CLOSE_SESSION_REQUEST = "swarmplay-close-session-request"
+
+local function return_to_idle()
+    -- Same lifecycle reset as on_switch: late replies of this stream are ignored.
+    generation = generation + 1
+    cancel_stream_requests()
+    stop_polling()
+    stop_stall_timer()
+    remove_retry_bindings()
+    notice_timer = kill_timer(notice_timer)
+
+    -- Ask the launcher to close the engine session of this stream (native sessions only; the
+    -- launcher validates the URL again). Without the relay (curl fallback) the engine's own
+    -- idle handling closes the session.
+    local stream = published_stream_url
+    if stream:match("^http://127%.0%.0%.1:%d+/streams/ace/") then
+        if relay_ready() then
+            mp.commandv("script-message", CLOSE_SESSION_REQUEST, stream)
+        else
+            mp.msg.info("[idle] launcher relay unavailable; the engine closes the idle session itself")
+        end
+    end
+
+    -- Set before `stop`: the resulting end-file must not be treated as a dropped stream.
+    state = "idle"
+    opts.status_url = ""
+    opts.reopen_url = ""
+    initial_stream_url = nil
+    publish_current_stream("")
+    reconnect_started = nil
+    waiting_since = nil
+    last_reopen_at = 0
+    engine_healthy = true
+    saw_active_status = false
+    poll_in_flight = false
+    last_known_peers = 0
+    last_paused_for_cache = false
+    ignore_end_files = 0
+
+    mp.msg.info("[idle] stream stopped; window is waiting for a link")
+    -- `stop` keeps the window open: mpv runs with idle=yes and force-window.
+    mp.commandv("stop")
+    mp.set_property_bool("pause", false)
+    clear_overlay()
+    show_idle_hint()
+end
+
+local function on_escape()
+    if shutting_down then
+        return
+    end
+    if mp.get_property_bool("fullscreen", false) then
+        mp.set_property_bool("fullscreen", false)
+        return
+    end
+    if state == "idle" then
+        return
+    end
+    return_to_idle()
+end
+
+mp.register_script_message("swarmplay-escape", on_escape)
 mp.register_event("file-loaded", on_file_loaded)
 mp.register_event("playback-restart", on_playback_restart)
 mp.register_event("end-file", on_end_file)

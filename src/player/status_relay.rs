@@ -18,10 +18,22 @@
 //! Only plain `GET http://127.0.0.1:<port>/...` requests are made. The script falls back to
 //! `curl` while the property is unset or when the relay stops answering.
 //!
+//! The same connection carries one more request, sent when the user presses Esc and the window
+//! returns to its waiting screen:
+//!
+//! ```text
+//! script-message swarmplay-close-session-request <session url>
+//! ```
+//!
+//! The launcher answers it with a `DELETE` of that native session, but only when the URL is a
+//! native session of the engine recorded in `engine.json` (see [`resolve_closable`]); anything
+//! else is ignored. It needs no reply.
+//!
 //! One thread reads and writes the connection in turn: a Windows synchronous pipe handle
 //! serializes I/O, so a reply written from another thread would wait for the pending read.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
@@ -29,6 +41,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+use crate::engine::{EngineApi, OutpaceApi, read_engine_state};
 use crate::http::{HttpTimeouts, build_loopback_agent};
 use crate::logging::Logger;
 use crate::player::single_window;
@@ -40,6 +53,7 @@ pub const READY_PROPERTY: &str = "user-data/swarmplay/status_relay";
 pub const SCRIPT_OPT_ARG: &str = "--script-opts-append=swarmplay-status_relay=1";
 const REQUEST: &str = "swarmplay-status-request";
 const REPLY: &str = "swarmplay-status-reply";
+const CLOSE_REQUEST: &str = "swarmplay-close-session-request";
 const SCRIPT_NAME: &str = "swarmplay_status";
 /// The script gives up on a reply after 3 s; stay below that.
 const HTTP_TIMEOUT: Duration = Duration::from_secs(2);
@@ -57,13 +71,15 @@ pub struct StatusRelay {
 }
 
 impl StatusRelay {
-    pub fn start(endpoint: String, logger: Arc<Logger>) -> Self {
+    /// `engine_state_file` is `engine.json`: the port of the engine whose sessions this window
+    /// may close is read from it when a close request arrives (the engine may have restarted).
+    pub fn start(endpoint: String, logger: Arc<Logger>, engine_state_file: PathBuf) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let thread_stop = Arc::clone(&stop);
         let handle = thread::Builder::new()
             .name("status-relay".to_owned())
             .spawn(move || {
-                if let Err(err) = serve(&endpoint, &logger, &thread_stop) {
+                if let Err(err) = serve(&endpoint, &logger, &thread_stop, &engine_state_file) {
                     logger.debug(&format!("Status relay stopped: {err}"));
                 }
             })
@@ -81,7 +97,12 @@ impl Drop for StatusRelay {
     }
 }
 
-fn serve(endpoint: &str, logger: &Logger, stop: &AtomicBool) -> io::Result<()> {
+fn serve(
+    endpoint: &str,
+    logger: &Logger,
+    stop: &AtomicBool,
+    engine_state_file: &Path,
+) -> io::Result<()> {
     let deadline = Instant::now() + CONNECT_TIMEOUT;
     let conn = loop {
         match single_window::connect(endpoint) {
@@ -109,9 +130,15 @@ fn serve(endpoint: &str, logger: &Logger, stop: &AtomicBool) -> io::Result<()> {
         match reader.read_until(b'\n', &mut line) {
             Ok(0) => return Ok(()), // mpv exited
             Ok(_) if line.ends_with(b"\n") => {
-                if let Some(request) = parse_request(&line) {
-                    let (code, body) = fetch(&agent, &request.url);
-                    send(&mut writer, &reply(&request.id, code, &body))?;
+                match parse_incoming(&line) {
+                    Some(Incoming::Status(request)) => {
+                        let (code, body) = fetch(&agent, &request.url);
+                        send(&mut writer, &reply(&request.id, code, &body))?;
+                    }
+                    Some(Incoming::CloseSession { url }) => {
+                        close_session(engine_state_file, &url, logger);
+                    }
+                    None => {}
                 }
                 line.clear();
             }
@@ -136,14 +163,41 @@ struct Request {
     url: String,
 }
 
-/// Parses one IPC line into a status request (anything else is ignored).
-fn parse_request(line: &[u8]) -> Option<Request> {
+#[derive(Debug, PartialEq, Eq)]
+enum Incoming {
+    Status(Request),
+    /// Syntactically valid; still checked against the engine by [`resolve_closable`].
+    CloseSession {
+        url: String,
+    },
+}
+
+/// Parses one IPC line into a request (anything else is ignored).
+fn parse_incoming(line: &[u8]) -> Option<Incoming> {
     let value: Value = serde_json::from_slice(line).ok()?;
     if value.get("event")?.as_str()? != "client-message" {
         return None;
     }
     let args = value.get("args")?.as_array()?;
-    let [name, id, url] = args.as_slice() else {
+    if let [name, url] = args.as_slice() {
+        let (name, url) = (name.as_str()?, url.as_str()?);
+        return (name == CLOSE_REQUEST && is_engine_url(url)).then(|| Incoming::CloseSession {
+            url: url.to_owned(),
+        });
+    }
+    parse_status_args(args).map(Incoming::Status)
+}
+
+#[cfg(test)]
+fn parse_request(line: &[u8]) -> Option<Request> {
+    match parse_incoming(line)? {
+        Incoming::Status(request) => Some(request),
+        Incoming::CloseSession { .. } => None,
+    }
+}
+
+fn parse_status_args(args: &[Value]) -> Option<Request> {
+    let [name, id, url] = args else {
         return None;
     };
     let (name, id, url) = (name.as_str()?, id.as_str()?, url.as_str()?);
@@ -159,6 +213,35 @@ fn parse_request(line: &[u8]) -> Option<Request> {
         id: id.to_owned(),
         url: url.to_owned(),
     })
+}
+
+/// The session to close for a close request: `url` itself when it is a native session of the
+/// engine on `port` (`http://127.0.0.1:<port>/streams/ace/<selector>`), else `None`. Compat
+/// streams have no `DELETE` route and are skipped, like in the single-window handoff.
+fn resolve_closable(port: u16, url: &str) -> Option<String> {
+    OutpaceApi::new(port).closable_session_url(Some(url), "")
+}
+
+fn close_session(engine_state_file: &Path, url: &str, logger: &Logger) {
+    let port = match read_engine_state(engine_state_file) {
+        Ok(Some(state)) => state.port,
+        _ => {
+            logger.debug("Close request ignored: no engine state");
+            return;
+        }
+    };
+    let Some(session) = resolve_closable(port, url) else {
+        logger.debug("Close request ignored: not a native session of this engine");
+        return;
+    };
+    match OutpaceApi::new(port).close_session(&session) {
+        Ok(code) => logger.info(&format!(
+            "Closed the engine session of the stopped stream (HTTP {code})"
+        )),
+        Err(err) => logger.warn(&format!(
+            "Failed to close the engine session of the stopped stream: {err}"
+        )),
+    }
 }
 
 /// Plain HTTP to the loopback engine only (any port: the engine may restart on a new one
@@ -259,6 +342,59 @@ mod tests {
         }
         let long = format!("http://127.0.0.1:1/{}", "a".repeat(MAX_URL_LEN));
         assert_eq!(parse_request(&line(&[REQUEST, "1", &long])), None);
+    }
+
+    fn native_url(port: u16) -> String {
+        format!("http://127.0.0.1:{port}/streams/ace/0123456789abcdef0123456789abcdef01234567")
+    }
+
+    #[test]
+    fn close_requests_parse_only_loopback_urls() {
+        let url = native_url(41234);
+        assert_eq!(
+            parse_incoming(&line(&[CLOSE_REQUEST, &url])),
+            Some(Incoming::CloseSession { url: url.clone() })
+        );
+        for bad in [
+            line(&[CLOSE_REQUEST, "http://example.com/streams/ace/x"]),
+            line(&[CLOSE_REQUEST, "https://127.0.0.1:1/streams/ace/x"]),
+            line(&[CLOSE_REQUEST, "http://127.0.0.1/streams/ace/x"]),
+            line(&[CLOSE_REQUEST, "http://127.0.0.1:1/streams/ace/a\nb"]),
+            line(&[CLOSE_REQUEST]),
+            line(&[CLOSE_REQUEST, &url, "extra"]),
+            line(&["other-message", &url]),
+        ] {
+            assert_eq!(
+                parse_incoming(&bad),
+                None,
+                "{}",
+                String::from_utf8_lossy(&bad)
+            );
+        }
+        // A close request is never read as a status request.
+        assert_eq!(parse_request(&line(&[CLOSE_REQUEST, &url])), None);
+    }
+
+    #[test]
+    fn only_native_sessions_of_the_own_engine_are_closable() {
+        let own = native_url(41234);
+        assert_eq!(resolve_closable(41234, &own), Some(own.clone()));
+        let infohash = format!("{own}:abc");
+        assert_eq!(resolve_closable(41234, &infohash), Some(infohash));
+        // Another engine's port, other routes, and anything that is not a bare session path.
+        assert_eq!(resolve_closable(41235, &own), None);
+        for bad in [
+            "http://127.0.0.1:41234/streams/ace/".to_owned(),
+            "http://127.0.0.1:41234/streams/ace/x/status".to_owned(),
+            "http://127.0.0.1:41234/streams/ace/x?y=1".to_owned(),
+            "http://127.0.0.1:41234/streams/ace/x#f".to_owned(),
+            "http://127.0.0.1:41234/streams/ace/../healthz".to_owned(),
+            "http://127.0.0.1:41234/ace/getstream?id=x&format=".to_owned(),
+            "http://127.0.0.1:41234/healthz".to_owned(),
+            format!("{own}%2f.."),
+        ] {
+            assert_eq!(resolve_closable(41234, &bad), None, "{bad}");
+        }
     }
 
     #[test]

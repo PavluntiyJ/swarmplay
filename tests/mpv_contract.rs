@@ -870,7 +870,11 @@ fn status_polls_go_through_the_launcher_relay_not_curl() {
 
     let logger =
         Arc::new(swarmplay::logging::Logger::new_named(&root, "relay.log").expect("relay logger"));
-    let relay = swarmplay::player::status_relay::StatusRelay::start(endpoint, logger);
+    let relay = swarmplay::player::status_relay::StatusRelay::start(
+        endpoint,
+        logger,
+        root.join("engine.json"),
+    );
     let output = Command::new(&mpv_bin)
         .args(&args)
         .output()

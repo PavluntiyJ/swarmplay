@@ -740,8 +740,11 @@ fn run_player_window(
         &mut args,
         player::status_relay::SCRIPT_OPT_ARG.to_owned(),
     );
-    let status_relay =
-        player::status_relay::StatusRelay::start(ipc.endpoint.clone(), Arc::clone(logger));
+    let status_relay = player::status_relay::StatusRelay::start(
+        ipc.endpoint.clone(),
+        Arc::clone(logger),
+        paths.engine_state_file.clone(),
+    );
     logger.debug(&format!("mpv args: {}", args.join(" ")));
     let mpv_logger = Arc::new(
         Logger::new_named(&paths.logs_dir, "mpv.log")
