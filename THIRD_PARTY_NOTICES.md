@@ -38,7 +38,7 @@ Every Swarmplay release artifact bundles the following unmodified third-party co
 
 ### Rust crates linked into Swarmplay
 
-`swarmplay` / `swarmplay.exe` statically links open-source Rust crates under permissive licenses (`MIT`, `Apache-2.0`, `BSD-3-Clause`, `ISC`, `Unicode-3.0`, `MPL-2.0`, `CDLA-Permissive-2.0`, and dual-licensed combinations). Every crate with its version, license and source, and all license texts shipped in those crates, are listed in [licenses/rust-crates.txt](licenses/rust-crates.txt), generated from `Cargo.lock` by `scripts/generate-rust-notices.py`. The source of the one `MPL-2.0` crate (`option-ext`) is available from crates.io and its repository listed there.
+`swarmplay` / `swarmplay.exe` statically links open-source Rust crates under permissive licenses (`MIT`, `Apache-2.0`, `BSD-3-Clause`, `ISC`, `Unicode-3.0`, `MPL-2.0`, `CDLA-Permissive-2.0`, and dual-licensed combinations). Every crate with its version, license and source, and all license texts shipped in those crates, are listed in `licenses/rust-crates.txt` inside every release package, generated from `Cargo.lock` by `scripts/generate-rust-notices.py` when the package is built. The source of the one `MPL-2.0` crate (`option-ext`) is available from crates.io and its repository listed there.
 
 ## 2. Written Offer for Corresponding Source Code
 

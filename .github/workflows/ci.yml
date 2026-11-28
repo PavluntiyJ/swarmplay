@@ -5,8 +5,6 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
-  # renovate-notices.yml dispatches CI after it commits to a Renovate branch.
-  workflow_dispatch:
   # release.yml runs the full suite and ships the artifacts it built and smoke-tested.
   workflow_call:
     inputs:
@@ -74,11 +72,6 @@ jobs:
       - name: Run Clippy
         run: cargo clippy --all-targets -- -D warnings
 
-      - name: Rust crate notices are up to date (licenses/rust-crates.txt)
-        if: runner.os == 'Linux'
-        run: |
-          cargo fetch --locked
-          python3 scripts/generate-rust-notices.py --check
       - name: Fetch pinned third-party binaries (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -164,7 +157,7 @@ jobs:
           $proc = Start-Process -FilePath $installer.FullName -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -Wait -PassThru
           if ($proc.ExitCode -ne 0) { throw "Silent install failed with $($proc.ExitCode)" }
 
-          foreach ($rel in @("swarmplay.exe", "outpace.exe", "mpv\mpv.exe", "mpv-config\mpv.conf", "mpv-config\scripts\swarmplay_status.lua", "THIRD_PARTY_NOTICES.md", "licenses\AGPL-3.0.txt")) {
+          foreach ($rel in @("swarmplay.exe", "outpace.exe", "mpv\mpv.exe", "mpv-config\mpv.conf", "mpv-config\scripts\swarmplay_status.lua", "THIRD_PARTY_NOTICES.md", "licenses\AGPL-3.0.txt", "licenses\rust-crates.txt")) {
             $p = Join-Path $installDir $rel
             if (-not (Test-Path -LiteralPath $p)) { throw "Missing installed file: $p" }
           }

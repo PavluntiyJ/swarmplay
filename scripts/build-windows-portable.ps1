@@ -75,6 +75,23 @@ Copy-Item -LiteralPath (Join-Path $RepoRoot "target\release\swarmplay.exe") -Des
 Copy-Item -LiteralPath (Join-Path $RepoRoot "LICENSE") -Destination (Join-Path $StageDir "LICENSE") -Force
 Copy-Item -LiteralPath (Join-Path $RepoRoot "THIRD_PARTY_NOTICES.md") -Destination (Join-Path $StageDir "THIRD_PARTY_NOTICES.md") -Force
 Copy-Item -LiteralPath (Join-Path $RepoRoot "README.md") -Destination (Join-Path $StageDir "README.md") -Force
+# licenses\rust-crates.txt is not in git: it is generated from Cargo.lock for every package.
+cargo fetch --locked
+if ($LASTEXITCODE -ne 0) {
+    throw "cargo fetch --locked failed with exit code $LASTEXITCODE"
+}
+$python = $null
+foreach ($name in @("python", "python3", "py")) {
+    $cmd = Get-Command $name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($cmd) { $python = $cmd.Source; break }
+}
+if (-not $python) {
+    throw "Python 3 is required to generate licenses\rust-crates.txt"
+}
+& $python (Join-Path $ScriptDir "generate-rust-notices.py")
+if ($LASTEXITCODE -ne 0) {
+    throw "generate-rust-notices.py failed with exit code $LASTEXITCODE"
+}
 Copy-Item -LiteralPath (Join-Path $RepoRoot "licenses") -Destination (Join-Path $StageDir "licenses") -Recurse -Force
 
 $peDepsToCheck = @(

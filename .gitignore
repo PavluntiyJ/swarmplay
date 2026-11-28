@@ -15,6 +15,9 @@
 *.rpm
 !.github/**
 
+# Generated from Cargo.lock by scripts/generate-rust-notices.py when packaging
+/licenses/rust-crates.txt
+
 # Downloaded third-party binaries during local dev
 /vendor/
 /assets/downloaded/

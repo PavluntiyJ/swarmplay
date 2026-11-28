@@ -98,6 +98,9 @@ stage() {
   install -m 0644 "${REPO_ROOT}/packaging/linux/swarmplay.desktop" "${ROOT}/usr/share/applications/"
   cp -R "${REPO_ROOT}/packaging/linux/icons" "${ROOT}/usr/share/"
   install -m 0644 "${REPO_ROOT}/README.md" "${ROOT}/usr/share/doc/swarmplay/"
+  # licenses/rust-crates.txt is not in git: it is generated from Cargo.lock for every package.
+  (cd "${REPO_ROOT}" && cargo fetch --locked)
+  python3 "${REPO_ROOT}/scripts/generate-rust-notices.py"
   # Notices sit with the license texts: rpm installs %license files even with nodocs.
   install -m 0644 "${REPO_ROOT}/LICENSE" "${REPO_ROOT}/THIRD_PARTY_NOTICES.md" \
     "${REPO_ROOT}/licenses/"*.txt "${ROOT}/usr/share/licenses/swarmplay/"

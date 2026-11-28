@@ -45,7 +45,8 @@ for f in /usr/lib/swarmplay/outpace /usr/lib/swarmplay/mpv-config/mpv.conf \
          /usr/share/licenses/swarmplay/THIRD_PARTY_NOTICES.md \
          /usr/share/licenses/swarmplay/LICENSE \
          /usr/share/licenses/swarmplay/AGPL-3.0.txt \
-         /usr/share/licenses/swarmplay/LGPL-2.1.txt; do
+         /usr/share/licenses/swarmplay/LGPL-2.1.txt \
+         /usr/share/licenses/swarmplay/rust-crates.txt; do
   [[ -e "$f" ]] || fail "missing $f"
 done
 # uosc's helper (clipboard, file dialogs); only the Linux build is shipped.
