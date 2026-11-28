@@ -30,7 +30,7 @@ sevenz-rust2 = { version = "0.17", default-features = false, features = ["util"]
 embed-resource = "3.0.12"
 
 [dev-dependencies]
-rcgen = "0.13"
+rcgen = "0.14"
 
 [target.'cfg(windows)'.dependencies]
 # Native message boxes. Linux runs zenity / kdialog directly (src/dialogs.rs).
