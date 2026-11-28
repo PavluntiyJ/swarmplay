@@ -5,6 +5,7 @@ set -euo pipefail
 #   dist/swarmplay-<ver>-1.x86_64.rpm      (rpmbuild)
 #   dist/swarmplay_<ver>_amd64.deb         (dpkg-deb)
 #   dist/swarmplay-<ver>-x86_64.AppImage   (pinned appimagetool + pinned type 2 runtime)
+#   dist/swarmplay-<ver>-linux-x86_64.tar.gz  (portable, like the Windows portable .zip)
 #
 # Installed layout (all three formats):
 #   /usr/lib/swarmplay/{swarmplay,outpace,mpv-config/}   app directory; the launcher finds
@@ -13,7 +14,7 @@ set -euo pipefail
 #   /usr/share/applications/swarmplay.desktop, hicolor icons, docs and licenses
 #
 # Usage: build-linux-packages.sh [--binary <path>] [--vendor <dir>] [--out-dir <dir>]
-#                                <stage|rpm|deb|appimage|all>...
+#                                <stage|rpm|deb|appimage|tarball|all>...
 #   --binary   prebuilt swarmplay (default: cargo build --release --locked)
 #   --vendor   output of fetch-third-party.sh (default: fetched into build/linux/vendor;
 #              the AppImage also needs --appimage-tools there)
@@ -36,8 +37,8 @@ while [[ $# -gt 0 ]]; do
     --vendor) [[ $# -ge 2 ]] || { usage >&2; exit 2; }; VENDOR="$2"; shift 2 ;;
     --out-dir) [[ $# -ge 2 ]] || { usage >&2; exit 2; }; OUT_DIR="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
-    stage|rpm|deb|appimage) TARGETS+=("$1"); shift ;;
-    all) TARGETS+=(rpm deb appimage); shift ;;
+    stage|rpm|deb|appimage|tarball) TARGETS+=("$1"); shift ;;
+    all) TARGETS+=(rpm deb appimage tarball); shift ;;
     *) echo "Unknown argument: $1" >&2; usage >&2; exit 2 ;;
   esac
 done
@@ -181,6 +182,29 @@ build_appimage() {
   echo "Built ${out}"
 }
 
+build_tarball() {
+  # Portable layout: everything next to the launcher, as in the Windows portable .zip. The
+  # launcher finds outpace and mpv-config beside itself; link registration uses swarmplay.png
+  # from the same folder as the menu icon.
+  local name="swarmplay-${VERSION}-linux-x86_64"
+  local dir="${BUILD_DIR}/tarball/${name}"
+  rm -rf "${BUILD_DIR}/tarball"
+  mkdir -p "$dir"
+  cp -a "${ROOT}/usr/lib/swarmplay/." "$dir/"
+  cp "${ROOT}/usr/share/icons/hicolor/256x256/apps/swarmplay.png" "$dir/swarmplay.png"
+  cp "${ROOT}/usr/share/doc/swarmplay/README.md" "$dir/"
+  mkdir -p "$dir/licenses"
+  cp -R "${ROOT}/usr/share/licenses/swarmplay/." "$dir/licenses/"
+  mv "$dir/licenses/LICENSE" "$dir/licenses/THIRD_PARTY_NOTICES.md" "$dir/"
+
+  local out="${OUT_DIR}/${name}.tar.gz"
+  # Stable metadata: root-owned entries, sorted names, mtime from the last commit.
+  local epoch="${SOURCE_DATE_EPOCH:-$(git -C "$REPO_ROOT" log -1 --format=%ct 2>/dev/null || date +%s)}"
+  tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@${epoch}" \
+    -C "${BUILD_DIR}/tarball" -cf - "$name" | gzip -9n > "$out"
+  echo "Built ${out}"
+}
+
 prepare_inputs
 stage
 for target in "${TARGETS[@]}"; do
@@ -189,5 +213,6 @@ for target in "${TARGETS[@]}"; do
     rpm) build_rpm ;;
     deb) build_deb ;;
     appimage) build_appimage ;;
+    tarball) build_tarball ;;
   esac
 done

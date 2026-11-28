@@ -17,7 +17,7 @@ Items below track pre-release Windows and Linux verification before `v0.1.0` and
 - Click a stream link in **Firefox** on KDE and confirm the browser's "open with" prompt starts Swarmplay (Firefox was not installed on the test machine; the OS-level openers it relies on are verified).
 - ~~Flatpak `io.mpv.Mpv` fallback for the AppImage~~ (done: used when no `mpv` is on `PATH`; playback, single-window handoff from the host, links pasted into the window (checked and opened on the host through the launcher bridge), and cleanup after `kill -9` verified with `io.mpv.Mpv` 0.42.0; the in-player link-handling toggle is hidden in this mode).
 - ~~Show the distro-specific `mpv` install command when `mpv` is missing ([ADR 0004](adr/0004-mpv-discovery-and-bundling.md))~~ (done: `src/player/install_hint.rs`).
-- Release workflow (draft release, `SHA256SUMS`, source archives, see [releasing.md](releasing.md)): needs maintainer sign-off. An AUR `swarmplay-bin` package is undecided (the AppImage covers Arch-based distributions).
+- ~~One release for Windows and Linux (`release.yml`: draft release, `SHA256SUMS`, source archives, see [releasing.md](releasing.md)) and a portable Linux `.tar.gz`~~ (done; first real run with the `v0.1.0` tag). No AUR package: the AppImage and the portable `.tar.gz` cover Arch-based distributions.
 - Supported Linux distributions are current releases only (no builds for older glibc).
 
 ## 1. Local `.acelive` / `.torrent` Transport File Double-Click Support (Deferred)

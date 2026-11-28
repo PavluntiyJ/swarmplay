@@ -5,6 +5,13 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # release.yml runs the full suite and ships the artifacts it built and smoke-tested.
+  workflow_call:
+    inputs:
+      upload-artifacts:
+        description: Upload the built Windows and Linux artifacts (release.yml)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -189,19 +196,21 @@ jobs:
           if (Test-Path -LiteralPath (Join-Path $installDir "swarmplay.exe")) { throw "Program files left behind after uninstall" }
           # Silent uninstall must keep user data (interactive uninstall asks first).
           if (-not (Test-Path -LiteralPath (Join-Path $configDir "config.toml"))) { throw "Silent uninstall deleted user settings" }
-      - name: Upload Windows portable artifact
-        continue-on-error: true
+      - name: Upload Windows portable artifact (release runs only)
+        if: inputs.upload-artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-x64-portable
           path: dist/swarmplay-*-windows-x64-portable.zip
+          if-no-files-found: error
           retention-days: 1
-      - name: Upload Windows installer artifact
-        continue-on-error: true
+      - name: Upload Windows installer artifact (release runs only)
+        if: inputs.upload-artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-x64-installer
           path: dist/swarmplay-*-windows-x64-setup.exe
+          if-no-files-found: error
           retention-days: 1
 
   linux-packages:
@@ -242,3 +251,25 @@ jobs:
           deb_file="$(echo dist/swarmplay_*_amd64.deb)"
           docker run --rm -v "$PWD":/src:ro -w /src ubuntu:24.04 \
             bash scripts/smoke-linux-package.sh "$deb_file"
+      - name: Portable tar.gz runs from any folder
+        run: |
+          tmp="$(mktemp -d)"
+          tar -xzf dist/swarmplay-*-linux-x86_64.tar.gz -C "$tmp"
+          dir="$(echo "$tmp"/swarmplay-*-linux-x86_64)"
+          "$dir/swarmplay" --version
+          SWARMPLAY_NO_DIALOGS=1 "$dir/swarmplay" --diagnose | tee "$tmp/diag.txt" || true
+          grep -q "outpace binary: $dir/outpace" "$tmp/diag.txt"
+          grep -q "mpv-config dir: $dir/mpv-config" "$tmp/diag.txt"
+          grep -q "Trial engine /healthz.*OK" "$tmp/diag.txt"
+      - name: Upload Linux packages (release runs only)
+        if: inputs.upload-artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-packages
+          path: |
+            dist/swarmplay-*.x86_64.rpm
+            dist/swarmplay_*_amd64.deb
+            dist/swarmplay-*-x86_64.AppImage
+            dist/swarmplay-*-linux-x86_64.tar.gz
+          if-no-files-found: error
+          retention-days: 1

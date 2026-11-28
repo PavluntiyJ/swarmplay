@@ -58,8 +58,9 @@ command -v curl >/dev/null || fail "curl dependency not installed"
 swarmplay --version
 
 export SWARMPLAY_NO_DIALOGS=1
-export HOME="$(mktemp -d)"
-export XDG_RUNTIME_DIR="$(mktemp -d)"
+HOME="$(mktemp -d)"
+XDG_RUNTIME_DIR="$(mktemp -d)"
+export HOME XDG_RUNTIME_DIR
 chmod 0700 "$XDG_RUNTIME_DIR"
 
 step "Diagnostics"

@@ -1,0 +1,185 @@
+name: Release
+
+# Builds one release for Windows and Linux (docs/releasing.md):
+# - push of a `vX.Y.Z` tag: full CI (ci.yml) on the tagged commit, then a DRAFT GitHub Release
+#   with exactly the artifacts that CI built and smoke-tested, the copyleft source archives,
+#   THIRD_PARTY_NOTICES.md and SHA256SUMS. Publishing stays a manual maintainer step.
+# - manual run (workflow_dispatch): the same pipeline as a dry run; the assembled release is
+#   uploaded as a workflow artifact and no GitHub Release is created.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    name: Tag, version, and branch checks
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read version from Cargo.toml
+        id: version
+        run: |
+          version="$(python3 -I -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["package"]["version"])')"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "Cargo.toml version: ${version}"
+      - name: Tag matches Cargo.toml and the commit is on main
+        if: github.ref_type == 'tag'
+        env:
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ steps.version.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$TAG" == "v${VERSION}" ]] || { echo "Tag ${TAG} does not match Cargo.toml version ${VERSION}" >&2; exit 1; }
+          # "behind" or "identical": the tagged commit is part of main's history.
+          status="$(gh api "repos/${GITHUB_REPOSITORY}/compare/main...${GITHUB_SHA}" --jq .status)"
+          [[ "$status" == behind || "$status" == identical ]] \
+            || { echo "Tagged commit ${GITHUB_SHA} is not on main (${status})" >&2; exit 1; }
+
+  ci:
+    name: Full CI
+    needs: preflight
+    uses: ./.github/workflows/ci.yml
+    with:
+      upload-artifacts: true
+
+  sources:
+    name: Copyleft source archives
+    needs: preflight
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fetch pinned source archives (SHA-256 verified)
+        run: bash scripts/fetch-third-party.sh --out-dir build/release-inputs --sources
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-sources
+          path: build/release-inputs/sources/*
+          if-no-files-found: error
+          retention-days: 1
+
+  assemble:
+    name: Assemble release
+    needs: [preflight, ci, sources]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+      # Deleting this run's intermediate artifacts (storage quota, see the last step).
+      actions: write
+    env:
+      VERSION: ${{ needs.preflight.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: build/downloaded
+      - name: Collect assets and check the exact set
+        run: |
+          set -euo pipefail
+          mkdir -p release
+          find build/downloaded -type f -exec cp -t release/ {} +
+          cp THIRD_PARTY_NOTICES.md release/
+          expected=(
+            "swarmplay-${VERSION}-windows-x64-setup.exe"
+            "swarmplay-${VERSION}-windows-x64-portable.zip"
+            "swarmplay-${VERSION}-x86_64.AppImage"
+            "swarmplay-${VERSION}-linux-x86_64.tar.gz"
+            "swarmplay_${VERSION}_amd64.deb"
+            "swarmplay-${VERSION}-1.x86_64.rpm"
+            "THIRD_PARTY_NOTICES.md"
+          )
+          for f in "${expected[@]}"; do
+            [[ -f "release/$f" ]] || { echo "Missing release asset: $f" >&2; ls -la release >&2; exit 1; }
+          done
+          for pattern in 'outpace-v*-src.tar.gz' 'uosc-*-src.tar.gz' 'type2-runtime-*-src.tar.gz' 'fuse-*.tar.xz'; do
+            compgen -G "release/${pattern}" >/dev/null || { echo "Missing source archive: ${pattern}" >&2; exit 1; }
+          done
+          (cd release && sha256sum -- * > SHA256SUMS)
+          cat release/SHA256SUMS
+      - name: Build provenance (tag releases of public repositories only)
+        # Artifact attestations need a public repository (or GitHub Enterprise Cloud); a dry run
+        # must not publish signed provenance for files that are never released.
+        if: ${{ github.ref_type == 'tag' && !github.event.repository.private }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: release/*
+      - name: Write release notes
+        run: |
+          cat > build/release-notes.md <<EOF
+          Swarmplay ${VERSION} for Windows x64 and Linux x86_64.
+
+          | Platform | File |
+          | --- | --- |
+          | Windows installer (per user, downloads and verifies mpv) | \`swarmplay-${VERSION}-windows-x64-setup.exe\` |
+          | Windows portable | \`swarmplay-${VERSION}-windows-x64-portable.zip\` |
+          | Linux, any current distribution | \`swarmplay-${VERSION}-x86_64.AppImage\` |
+          | Linux portable | \`swarmplay-${VERSION}-linux-x86_64.tar.gz\` |
+          | Debian / Ubuntu | \`swarmplay_${VERSION}_amd64.deb\` |
+          | Fedora | \`swarmplay-${VERSION}-1.x86_64.rpm\` |
+
+          Verify downloads with \`sha256sum -c SHA256SUMS --ignore-missing\`.
+
+          Source archives of the bundled copyleft components (Outpace, uosc, and the AppImage
+          runtime with libfuse) are attached; see \`THIRD_PARTY_NOTICES.md\`.
+          EOF
+      - name: Create draft GitHub Release (tag pushes only)
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          # Re-running the workflow refreshes an existing draft; a published release is never
+          # touched.
+          if draft="$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null)"; then
+            if [[ "$draft" != true ]]; then
+              echo "Release ${TAG} is already published; not changing it." >&2
+              exit 1
+            fi
+            gh release upload "$TAG" release/* --clobber
+            gh release edit "$TAG" --title "Swarmplay ${VERSION}" --notes-file build/release-notes.md
+          else
+            gh release create "$TAG" release/* \
+              --draft --verify-tag \
+              --title "Swarmplay ${VERSION}" \
+              --notes-file build/release-notes.md
+          fi
+      - name: Upload dry-run release (manual runs)
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-dry-run-${{ env.VERSION }}
+          path: |
+            release/*
+            build/release-notes.md
+          retention-days: 1
+      - name: Delete intermediate artifacts of this run
+        # Artifact storage is a small account-wide quota; the per-platform uploads are copied
+        # into the release (or the dry-run artifact) above and are not needed any more.
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEEP: release-dry-run-${{ env.VERSION }}
+        run: |
+          gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts" --paginate \
+            --jq ".artifacts[] | select(.name != \"${KEEP}\") | .id" |
+            while read -r id; do
+              gh api -X DELETE "repos/${GITHUB_REPOSITORY}/actions/artifacts/${id}"
+            done

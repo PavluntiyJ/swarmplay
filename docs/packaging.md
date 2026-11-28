@@ -9,16 +9,18 @@ Swarmplay produces the following release artifacts per tagged version (`vX.Y.Z`)
 | Linux x86_64 | `swarmplay-<ver>-x86_64.AppImage` | `swarmplay`, `outpace`, `uosc`, `mpv-config/`, `.desktop`, notices & licenses | Uses system `mpv` on `PATH` or Flatpak `io.mpv.Mpv`; prompts with distro install command if missing |
 | Linux x86_64 | `swarmplay_<ver>_amd64.deb` | `swarmplay`, `outpace`, `uosc`, `mpv-config/`, `.desktop`, notices & licenses | `Depends: mpv, curl` |
 | Linux x86_64 | `swarmplay-<ver>-1.x86_64.rpm` | `swarmplay`, `outpace`, `uosc`, `mpv-config/`, `.desktop`, notices & licenses | `Requires: mpv, curl` |
-| Arch Linux | AUR `swarmplay-bin` (undecided; the AppImage already runs on Arch-based distributions) | Would install the release binary / assets | `depends=('mpv')` |
+| Linux x86_64 | `swarmplay-<ver>-linux-x86_64.tar.gz` (portable) | `swarmplay`, `outpace`, `mpv-config/`, `swarmplay.png`, notices & licenses | Uses system `mpv` on `PATH` or Flatpak `io.mpv.Mpv`; shows the distro install command if missing |
+
+There is no AUR package: the AppImage and the portable `.tar.gz` cover Arch-based distributions. macOS is deferred ([roadmap](roadmap.md)).
 
 ## Linux Packages
 
-`scripts/build-linux-packages.sh` builds all three Linux artifacts into `dist/` from one staged
-tree, so they install the same files:
+`scripts/build-linux-packages.sh` builds all four Linux artifacts into `dist/` from one staged
+tree, so they contain the same files:
 
 ```bash
 bash scripts/build-linux-packages.sh all            # cargo build --release --locked + pinned fetch
-bash scripts/build-linux-packages.sh rpm            # or: stage | rpm | deb | appimage
+bash scripts/build-linux-packages.sh rpm            # or: stage | rpm | deb | appimage | tarball
 bash scripts/build-linux-packages.sh --binary target/release/swarmplay --vendor build/linux/vendor deb
 ```
 
@@ -35,6 +37,7 @@ bash scripts/build-linux-packages.sh --binary target/release/swarmplay --vendor 
 - **`.rpm`** (`packaging/linux/rpm/swarmplay.spec`): binary package from the staged tree, `Requires: mpv, curl`, `Recommends: (zenity or kdialog), xdg-utils, (wl-clipboard or xclip or xsel)` (native dialogs). Notices are `%license` files, so they install even with `tsflags=nodocs`. Build host needs `rpmbuild`.
 - **`.deb`** (`packaging/linux/deb/control.in`): `Depends: libc6 (>= <newest GLIBC symbol of the binaries>), libgcc-s1, mpv, curl`, `Recommends: zenity | kdialog, xdg-utils, wl-clipboard | xclip | xsel`; built with `dpkg-deb --root-owner-group`. On Fedora, build it in a Debian/Ubuntu container.
 - **AppImage**: the same tree as `AppDir/usr`, `AppRun` → `usr/lib/swarmplay/swarmplay`. Built with `appimagetool` `1.9.1` and the type 2 runtime `20251108`, both pinned with SHA-256 in `third-party.toml` and fetched by `scripts/fetch-third-party.sh --appimage-tools`. The script always passes `--runtime-file`, because without it `appimagetool` downloads the runtime from a rolling tag. Link registration writes `$APPIMAGE` (the real file), not the temporary mount path.
+- **Portable `.tar.gz`**: one folder `swarmplay-<ver>-linux-x86_64/` with the launcher, `outpace`, `mpv-config/` and `swarmplay.png` side by side, like the Windows portable `.zip`. Link registration points `Exec` and `Icon` at that folder, so after moving it, turn link handling on again.
 - **Supported distributions**: current releases only (for example Fedora 40+, Ubuntu 24.04+, Debian 13+). The launcher links only `libc` and `libgcc_s` and needs the build host's glibc (`GLIBC_2.39` when built on Ubuntu 24.04 or Fedora 45); older releases are not supported.
 - **Link handling** is not part of package installation: the packaged desktop file has no `MimeType=`. The first-run question (or `swarmplay --register`, or the player menu) writes the per-user handler; see [ADR 0007](adr/0007-linux-link-registration.md).
 

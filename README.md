@@ -20,7 +20,7 @@ Download the latest release for your platform from **[GitHub Releases](https://g
 | **Linux x86_64** | `swarmplay-<version>-x86_64.AppImage` | Single-file executable for current distributions; uses the system `mpv`, or Flatpak `io.mpv.Mpv` when no system `mpv` is installed. |
 | **Debian / Ubuntu** | `swarmplay_<version>_amd64.deb` | Depends on the system `mpv` package. |
 | **Fedora** | `swarmplay-<version>-1.x86_64.rpm` | Requires the system `mpv` package (`sudo dnf install ./swarmplay-<version>-1.x86_64.rpm`). |
-| **Arch Linux** | AppImage | Use the AppImage; an AUR package is undecided. |
+| **Linux x86_64 (Portable)** | `swarmplay-<version>-linux-x86_64.tar.gz` | Unpack anywhere and run `./swarmplay`; for Arch-based and other distributions without a package. Uses the system `mpv`. |
 
 > [!IMPORTANT]
 > **Windows internet requirement**: To keep Swarmplay's own release archives minimal and fully compliant with open-source source distribution obligations, `mpv` is **not** bundled inside the Windows installer or portable `.zip`. Both download the pinned `mpv` archive from SourceForge and verify its SHA-256 checksum automatically. **Offline installation on Windows is not supported.**

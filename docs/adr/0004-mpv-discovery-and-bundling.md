@@ -39,7 +39,7 @@ Do not bundle `mpv` on Linux. Discover in this exact order:
    - Arch / CachyOS / EndeavourOS / Manjaro: `sudo pacman -S mpv`
    - Fallback: generic instructions to install `mpv` or `flatpak install flathub io.mpv.Mpv`.
 
-`.deb`, `.rpm`, and AUR `swarmplay-bin` packages declare `mpv` as a package dependency.
+`.deb` and `.rpm` packages declare `mpv` as a package dependency; the AppImage and the portable `.tar.gz` use the discovery above.
 
 ### 4. Pinned Manifest & No Runtime "Latest"
 

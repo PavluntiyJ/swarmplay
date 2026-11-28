@@ -20,8 +20,13 @@ Swarmplay ships **no silent self-updates**. Users always run the exact, tested c
    - Mock-server download + SHA-256 verification tests (success, bad checksum, network interruption).
    - Installer & package smoke tests.
 4. **Manual live verification**: Before merging a dependency bump or cutting a release, the maintainer manually tests playback on one real public live stream end-to-end.
-5. **Merge & Tag**: Merge to `main`, create and push a `vX.Y.Z` tag.
-6. **Draft GitHub Release**: The release workflow builds all Windows/Linux artifacts, `SHA256SUMS`, `THIRD_PARTY_NOTICES.md`, and matching source archives for bundled copyleft components (`outpace` and `uosc`; with the AppImage also `type2-runtime` and `libfuse`, pinned in `third-party.toml` `[appimage_runtime]`), creating a **draft** GitHub Release.
+5. **Merge & Tag**: Merge to `main`, then create and push a `vX.Y.Z` tag on a commit of `main` (the version in `Cargo.toml` must match).
+6. **Draft GitHub Release** (`.github/workflows/release.yml`): the tag push checks the tag against `Cargo.toml` and that the commit is on `main`, runs the **full CI** (`ci.yml` as a reusable workflow: tests, Windows installer smoke test, Linux package install/play/uninstall smoke tests), and fetches the pinned source archives (`scripts/fetch-third-party.sh --sources`). It then creates a **draft** GitHub Release with exactly the artifacts CI built and tested:
+   - Windows: `swarmplay-<ver>-windows-x64-setup.exe`, `swarmplay-<ver>-windows-x64-portable.zip`;
+   - Linux: `swarmplay-<ver>-x86_64.AppImage`, `swarmplay-<ver>-linux-x86_64.tar.gz`, `swarmplay_<ver>_amd64.deb`, `swarmplay-<ver>-1.x86_64.rpm`;
+   - `outpace-v<ver>-src.tar.gz`, `uosc-<ver>-src.tar.gz`, `type2-runtime-<ver>-src.tar.gz`, `fuse-<ver>.tar.xz`;
+   - `THIRD_PARTY_NOTICES.md` and `SHA256SUMS` (GNU `sha256sum` format over every asset).
+   Build provenance attestations are added automatically once the repository is public (GitHub supports them on private repositories only with Enterprise Cloud). A manual run of the workflow (`workflow_dispatch`) is a dry run: same pipeline, the assembled release is uploaded as a workflow artifact, and no GitHub Release is created.
 7. **Publish**: Only publish the draft release after explicit maintainer review and approval.
 
 ## 3. Manual Procedure for Updating the Windows `mpv` Pin

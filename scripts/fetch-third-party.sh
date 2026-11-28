@@ -7,16 +7,18 @@ set -euo pipefail
 #   - uosc (scripts/uosc/, fonts/, keeping only ziggy-linux in scripts/uosc/bin/) -> <out_dir>/mpv-config/
 #     while keeping Swarmplay's assets/mpv-config/script-opts/uosc.conf authoritative.
 #   - with --appimage-tools: appimagetool + type 2 runtime -> <out_dir>/appimage/
+#   - with --sources: copyleft source archives attached to every release -> <out_dir>/sources/
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 MANIFEST_PATH="${REPO_ROOT}/third-party.toml"
 OUT_DIR="vendor"
 APPIMAGE_TOOLS=0
+SOURCES=0
 
 usage() {
   cat <<'EOF'
-Usage: fetch-third-party.sh [--out-dir <dir>] [--manifest <path>] [--appimage-tools]
+Usage: fetch-third-party.sh [--out-dir <dir>] [--manifest <path>] [--appimage-tools] [--sources]
 EOF
 }
 
@@ -34,6 +36,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --appimage-tools)
       APPIMAGE_TOOLS=1
+      shift
+      ;;
+    --sources)
+      SOURCES=1
       shift
       ;;
     -h|--help)
@@ -255,4 +261,24 @@ if [[ "$APPIMAGE_TOOLS" -eq 1 ]]; then
     "${WORK_DIR}/runtime-x86_64"
   install -m 0644 "${WORK_DIR}/runtime-x86_64" "${APPIMAGE_DEST}/runtime-x86_64"
   echo "Staged AppImage tools -> ${APPIMAGE_DEST}"
+fi
+
+# 4. Optional: corresponding source archives for the bundled copyleft components, under the
+# file names used on GitHub Releases (THIRD_PARTY_NOTICES.md, docs/releasing.md).
+if [[ "$SOURCES" -eq 1 ]]; then
+  SOURCES_DEST="${OUT_DIR}/sources"
+  mkdir -p "$SOURCES_DEST"
+  fetch_source() {
+    local section="$1" url_key="$2" sha_key="$3" name="$4"
+    download_and_verify "$(read_toml_value "$section" "$url_key")" \
+      "$(read_toml_value "$section" "$sha_key")" "${WORK_DIR}/${name}"
+    install -m 0644 "${WORK_DIR}/${name}" "${SOURCES_DEST}/${name}"
+  }
+  fetch_source outpace source_url source_sha256 "outpace-v$(read_toml_value outpace version)-src.tar.gz"
+  fetch_source uosc source_url source_sha256 "uosc-$(read_toml_value uosc version)-src.tar.gz"
+  fetch_source appimage_runtime source_url source_sha256 \
+    "type2-runtime-$(read_toml_value appimage_runtime version)-src.tar.gz"
+  fetch_source appimage_runtime libfuse_source_url libfuse_source_sha256 \
+    "fuse-$(read_toml_value appimage_runtime libfuse_version).tar.xz"
+  echo "Staged source archives -> ${SOURCES_DEST}"
 fi
