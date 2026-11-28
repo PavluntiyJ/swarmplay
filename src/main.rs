@@ -732,6 +732,13 @@ fn run_player_window(
     start_lock: Option<WindowStartLock>,
 ) -> Result<(), String> {
     let mut args = args.to_vec();
+    // Restore the remembered volume and mute on the command line, so they apply before any audio.
+    let audio_state_file = player::audio_state::state_file(&paths.data_dir);
+    for arg in
+        player::audio_state::AudioState::load(&audio_state_file, &|m| logger.debug(m)).mpv_args()
+    {
+        single_window::insert_before_separator(&mut args, arg);
+    }
     let ipc = ensure_player_ipc(paths, logger, &mut args)?;
     // Started before mpv: it connects once the window's IPC endpoint exists.
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -756,6 +763,10 @@ fn run_player_window(
         ("SWARMPLAY_LAUNCHER", exe_path.as_os_str().to_owned()),
         ("SWARMPLAY_UI_LANG", i18n::ui_language().code().into()),
         ("SWARMPLAY_VERSION", APP_VERSION.into()),
+        (
+            player::audio_state::ENV_VAR,
+            audio_state_file.into_os_string(),
+        ),
     ];
     let mut cmd = mpv_bin
         .command(&paths.data_dir, &paths.config_dir, mpv_config_dir, &envs)

@@ -174,6 +174,8 @@ pub struct Harness {
     /// Flatpak mode: `PATH` for the launcher (no `mpv` on it) and no `SWARMPLAY_MPV_BIN`.
     path_without_mpv: Option<std::ffi::OsString>,
     launchers: Vec<Child>,
+    /// Extra environment variables for launchers started afterwards.
+    extra_env: Vec<(String, String)>,
 }
 
 impl Harness {
@@ -210,7 +212,14 @@ impl Harness {
             mpv_bin,
             path_without_mpv: None,
             launchers: Vec::new(),
+            extra_env: Vec::new(),
         }
+    }
+
+    /// Sets an environment variable for launchers started after this call.
+    #[allow(dead_code)]
+    pub fn set_env(&mut self, key: &str, value: &str) {
+        self.extra_env.push((key.to_owned(), value.to_owned()));
     }
 
     /// Like [`Harness::new`], but the launcher must find Flatpak `io.mpv.Mpv` itself: it gets a
@@ -279,6 +288,7 @@ impl Harness {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
+        cmd.envs(self.extra_env.iter().map(|(k, v)| (k, v)));
         if let Some(path) = &self.path_without_mpv {
             cmd.env_remove("SWARMPLAY_MPV_BIN").env("PATH", path);
         }

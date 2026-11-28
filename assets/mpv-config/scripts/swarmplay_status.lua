@@ -36,6 +36,84 @@ if not IDLE_MODE and (not opts.status_url or opts.status_url == "") and (not opt
     return
 end
 
+-- ---------------------------------------------------------------------------------------------
+-- Remembered volume and mute (self-contained section).
+-- The launcher validates the saved file and starts mpv with --volume/--mute (src/player/
+-- audio_state.rs); this section only writes the state back when it changes: at most once per
+-- second, plus once on shutdown. Temp file + rename; any failure is ignored.
+-- ---------------------------------------------------------------------------------------------
+do
+    local state_file = os.getenv("SWARMPLAY_AUDIO_STATE_FILE") or ""
+    if state_file ~= "" then
+        local cur_volume, cur_mute = nil, nil
+        local last_saved = nil
+        local timer = nil
+
+        local function snapshot()
+            if cur_volume == nil or cur_mute == nil then
+                return nil
+            end
+            return string.format("volume=%.2f\nmute=%s\n", cur_volume, cur_mute and "yes" or "no")
+        end
+
+        local function save_state()
+            if timer then
+                timer:kill()
+                timer = nil
+            end
+            local text = snapshot()
+            if not text or text == last_saved then
+                return
+            end
+            local tmp = state_file .. ".tmp"
+            local f = io.open(tmp, "wb")
+            if not f then
+                mp.msg.debug("audio state: cannot write " .. tmp)
+                return
+            end
+            local ok = f:write(text)
+            f:close()
+            if not ok then
+                os.remove(tmp)
+                return
+            end
+            -- Windows' rename() refuses to replace an existing file.
+            if not os.rename(tmp, state_file) then
+                os.remove(state_file)
+                if not os.rename(tmp, state_file) then
+                    os.remove(tmp)
+                    return
+                end
+            end
+            last_saved = text
+        end
+
+        local function schedule_save()
+            if not timer and snapshot() ~= last_saved then
+                timer = mp.add_timeout(1.0, save_state)
+            end
+        end
+
+        mp.observe_property("volume", "number", function(_, value)
+            if value ~= nil then
+                local first = cur_volume == nil
+                cur_volume = value
+                if first and cur_mute ~= nil then last_saved = snapshot() end
+                if not first then schedule_save() end
+            end
+        end)
+        mp.observe_property("mute", "bool", function(_, value)
+            if value ~= nil then
+                local first = cur_mute == nil
+                cur_mute = value
+                if first and cur_volume ~= nil then last_saved = snapshot() end
+                if not first then schedule_save() end
+            end
+        end)
+        mp.register_event("shutdown", save_state)
+    end
+end
+
 -- Set by the launcher for every Swarmplay window (see run_player_window in src/main.rs).
 local LAUNCHER = os.getenv("SWARMPLAY_LAUNCHER") or ""
 -- Set when mpv runs sandboxed (Flatpak io.mpv.Mpv). Launcher actions then run inside the
