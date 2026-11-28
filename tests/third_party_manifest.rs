@@ -1,7 +1,7 @@
 //! ADR 0006: the engine source in `third-party.toml` must be switchable with one edit of the
 //! `[outpace]` section (repository, tag/version, SHA-256 values, build settings), without code
 //! changes. These checks keep repository and tag out of hard-coded URLs and verify that the
-//! templates expand to the pinned v1.3.0 assets the CI already verifies by SHA-256.
+//! templates expand to the pinned release assets the CI already verifies by SHA-256.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -80,14 +80,14 @@ fn engine_source_is_one_section_edit() {
 #[test]
 fn templates_expand_to_the_pinned_release_assets() {
     let section = outpace_section();
-    assert_eq!(expand(&section["tag"], &section), "v1.3.0");
+    assert_eq!(expand(&section["tag"], &section), "v1.4.0");
     assert_eq!(
         expand(&section["source_url"], &section),
-        "https://github.com/outpace-stream/outpace-engine/archive/refs/tags/v1.3.0.tar.gz"
+        "https://github.com/outpace-stream/outpace-engine/archive/refs/tags/v1.4.0.tar.gz"
     );
     assert_eq!(
         expand(&section["linux_x64_url"], &section),
-        "https://github.com/outpace-stream/outpace-engine/releases/download/v1.3.0/outpace-1.3.0-x86_64-unknown-linux-musl.tar.gz"
+        "https://github.com/outpace-stream/outpace-engine/releases/download/v1.4.0/outpace-1.4.0-x86_64-unknown-linux-musl.tar.gz"
     );
 }
 

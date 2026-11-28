@@ -1,8 +1,8 @@
-# Engine Notes (Outpace v1.3.0 & Player Dependencies)
+# Engine Notes (Outpace v1.4.0 & Player Dependencies)
 
 This document records the verified contracts, CLI behavior, environment variables, HTTP endpoints, pinned release assets, and licensing facts for the upstream components Swarmplay integrates with.
 
-All engine details below are verified directly against `outpace-stream/outpace-engine` tag `v1.3.0` (`README.md`, `docs/native-api.md`, `docs/configuration.md`, `docs/protocol/compat-matrix.md`, `docs/private-peer-mode.md`, `crates/ace-engine/src/cli.rs`, `crates/ace-engine/src/transport_url.rs`, wiki pages `Playing-Streams`, `Configuration`, `Environment-Variables`, `Command-Line`, `HLS-Output`, `Seeding-and-Peers`, and Release `v1.3.0` `SHA256SUMS`).
+Engine details below were verified directly against `outpace-stream/outpace-engine` tag `v1.3.0`; the `v1.4.0` update was reviewed against its release notes and re-checked with the contract tests (section 7). Sources for the `v1.3.0` verification (`README.md`, `docs/native-api.md`, `docs/configuration.md`, `docs/protocol/compat-matrix.md`, `docs/private-peer-mode.md`, `crates/ace-engine/src/cli.rs`, `crates/ace-engine/src/transport_url.rs`, wiki pages `Playing-Streams`, `Configuration`, `Environment-Variables`, `Command-Line`, `HLS-Output`, `Seeding-and-Peers`, and Release `v1.3.0` `SHA256SUMS`).
 
 > [!NOTE]
 > Examples in this document use the synthetic placeholder identifier `0123456789abcdef0123456789abcdef01234567`.
@@ -11,18 +11,18 @@ All engine details below are verified directly against `outpace-stream/outpace-e
 
 ### Outpace Engine (`outpace-stream/outpace-engine`, bundled)
 
-- **Version**: `v1.3.0` (published `2026-11-26`)
+- **Version**: `v1.4.0` (published `2026-11-28`; changes since `v1.3.0` that matter to Swarmplay are in section 7)
 - **License**: `AGPL-3.0-or-later`
-- **Source archive**: `https://github.com/outpace-stream/outpace-engine/archive/refs/tags/v1.3.0.tar.gz` (`SHA-256`: `49deee69b299ae9719c527195a6ede104f0220ac37bb7650aa565113f06aa133`)
-- **Windows x64 static-CRT build**: Upstream's official `outpace-1.3.0-x86_64-pc-windows-msvc.zip` binary imports `VCRUNTIME140.dll`, which causes startup failure on clean Windows 10/11 installations and Windows Sandbox without Visual C++ Redistributable. Rather than bundling proprietary Microsoft redistributables, Swarmplay compiles **unmodified** `v1.3.0` sources (`source_sha256`-verified) using upstream's release command (`cargo build --locked --profile dist -p ace-engine --bin outpace --target x86_64-pc-windows-msvc`) with `RUSTFLAGS="-C target-feature=+crt-static"` via `scripts/build-outpace-windows.ps1` (cached in `build/outpace-cache`). Linux continues using the official `x86_64-unknown-linux-musl` binary. Once upstream releases a Windows binary without `VCRUNTIME*`/`MSVCP*` imports (monitored weekly by `.github/workflows/check-latest-outpace.yml`), Swarmplay will revert to the official Windows release asset.
+- **Source archive**: `https://github.com/outpace-stream/outpace-engine/archive/refs/tags/v1.4.0.tar.gz` (`SHA-256`: `6ca0de268ccc6012ae3bc3786077cfa3eb82588f27fc3d5da4e468b74e777ed1`)
+- **Windows x64 static-CRT build**: Upstream's official `outpace-1.4.0-x86_64-pc-windows-msvc.zip` binary (as `1.3.0` before it) imports `VCRUNTIME140.dll`, which causes startup failure on clean Windows 10/11 installations and Windows Sandbox without Visual C++ Redistributable. Rather than bundling proprietary Microsoft redistributables, Swarmplay compiles **unmodified** `v1.4.0` sources (`source_sha256`-verified) using upstream's release command (`cargo build --locked --profile dist -p ace-engine --bin outpace --target x86_64-pc-windows-msvc`) with `RUSTFLAGS="-C target-feature=+crt-static"` via `scripts/build-outpace-windows.ps1` (cached in `build/outpace-cache`). Linux continues using the official `x86_64-unknown-linux-musl` binary. Once upstream releases a Windows binary without `VCRUNTIME*`/`MSVCP*` imports (monitored weekly by `.github/workflows/check-latest-outpace.yml`), Swarmplay will revert to the official Windows release asset.
 
 | Platform | Asset | URL | SHA-256 |
 | --- | --- | --- | --- |
-| Windows x64 (source build) | Built from `v1.3.0.tar.gz` (`+crt-static`) | `https://github.com/outpace-stream/outpace-engine/archive/refs/tags/v1.3.0.tar.gz` | `49deee69b299ae9719c527195a6ede104f0220ac37bb7650aa565113f06aa133` |
-| Windows x64 (upstream archive, currently imports `VCRUNTIME140.dll`) | `outpace-1.3.0-x86_64-pc-windows-msvc.zip` | `https://github.com/outpace-stream/outpace-engine/releases/download/v1.3.0/outpace-1.3.0-x86_64-pc-windows-msvc.zip` | `e8ca0d7931149bb4412fad5efc65decc81f46b31d030c85a222012068a4f5a4a` |
-| Linux x86_64 (musl) | `outpace-1.3.0-x86_64-unknown-linux-musl.tar.gz` | `https://github.com/outpace-stream/outpace-engine/releases/download/v1.3.0/outpace-1.3.0-x86_64-unknown-linux-musl.tar.gz` | `6c3fd3015e27c7adc4c3a50bd741e26d7999405ae4f07487989a0ca629af3c0b` |
+| Windows x64 (source build) | Built from `v1.4.0.tar.gz` (`+crt-static`) | `https://github.com/outpace-stream/outpace-engine/archive/refs/tags/v1.4.0.tar.gz` | `6ca0de268ccc6012ae3bc3786077cfa3eb82588f27fc3d5da4e468b74e777ed1` |
+| Windows x64 (upstream archive, currently imports `VCRUNTIME140.dll`) | `outpace-1.4.0-x86_64-pc-windows-msvc.zip` | `https://github.com/outpace-stream/outpace-engine/releases/download/v1.4.0/outpace-1.4.0-x86_64-pc-windows-msvc.zip` | `c6533193a2b9be65f937c211498954e5ec4431be3fd134e0fd53c168f24dc9e3` |
+| Linux x86_64 (musl) | `outpace-1.4.0-x86_64-unknown-linux-musl.tar.gz` | `https://github.com/outpace-stream/outpace-engine/releases/download/v1.4.0/outpace-1.4.0-x86_64-unknown-linux-musl.tar.gz` | `1feae5417a6af6f51aa1e6777b67ff6f68054bc324c5181f92d2748d8c4613ab` |
 
-Future compatibility note: upstream also publishes `aarch64-apple-darwin`, `x86_64-apple-darwin`, `aarch64-pc-windows-msvc`, and `aarch64-unknown-linux-musl` archives for `v1.3.0`.
+Future compatibility note: upstream also publishes `aarch64-apple-darwin`, `x86_64-apple-darwin`, `aarch64-pc-windows-msvc`, and `aarch64-unknown-linux-musl` archives for `v1.4.0`.
 
 ### mpv Windows Portable Build (`shinchiro/mpv-winbuild-cmake`, NOT bundled)
 
@@ -62,7 +62,7 @@ Future compatibility note: upstream also publishes `aarch64-apple-darwin`, `x86_
 - `outpace healthcheck [--addr IP:PORT] [--timeout SECONDS]`:
   - Probes `GET /healthz` and exits `0` on success or `1` on failure.
 - `outpace --version` / `outpace --help`:
-  - Prints version string (e.g. `outpace 1.3.0`) or usage help.
+  - Prints version string (e.g. `outpace 1.4.0`) or usage help.
 - `outpace service` (Windows-only):
   - Not used by Swarmplay; Swarmplay runs `outpace serve` as a supervised child process so nothing stays running in the background after playback ends.
 
@@ -231,7 +231,7 @@ Note that `format=json` on `/ace/getstream` often returns HTTP `200` with `{"res
 
 ## 5. Input-to-API Route Mapping & Safety Policy
 
-Swarmplay follows an **omnivorous input policy**: the launcher validates untrusted input strictly for **safety** (bounded length, no control characters / NUL bytes / embedded newlines / whitespace injection, permitted scheme, never passed through a shell, all URLs/args constructed programmatically), and delegates protocol-level playability decisions to Outpace `v1.3.0`. If Outpace rejects a selector, Swarmplay surfaces a clear error message.
+Swarmplay follows an **omnivorous input policy**: the launcher validates untrusted input strictly for **safety** (bounded length, no control characters / NUL bytes / embedded newlines / whitespace injection, permitted scheme, never passed through a shell, all URLs/args constructed programmatically), and delegates protocol-level playability decisions to the pinned Outpace. If Outpace rejects a selector, Swarmplay surfaces a clear error message.
 
 | Input Form | Safety Check in Launcher | Mapped Outpace API Playback URL | Status Endpoint for Lua Overlay |
 | --- | --- | --- | --- |
@@ -274,3 +274,16 @@ Verified directly in `outpace-stream/outpace-engine` `v1.3.0` (`crates/ace-engin
    - Sequence in `outpace.log`: after `upstream pool stale — no live progress for 12s`, the engine reconnects again and again to the same peer whose live window is frozen, so the live head never advances and playback stalls.
    - The node reported `externally reachable: no`, so enabling inbound mode (`OUTPACE_ENABLE_INBOUND=1`) would not add inbound peers. Swarmplay keeps the `OUTPACE_ENABLE_INBOUND=0` default.
    - Swarmplay cannot fix peer selection from the launcher; its role is limited to keeping the window open, showing the wait time and peer count, and retrying (section 3). The issue is being reported upstream by the maintainer; this note intentionally contains no peer addresses or stream identifiers.
+
+---
+
+## 7. Outpace `v1.4.0` Changes Relevant to Swarmplay
+
+Reviewed from the `v1.4.0` release notes (upstream PR numbers in parentheses); the API contract was re-checked with Swarmplay's contract tests against the real `v1.4.0` binary.
+
+- **Live head needs a second peer (#565)**: once playback has started, one peer can no longer move the live position, and a timed-out piece is retried on another peer. This targets the stale-window stalls in section 6 (items 3 and 4); whether it removes them on sparse public swarms is still to be confirmed with `--debug` logs.
+- **Peers sending bad pieces are avoided for 120 s (#564)** and **the startup buffer waits for delivered media (#549)**.
+- **Last-known-good descriptors (#563)**: a live id resolved before can start while the catalog is unreachable. On Windows the saved descriptors live in memory only (lost when the engine stops), so this rarely helps Swarmplay's on-demand engine on Windows. New variable `OUTPACE_DESCRIPTOR_FALLBACK_ENTRIES` (default `64`); Swarmplay keeps the default.
+- **`client_list` on `/streams` and `/streams/{network}/{id}/status` (#551)**: viewer addresses with their start time. With Swarmplay the only viewer is the local `mpv` (`127.0.0.1`), and the engine binds to loopback only (`OUTPACE_BIND`), so no other address is exposed. The status parser ignores the field.
+- **`stat_url` starts a TS session on the first read (#558)** and `preferred_audio_language` on compat routes (#555): not used by Swarmplay.
+- The official Windows archive still imports `VCRUNTIME140.dll`, so the static-CRT source build (section 1) stays.
