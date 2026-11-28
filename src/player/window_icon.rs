@@ -4,8 +4,13 @@
 //! The launcher waits for mpv anyway, so a small watcher thread finds mpv's top-level window
 //! and sends it `WM_SETICON` with the icon embedded in `swarmplay.exe` (resource ID 1, see
 //! `build.rs`), sized for the window's DPI. It keeps checking until mpv exits, so a window that
-//! mpv recreates (or an icon it resets) gets the Swarmplay icon again. The icons belong to the
-//! launcher process, which outlives the mpv window it waits for.
+//! mpv recreates (or an icon it resets) gets the Swarmplay icon again.
+//!
+//! Icon lifetime rule: the messages are sent with a timeout, and the target may still process a
+//! message after the sender gave up, so the window might reference an icon even when the send
+//! reported failure. Therefore no icon is destroyed while the watcher runs. Icons are cached per
+//! DPI (normally one or two entries) and all of them are destroyed together when the watcher ends,
+//! which is after mpv has exited and its window is gone.
 //!
 //! Other platforms take the icon from the `.desktop` entry, so the guard does nothing there.
 
@@ -38,6 +43,11 @@ impl StopSignal {
             *stopped = true;
         }
         self.wake.notify_all();
+    }
+
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn is_stopped(&self) -> bool {
+        self.stopped.lock().map_or(true, |stopped| *stopped)
     }
 
     /// Waits up to `timeout`; returns `true` once stopped.
@@ -92,9 +102,10 @@ impl Drop for WindowIconGuard {
 #[cfg(windows)]
 fn watch(pid: u32, stop: &StopSignal) {
     let started = Instant::now();
-    let mut icons = imp::Icons::default();
+    // Dropped (and the icons destroyed) only when the watcher returns.
+    let mut icons = imp::IconCache::default();
     loop {
-        imp::apply(pid, &mut icons);
+        imp::apply(pid, &mut icons, stop);
         let interval = if started.elapsed() < FAST_PHASE {
             FAST_POLL
         } else {
@@ -117,27 +128,44 @@ mod imp {
         SM_CXICON, SM_CXSMICON, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_GETICON, WM_SETICON,
     };
 
+    use super::StopSignal;
     use crate::player::single_window::find_main_window;
 
     /// Resource ID of the application icon group in `swarmplay.exe` (see `build.rs`).
     const APP_ICON_ID: usize = 1;
-    const SEND_TIMEOUT_MS: u32 = 500;
+    /// Per-message wait. A healthy window answers these trivial messages within a millisecond or
+    /// two; waiting longer only stalls the watcher (and so launcher shutdown) on a busy window.
+    /// The next poll retries anyway, and `SMTO_ABORTIFHUNG` already skips windows that stopped
+    /// pumping messages.
+    const SEND_TIMEOUT_MS: u32 = 150;
 
-    /// Icons loaded for one DPI; destroyed when replaced or when the watcher ends.
-    pub struct Icons {
+    /// What to do with a window after querying its current icons.
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum IconAction {
+        /// Nothing to do: the window shows our icons, or a query failed (retry next poll).
+        Skip,
+        /// Send `WM_SETICON` for both sizes.
+        Set,
+    }
+
+    /// Decides from the `WM_GETICON` results (`None` = timed out or failed) and our handles.
+    pub fn decide(
+        current_big: Option<isize>,
+        current_small: Option<isize>,
+        ours_big: isize,
+        ours_small: isize,
+    ) -> IconAction {
+        match (current_big, current_small) {
+            (Some(big), Some(small)) if big != ours_big || small != ours_small => IconAction::Set,
+            _ => IconAction::Skip,
+        }
+    }
+
+    /// Icons loaded for one DPI.
+    struct Icons {
         dpi: u32,
         big: HICON,
         small: HICON,
-    }
-
-    impl Default for Icons {
-        fn default() -> Self {
-            Self {
-                dpi: 0,
-                big: std::ptr::null_mut(),
-                small: std::ptr::null_mut(),
-            }
-        }
     }
 
     impl Drop for Icons {
@@ -147,9 +175,54 @@ mod imp {
         }
     }
 
+    /// Icons for every DPI seen so far. Entries are never removed before the watcher ends, since
+    /// a window may still reference them (see the module docs).
+    pub struct IconCache {
+        entries: Vec<Icons>,
+        /// Creates an owned icon of the given pixel size; replaced in tests, because the unit
+        /// test executable does not embed the application icon resource.
+        loader: fn(i32) -> HICON,
+    }
+
+    impl Default for IconCache {
+        fn default() -> Self {
+            Self {
+                entries: Vec::new(),
+                loader: load_icon,
+            }
+        }
+    }
+
+    impl IconCache {
+        /// Returns the index of the icons for `dpi`, loading them on first use.
+        fn get_or_load(&mut self, dpi: u32) -> Option<usize> {
+            if let Some(index) = self.entries.iter().position(|icons| icons.dpi == dpi) {
+                return Some(index);
+            }
+            // Safety: system metric queries for a DPI value.
+            let (big, small) = unsafe {
+                (
+                    GetSystemMetricsForDpi(SM_CXICON, dpi),
+                    GetSystemMetricsForDpi(SM_CXSMICON, dpi),
+                )
+            };
+            // `Icons` owns the handles from here on, also when only one of them loaded.
+            let icons = Icons {
+                dpi,
+                big: (self.loader)(big),
+                small: (self.loader)(small),
+            };
+            if icons.big.is_null() || icons.small.is_null() {
+                return None;
+            }
+            self.entries.push(icons);
+            Some(self.entries.len() - 1)
+        }
+    }
+
     fn destroy(icon: HICON) {
         if !icon.is_null() {
-            // Safety: `icon` was created by LoadImageW without LR_SHARED and is owned here.
+            // Safety: `icon` was created by LoadImageW without LR_SHARED and is owned by `Icons`.
             unsafe { DestroyIcon(icon) };
         }
     }
@@ -188,8 +261,9 @@ mod imp {
         (ok != 0).then_some(result as isize)
     }
 
-    /// Sets the Swarmplay icons on mpv's main window unless it already shows them.
-    pub fn apply(pid: u32, icons: &mut Icons) {
+    /// Sets the Swarmplay icons on mpv's main window unless it already shows them. Checks the
+    /// stop signal between messages so shutdown waits for at most one send.
+    pub fn apply(pid: u32, cache: &mut IconCache, stop: &StopSignal) {
         let Some(hwnd) = find_main_window(pid) else {
             return;
         };
@@ -198,41 +272,160 @@ mod imp {
             0 => 96,
             dpi => dpi,
         };
-        if dpi != icons.dpi || icons.big.is_null() {
-            // Safety: system metric queries for a DPI value.
-            let (big, small) = unsafe {
-                (
-                    GetSystemMetricsForDpi(SM_CXICON, dpi),
-                    GetSystemMetricsForDpi(SM_CXSMICON, dpi),
-                )
-            };
-            let loaded = Icons {
-                dpi,
-                big: load_icon(big),
-                small: load_icon(small),
-            };
-            if loaded.big.is_null() || loaded.small.is_null() {
-                return;
-            }
-            // The previous icons are destroyed only after the window gets the new ones below.
-            let previous = std::mem::replace(icons, loaded);
-            set_icons(hwnd, icons);
-            drop(previous);
+        let Some(index) = cache.get_or_load(dpi) else {
+            return;
+        };
+        let icons = &cache.entries[index];
+        let big = send(hwnd, WM_GETICON, ICON_BIG as WPARAM, 0);
+        if stop.is_stopped() {
             return;
         }
-        if send(hwnd, WM_GETICON, ICON_BIG as WPARAM, 0) != Some(icons.big as isize) {
-            set_icons(hwnd, icons);
+        let small = send(hwnd, WM_GETICON, ICON_SMALL as WPARAM, 0);
+        if stop.is_stopped() {
+            return;
+        }
+        if decide(big, small, icons.big as isize, icons.small as isize) == IconAction::Set {
+            set_icons(hwnd, icons, stop);
         }
     }
 
-    fn set_icons(hwnd: HWND, icons: &Icons) {
+    fn set_icons(hwnd: HWND, icons: &Icons, stop: &StopSignal) {
         send(hwnd, WM_SETICON, ICON_BIG as WPARAM, icons.big as LPARAM);
+        if stop.is_stopped() {
+            return;
+        }
         send(
             hwnd,
             WM_SETICON,
             ICON_SMALL as WPARAM,
             icons.small as LPARAM,
         );
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use windows_sys::Win32::Foundation::HINSTANCE;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            CopyIcon, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
+            GetMessageW, IDI_APPLICATION, LoadIconW, MSG, PostMessageW, PostQuitMessage,
+            RegisterClassW, WM_CLOSE, WM_DESTROY, WNDCLASSW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+        };
+
+        #[test]
+        fn decide_skips_failed_queries_and_matching_icons() {
+            assert_eq!(decide(Some(1), Some(2), 1, 2), IconAction::Skip);
+            assert_eq!(decide(None, Some(2), 1, 2), IconAction::Skip);
+            assert_eq!(decide(Some(1), None, 1, 2), IconAction::Skip);
+            assert_eq!(decide(None, None, 1, 2), IconAction::Skip);
+            // A failed query wins over a visible mismatch in the other size.
+            assert_eq!(decide(Some(9), None, 1, 2), IconAction::Skip);
+        }
+
+        #[test]
+        fn decide_sets_when_either_size_differs() {
+            assert_eq!(decide(Some(0), Some(0), 1, 2), IconAction::Set);
+            assert_eq!(decide(Some(9), Some(2), 1, 2), IconAction::Set);
+            assert_eq!(decide(Some(1), Some(9), 1, 2), IconAction::Set);
+        }
+
+        unsafe extern "system" fn test_proc(
+            hwnd: HWND,
+            msg: u32,
+            wparam: WPARAM,
+            lparam: LPARAM,
+        ) -> isize {
+            if msg == WM_CLOSE {
+                // Safety: `hwnd` is this window, destroyed on its own thread.
+                unsafe { DestroyWindow(hwnd) };
+                return 0;
+            }
+            if msg == WM_DESTROY {
+                // Safety: ends this thread's message loop.
+                unsafe { PostQuitMessage(0) };
+                return 0;
+            }
+            // Safety: default processing for messages this window does not handle.
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+
+        /// An owned (destroyable) copy of a stock icon, standing in for the embedded resource.
+        fn copy_stock_icon(_size: i32) -> HICON {
+            // Safety: LoadIconW returns a shared stock icon; CopyIcon makes an owned copy.
+            unsafe { CopyIcon(LoadIconW(std::ptr::null_mut(), IDI_APPLICATION)) }
+        }
+
+        /// Creates a visible top-level window on its own thread; returns its handle (as usize,
+        /// to cross threads) and the thread to join after closing it.
+        fn spawn_window() -> (usize, std::thread::JoinHandle<()>) {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let thread = std::thread::spawn(move || {
+                let class: Vec<u16> = "SwarmplayIconTest\0".encode_utf16().collect();
+                // Safety: standard class registration and window creation with valid, NUL
+                // terminated strings; the message loop runs on the creating thread.
+                unsafe {
+                    let module = GetModuleHandleW(std::ptr::null()) as HINSTANCE;
+                    let mut wc: WNDCLASSW = std::mem::zeroed();
+                    wc.lpfnWndProc = Some(test_proc);
+                    wc.hInstance = module;
+                    wc.lpszClassName = class.as_ptr();
+                    RegisterClassW(&wc);
+                    let hwnd = CreateWindowExW(
+                        0,
+                        class.as_ptr(),
+                        class.as_ptr(),
+                        WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                        0,
+                        0,
+                        200,
+                        100,
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                        module,
+                        std::ptr::null(),
+                    );
+                    tx.send(hwnd as usize).unwrap();
+                    let mut msg: MSG = std::mem::zeroed();
+                    while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+                        DispatchMessageW(&msg);
+                    }
+                }
+            });
+            (rx.recv().unwrap(), thread)
+        }
+
+        #[test]
+        fn apply_sets_both_icons_on_a_real_window_and_keeps_them_alive() {
+            let (hwnd, thread) = spawn_window();
+            let hwnd = hwnd as HWND;
+            assert!(!hwnd.is_null());
+
+            let stop = StopSignal::default();
+            let mut cache = IconCache {
+                entries: Vec::new(),
+                loader: copy_stock_icon,
+            };
+            apply(std::process::id(), &mut cache, &stop);
+
+            let icons = &cache.entries[0];
+            assert!(!icons.big.is_null() && !icons.small.is_null());
+            assert_eq!(
+                send(hwnd, WM_GETICON, ICON_BIG as WPARAM, 0),
+                Some(icons.big as isize)
+            );
+            assert_eq!(
+                send(hwnd, WM_GETICON, ICON_SMALL as WPARAM, 0),
+                Some(icons.small as isize)
+            );
+
+            // A second pass finds the icons in place and keeps the same cache entry.
+            apply(std::process::id(), &mut cache, &stop);
+            assert_eq!(cache.entries.len(), 1);
+
+            // Safety: closes the test window created above.
+            unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) };
+            thread.join().unwrap();
+        }
     }
 }
 
