@@ -7,6 +7,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+pub mod audio_state;
 #[cfg(all(unix, not(target_os = "macos")))]
 pub mod flatpak;
 #[cfg(all(unix, not(target_os = "macos")))]
