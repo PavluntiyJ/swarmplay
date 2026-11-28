@@ -49,6 +49,6 @@ Items below track pre-release Windows and Linux verification before `v0.1.0` and
 Deferred by the maintainer on 2026-11-27; none of these blocks the first release.
 
 - ~~**Windows portable first run**: show download progress for the ~35 MB `mpv` archive (native progress dialog) and take a lock so two simultaneous first starts do not download twice (audit F-16)~~ (done: Task Dialog with progress bar and Cancel in `src/progress_window.rs`; `mpv.install.lock` makes a second start wait and reuse the result).
-- **Smaller fixes**: window icon `WM_SETICON` timeout/DPI handling, Lua timer/retry details, `SUN_LEN` guard (F-54, F-56, F-58).
+- **Smaller fixes**: window icon `WM_SETICON` timeout/DPI handling, Lua timer/retry details (F-54, F-56), ~~`SUN_LEN` guard (F-58)~~ (done: `src/socket_dir.rs` keeps socket paths within `sun_path`; a long data directory falls back to `$XDG_RUNTIME_DIR/swarmplay`, then `/tmp/swarmplay-<uid>`).
 - **Test reliability**: the engine startup-timeout test, offline/isolated diagnose tests, Windows window-icon and single-window edge cases, and Flatpak end-to-end tests in CI (F-48, F-49, F-62).
 - **ADR 0002 measurement**: startup prebuffer `30000` vs `10000` ms on cold and warm starts.
