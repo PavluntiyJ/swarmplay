@@ -216,6 +216,19 @@ local stall_timer = nil
 local waiting_since = nil
 -- Bumped on every stream switch so late HTTP callbacks for the previous stream are ignored.
 local generation = 0
+-- Timers and handles shared by the lifecycle helpers below (assigned where they are defined).
+local notice_timer = nil
+local stop_stall_timer
+local cancel_bridge_requests
+
+-- `kill()` is safe on a timer that already fired or was killed. Returns nil so callers can
+-- write `timer = kill_timer(timer)`.
+local function kill_timer(timer)
+    if timer then
+        timer:kill()
+    end
+    return nil
+end
 
 local function waiting_seconds()
     local since = waiting_since or reconnect_started or mp.get_time()
@@ -292,10 +305,7 @@ local function show_status(text, is_error)
 end
 
 local function stop_polling()
-    if poll_timer then
-        poll_timer:kill()
-        poll_timer = nil
-    end
+    poll_timer = kill_timer(poll_timer)
 end
 
 local function schedule_polling(interval_secs)
@@ -337,8 +347,12 @@ local function split_http_response(stdout)
     return body or "", tonumber(code_str)
 end
 
+-- Handles of running curl commands, aborted when the stream changes or the window closes.
+local curl_inflight = {}
+
 local function run_curl_async(url, callback)
-    mp.command_native_async({
+    local handle
+    handle = mp.command_native_async({
         name = "subprocess",
         args = {
             "curl",
@@ -357,7 +371,15 @@ local function run_curl_async(url, callback)
         playback_only = false,
         capture_stdout = true,
         capture_stderr = true,
-    }, callback)
+    }, function(success, result, err)
+        if handle then
+            curl_inflight[handle] = nil
+        end
+        callback(success, result, err)
+    end)
+    if handle then
+        curl_inflight[handle] = true
+    end
 end
 
 -- Status relay (src/player/status_relay.rs): the launcher that started this window answers
@@ -375,6 +397,8 @@ local relay_wait_until = mp.get_time() + RELAY_WAIT_SECS
 local relay_failures = 0
 local relay_next_id = 0
 local relay_pending = {}
+-- Timers that retry a request while the launcher relay is still connecting (set of timers).
+local relay_wait_timers = {}
 
 local function relay_ready()
     return relay_failures < RELAY_MAX_FAILURES and mp.get_property_native(RELAY_PROPERTY) == true
@@ -386,7 +410,7 @@ mp.register_script_message("swarmplay-status-reply", function(id, code, body)
         return
     end
     relay_pending[id] = nil
-    pending.timer:kill()
+    kill_timer(pending.timer)
     relay_failures = 0
     local http_code = tonumber(code)
     if not http_code or http_code == 0 then
@@ -420,9 +444,12 @@ local function http_get_async(url, callback)
         return
     end
     if RELAY_EXPECTED and relay_failures == 0 and mp.get_time() < relay_wait_until then
-        mp.add_timeout(RELAY_WAIT_STEP_SECS, function()
+        local wait_timer
+        wait_timer = mp.add_timeout(RELAY_WAIT_STEP_SECS, function()
+            relay_wait_timers[wait_timer] = nil
             http_get_async(url, callback)
         end)
+        relay_wait_timers[wait_timer] = true
         return
     end
     run_curl_async(url, function(success, result, _err)
@@ -437,6 +464,24 @@ local function http_get_async(url, callback)
         end
         callback(http_code, body or "")
     end)
+end
+
+-- Drops every pending engine request of the current stream: their timers are killed, late
+-- relay replies find no entry, and running curl commands are aborted. Callbacks are not
+-- called; callers that track an in-flight request reset it themselves.
+local function cancel_stream_requests()
+    for _, pending in pairs(relay_pending) do
+        kill_timer(pending.timer)
+    end
+    relay_pending = {}
+    for timer in pairs(relay_wait_timers) do
+        timer:kill()
+    end
+    relay_wait_timers = {}
+    for handle in pairs(curl_inflight) do
+        mp.abort_async_command(handle)
+    end
+    curl_inflight = {}
 end
 
 local function trigger_reopen(reason, force_now)
@@ -462,6 +507,7 @@ local function give_up(message)
     end
     state = "failed"
     stop_polling()
+    stop_stall_timer()
     mp.msg.warn("[reconnect] gave up; showing retry prompt: " .. tostring(message))
     show_status(message .. "\n" .. tr("retry_hint"), true)
 
@@ -497,12 +543,15 @@ local function give_up(message)
 end
 
 function manual_retry()
-    if shutting_down then
+    -- The bindings only exist in the failed state; ignore a stray late key event.
+    if shutting_down or state ~= "failed" then
         return
     end
     remove_retry_bindings()
     state = "reconnecting"
     reconnect_started = mp.get_time()
+    -- Count the visible wait from this attempt, not from the earlier one that gave up.
+    waiting_since = nil
     last_reopen_at = 0
     saw_active_status = false
     show_status(peers_line(tr("reconnecting"), last_known_peers), false)
@@ -520,7 +569,7 @@ local function enter_reconnecting(reason, reopen_immediately)
         reconnect_started = mp.get_time()
         -- Keep counting from the start of a stall so the visible wait time never jumps back.
         waiting_since = stall_started or waiting_since or reconnect_started
-        stall_started = nil
+        stop_stall_timer()
         schedule_polling(POLL_INTERVAL_SECS)
         mp.msg.info(string.format("[reconnect] %s (peers=%d)", reason, last_known_peers))
     end
@@ -722,7 +771,10 @@ function poll_status()
     poll_in_flight = true
     local poll_generation = generation
     http_get_async(opts.status_url, function(http_code, body)
-        poll_in_flight = false
+        -- A late answer for a previous stream must not clear the new stream's in-flight flag.
+        if poll_generation == generation then
+            poll_in_flight = false
+        end
         if shutting_down or state == "failed" or poll_generation ~= generation then
             return
         end
@@ -868,11 +920,8 @@ local function on_end_file(event)
     end
 end
 
-local function stop_stall_timer()
-    if stall_timer then
-        stall_timer:kill()
-        stall_timer = nil
-    end
+function stop_stall_timer()
+    stall_timer = kill_timer(stall_timer)
     stall_started = nil
 end
 
@@ -903,7 +952,7 @@ end
 
 local function on_paused_for_cache(_name, buffering)
     local now_buffering = buffering == true
-    if now_buffering and not last_paused_for_cache and state == "playing" then
+    if now_buffering and not last_paused_for_cache and state == "playing" and not shutting_down then
         rebuffer_count = rebuffer_count + 1
         stall_started = mp.get_time()
         if not stall_timer then
@@ -944,12 +993,14 @@ end
 
 local function cleanup()
     shutting_down = true
+    generation = generation + 1
+    poll_in_flight = false
     stop_polling()
     stop_stall_timer()
-    if stats_timer then
-        stats_timer:kill()
-        stats_timer = nil
-    end
+    stats_timer = kill_timer(stats_timer)
+    notice_timer = kill_timer(notice_timer)
+    cancel_stream_requests()
+    cancel_bridge_requests()
     remove_retry_bindings()
     clear_overlay()
 end
@@ -968,7 +1019,6 @@ end
 -- single-window handoff).
 -- ---------------------------------------------------------------------------------------
 local MAX_LINK_LEN = 4096
-local notice_timer = nil
 local link_state = nil
 
 
@@ -990,10 +1040,10 @@ end
 -- Shows a short message (centered while waiting for a link, top-left otherwise), then restores
 -- the idle hint or clears it. Status polls redraw their own text while connecting.
 local function show_notice(text, is_error, secs)
-    if notice_timer then
-        notice_timer:kill()
-        notice_timer = nil
+    if shutting_down then
+        return
     end
+    notice_timer = kill_timer(notice_timer)
     if state == "idle" then
         show_center(text, is_error)
     else
@@ -1003,6 +1053,9 @@ local function show_notice(text, is_error, secs)
     end
     notice_timer = mp.add_timeout(secs or 6, function()
         notice_timer = nil
+        if shutting_down then
+            return
+        end
         if state == "idle" then
             show_idle_hint()
         elseif state == "playing" then
@@ -1035,9 +1088,16 @@ mp.register_script_message("swarmplay-launcher-reply", function(id, ok, out)
         return
     end
     bridge_pending[id] = nil
-    pending.timer:kill()
+    kill_timer(pending.timer)
     pending.callback(ok == "1", (out or ""):gsub("\r", ""):gsub("%s+$", ""))
 end)
+
+cancel_bridge_requests = function()
+    for _, pending in pairs(bridge_pending) do
+        kill_timer(pending.timer)
+    end
+    bridge_pending = {}
+end
 
 -- Requests wait until the launcher has connected (it sets this property), so none is lost.
 local bridge_ready = false
@@ -1105,6 +1165,9 @@ local function run_launcher(args, callback)
         capture_stdout = true,
         capture_stderr = true,
     }, function(success, result, _err)
+        if shutting_down then
+            return
+        end
         local out = ((result and result.stdout) or ""):gsub("\r", ""):gsub("%s+$", "")
         callback(success and result ~= nil and result.status == 0, out)
     end)
@@ -1147,7 +1210,11 @@ local function submit_link(raw, resume_url)
         return
     end
     show_notice(tr("opening"), false, 15)
+    local submit_generation = generation
     run_launcher({ "--check-link", link }, function(ok, out)
+        if shutting_down then
+            return
+        end
         if ok then
             mp.msg.info("[link] valid link received; opening it through the launcher")
             start_launcher_detached({ link })
@@ -1159,6 +1226,10 @@ local function submit_link(raw, resume_url)
         end
         -- The reason never contains the text itself (only what is wrong with it).
         mp.msg.info("[link] rejected pasted or dropped text: " .. reason)
+        if submit_generation ~= generation then
+            -- Another stream was opened meanwhile: do not show a stale notice or replace it.
+            return
+        end
         show_notice(string.format(tr("link_invalid"), reason), true, 8)
         if resume_url and resume_url ~= "" then
             mp.commandv("loadfile", resume_url, "replace")
@@ -1191,6 +1262,9 @@ local function read_clipboard_with_tools(callback, index)
         capture_stderr = true,
         capture_size = CLIPBOARD_MAX_BYTES,
     }, function(success, result, _err)
+        if shutting_down then
+            return
+        end
         local text = success and result and result.status == 0 and result.stdout or nil
         if text and text ~= "" then
             callback(text)
@@ -1345,6 +1419,7 @@ local function on_switch(stream_url, status_url, reopen_url, health_url, api_mod
         return
     end
     generation = generation + 1
+    cancel_stream_requests()
     mp.msg.info("[switch] replacing stream in the existing window")
     opts.status_url = status_url or ""
     opts.reopen_url = reopen_url or ""
@@ -1355,10 +1430,7 @@ local function on_switch(stream_url, status_url, reopen_url, health_url, api_mod
 
     stop_stall_timer()
     remove_retry_bindings()
-    if notice_timer then
-        notice_timer:kill()
-        notice_timer = nil
-    end
+    notice_timer = kill_timer(notice_timer)
     state = "connecting"
     start_time = mp.get_time()
     reconnect_started = nil
