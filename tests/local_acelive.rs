@@ -360,3 +360,57 @@ fn dropped_acelive_file_plays_in_waiting_window_and_cleans_up_on_switch() {
         h.diagnostics()
     );
 }
+
+#[test]
+fn cold_start_acelive_stops_isolated_engine_when_window_switches_away() {
+    let Some(mpv_bin) = find_mpv() else { return };
+    let mut h = Harness::new("local-acelive-cold-switch", false, mpv_bin);
+
+    let acelive_path = h.root.join("Cold Start.acelive");
+    fs::write(&acelive_path, b"d8:announce19:http://127.0.0.1/ae").expect("write .acelive file");
+
+    // Cold start: this launcher owns the window and blocks until it closes.
+    let cold_launcher = h.launch(&acelive_path.to_string_lossy());
+    assert!(
+        h.wait_for_request("GET /ace/r/1/2", Duration::from_secs(30)),
+        "cold-start .acelive did not play\n{}",
+        h.diagnostics()
+    );
+    let isolated_dir = single_isolated_dir(&h);
+    let isolated_pid: u32 = fs::read_to_string(isolated_dir.join("isolated.pid"))
+        .expect("read isolated.pid")
+        .trim()
+        .parse()
+        .expect("parse isolated.pid");
+    assert!(process_alive(isolated_pid));
+
+    // Switch the window to a normal stream link; the cold-start launcher must stop its engine
+    // while it keeps owning the (still open) window.
+    let switch_launcher = h.launch(&format!("acestream://{ID}"));
+    let status = h.wait_exit(switch_launcher, Duration::from_secs(30));
+    assert!(
+        matches!(status, Some(s) if s.success()),
+        "switch launcher should hand off and exit successfully, got {status:?}\n{}",
+        h.diagnostics()
+    );
+    assert!(
+        h.wait_for_request(&format!("GET /streams/ace/{ID}"), Duration::from_secs(15)),
+        "window did not switch to normal stream\n{}",
+        h.diagnostics()
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while process_alive(isolated_pid) && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(100));
+    }
+    assert!(
+        !process_alive(isolated_pid),
+        "isolated engine (pid {isolated_pid}) kept running after the cold-start window switched away\n{}",
+        h.diagnostics()
+    );
+    assert!(
+        h.is_running(cold_launcher),
+        "cold-start launcher should stay alive while its window is open\n{}",
+        h.diagnostics()
+    );
+}

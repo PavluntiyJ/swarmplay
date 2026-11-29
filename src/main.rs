@@ -5,8 +5,8 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -917,11 +917,12 @@ fn guard_isolated_handoff(
     endpoint: &str,
     isolated_port: u16,
     isolated_child: &mut engine::ManagedChild,
+    session_over: &AtomicBool,
     logger: &Logger,
 ) {
     let prefix = format!("http://127.0.0.1:{isolated_port}/");
     match single_window::watch_stream_prefix(endpoint, &prefix, Duration::from_secs(2), || {
-        !matches!(isolated_child.try_wait(), Ok(None))
+        session_over.load(Ordering::Acquire) || !matches!(isolated_child.try_wait(), Ok(None))
     }) {
         single_window::WatchStop::Aborted => {
             logger.info("Isolated Outpace engine exited during handoff");
@@ -939,12 +940,17 @@ fn guard_isolated_handoff(
                 "Isolated handoff IPC watch unavailable ({err}); falling back to poll"
             ));
             for _ in 0..4 {
-                if !matches!(isolated_child.try_wait(), Ok(None)) {
+                if session_over.load(Ordering::Acquire)
+                    || !matches!(isolated_child.try_wait(), Ok(None))
+                {
                     return;
                 }
                 thread::sleep(Duration::from_millis(500));
             }
             loop {
+                if session_over.load(Ordering::Acquire) {
+                    return;
+                }
                 if !matches!(isolated_child.try_wait(), Ok(None)) {
                     logger.info("Isolated Outpace engine exited during handoff");
                     return;
@@ -1151,7 +1157,13 @@ fn handle_play_local_acelive(
             logger,
         );
         if let Some(endpoint) = ipc_endpoint.as_deref() {
-            guard_isolated_handoff(endpoint, isolated_port, &mut isolated_child, logger);
+            guard_isolated_handoff(
+                endpoint,
+                isolated_port,
+                &mut isolated_child,
+                &AtomicBool::new(false),
+                logger,
+            );
         }
         isolated_child.stop_gracefully();
         logger.info("Stopped isolated Outpace engine");
@@ -1159,24 +1171,73 @@ fn handle_play_local_acelive(
         return Ok(());
     }
 
-    let result = launch_player_for_endpoints(
-        mpv_bin,
-        mpv_config_dir,
-        exe_path,
-        paths,
-        config,
-        logger,
-        debug_mode,
-        &endpoints,
-        &health_url,
-        target.display_id(),
-        ipc_endpoint.is_some(),
-        start_lock,
-    );
+    // Cold start: the player call blocks until the window closes, so a guard thread watches
+    // the window meanwhile, like the hand-off guardian. It stops the isolated engine and drops
+    // the transport server once the window moves to other content or the engine dies.
+    // Multi-window mode has no IPC endpoint and stays unguarded.
+    let transport = Mutex::new(Some(transport));
+    let session_over = AtomicBool::new(false);
+    let result = thread::scope(|scope| {
+        if let Some(endpoint) = ipc_endpoint.as_deref() {
+            let transport = &transport;
+            let session_over = &session_over;
+            let isolated_child = &mut isolated_child;
+            scope.spawn(move || {
+                if !wait_for_cold_start_window(endpoint, session_over) {
+                    return;
+                }
+                guard_isolated_handoff(
+                    endpoint,
+                    isolated_port,
+                    isolated_child,
+                    session_over,
+                    logger,
+                );
+                if !session_over.load(Ordering::Acquire) {
+                    isolated_child.stop_gracefully();
+                    logger.info("Stopped isolated Outpace engine");
+                    drop(transport.lock().ok().and_then(|mut t| t.take()));
+                }
+            });
+        }
+        let result = launch_player_for_endpoints(
+            mpv_bin,
+            mpv_config_dir,
+            exe_path,
+            paths,
+            config,
+            logger,
+            debug_mode,
+            &endpoints,
+            &health_url,
+            target.display_id(),
+            ipc_endpoint.is_some(),
+            start_lock,
+        );
+        // Ends the guard thread (the scope joins it) when the player exits.
+        session_over.store(true, Ordering::Release);
+        result
+    });
+    // No-op when the guard thread already stopped the engine.
     isolated_child.stop_gracefully();
     logger.info("Stopped isolated Outpace engine");
     drop(transport);
     result
+}
+
+/// Waits until the cold-started window answers on its IPC endpoint. Returns `false` when the
+/// player exited first (`session_over`), so there is nothing to guard.
+fn wait_for_cold_start_window(endpoint: &str, session_over: &AtomicBool) -> bool {
+    while !session_over.load(Ordering::Acquire) {
+        if matches!(
+            single_window::existing_window_pid(endpoint, Duration::from_millis(500)),
+            Ok(Some(_))
+        ) {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    false
 }
 
 fn handle_play(
