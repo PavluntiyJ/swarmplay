@@ -81,7 +81,10 @@ fn infohash(hex: &str) -> (StreamSelector, String) {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InputError {
     Empty,
-    TooLong { len: usize, max: usize },
+    TooLong {
+        len: usize,
+        max: usize,
+    },
     ControlCharacter,
     Whitespace,
     InvalidCharacters,
@@ -89,6 +92,8 @@ pub enum InputError {
     InvalidSelector(String),
     InvalidTargetUrl(String),
     InvalidLocalFile(String),
+    /// A local file path that points at a network share or a device namespace.
+    NonLocalPath,
 }
 
 impl fmt::Display for InputError {
@@ -114,6 +119,10 @@ impl fmt::Display for InputError {
             Self::InvalidSelector(reason) => write!(f, "invalid stream selector: {reason}"),
             Self::InvalidTargetUrl(reason) => write!(f, "invalid target URL: {reason}"),
             Self::InvalidLocalFile(reason) => write!(f, "invalid .acelive file: {reason}"),
+            Self::NonLocalPath => write!(
+                f,
+                "network and device paths are not supported for local files"
+            ),
         }
     }
 }
@@ -139,6 +148,10 @@ impl InputError {
             Self::InvalidSelector(reason) => format!("неверный идентификатор трансляции: {reason}"),
             Self::InvalidTargetUrl(reason) => format!("неверный адрес в ссылке: {reason}"),
             Self::InvalidLocalFile(reason) => format!("неверный файл .acelive: {reason}"),
+            Self::NonLocalPath => {
+                "сетевые пути и пути к устройствам не поддерживаются для локальных файлов"
+                    .to_owned()
+            }
         }
     }
 }
@@ -167,6 +180,7 @@ fn starts_with_any_remote_scheme(s: &str) -> bool {
 
 /// Reads and validates a local `.acelive` transport file: regular file, `1..=1 MiB`, and starts with `b'd'`.
 pub fn read_validated_local_acelive(path: &Path) -> Result<Vec<u8>, InputError> {
+    reject_non_local_path(path)?;
     let meta = fs::metadata(path)
         .map_err(|err| InputError::InvalidLocalFile(format!("cannot read file metadata: {err}")))?;
     if !meta.is_file() {
@@ -214,6 +228,24 @@ pub fn validate_local_acelive_file(path: &Path) -> Result<PathBuf, InputError> {
     Ok(fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()))
 }
 
+/// Rejects network shares and device namespaces before any filesystem call: opening a UNC
+/// path would make Windows contact a remote host (leaking credentials), and `\\.\` or `\\?\`
+/// paths reach devices and named pipes. A no-op on other platforms, where such prefixes
+/// do not exist.
+fn reject_non_local_path(path: &Path) -> Result<(), InputError> {
+    #[cfg(windows)]
+    if matches!(
+        path.components().next(),
+        Some(std::path::Component::Prefix(prefix))
+            if !matches!(prefix.kind(), std::path::Prefix::Disk(_))
+    ) {
+        return Err(InputError::NonLocalPath);
+    }
+    #[cfg(not(windows))]
+    let _ = path;
+    Ok(())
+}
+
 fn local_acelive_target(path: &Path) -> Result<PlaybackTarget, InputError> {
     let canonical = validate_local_acelive_file(path)?;
     Ok(PlaybackTarget {
@@ -252,10 +284,19 @@ pub fn parse_playback_input(raw: &str) -> Result<PlaybackTarget, InputError> {
     // so check them before the URI-only whitespace/ASCII character checks.
     if strip_prefix_ignore_ascii_case(trimmed, "file://").is_some()
         && let Ok(url) = Url::parse(trimmed)
-        && let Ok(path) = url.to_file_path()
-        && has_acelive_extension(&path)
+        && has_acelive_extension(Path::new(url.path()))
     {
-        return local_acelive_target(&path);
+        // Only this computer's files: a host would name a network share.
+        let is_local_host = match url.host_str() {
+            None | Some("") => true,
+            Some(host) => host.eq_ignore_ascii_case("localhost"),
+        };
+        if !is_local_host {
+            return Err(InputError::NonLocalPath);
+        }
+        if let Ok(path) = url.to_file_path() {
+            return local_acelive_target(&path);
+        }
     }
     if !starts_with_any_remote_scheme(trimmed) && has_acelive_extension(Path::new(trimmed)) {
         return local_acelive_target(Path::new(trimmed));
@@ -1769,5 +1810,77 @@ mod tests {
         let masked = mask_launcher_args(&["--check-link".to_owned(), link]);
         assert!(masked.starts_with("--check-link acestream://"), "{masked}");
         assert!(!masked.contains(SAMPLE_HEX_LOWER), "{masked}");
+    }
+
+    #[test]
+    fn file_url_with_a_remote_host_is_rejected_on_every_os() {
+        for raw in [
+            "file://server/share/x.acelive",
+            "file://192.0.2.1/x.acelive",
+            "file://SERVER/My%20Channel.acelive",
+        ] {
+            assert_eq!(
+                parse_playback_input(raw),
+                Err(InputError::NonLocalPath),
+                "{raw}"
+            );
+        }
+        let message = InputError::NonLocalPath.to_string();
+        assert_eq!(
+            message,
+            "network and device paths are not supported for local files"
+        );
+        assert!(
+            InputError::NonLocalPath
+                .localized(crate::i18n::Lang::Ru)
+                .contains("сетевые пути")
+        );
+    }
+
+    #[test]
+    fn file_url_with_localhost_or_empty_host_still_parses() {
+        let dir = std::env::temp_dir().join(format!("swarmplay-local-host-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let file = dir.join("My Channel.acelive");
+        fs::write(&file, b"d8:announce1:xe").expect("write .acelive");
+        let url = Url::from_file_path(&file).expect("file url");
+        assert!(parse_playback_input(url.as_str()).is_ok());
+        let with_localhost = url.as_str().replacen("file://", "file://localhost", 1);
+        assert!(
+            parse_playback_input(&with_localhost).is_ok(),
+            "{with_localhost}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_network_and_device_paths_are_rejected_before_any_file_access() {
+        for raw in [
+            r"\\server\share\x.acelive",
+            r"//server/share/x.acelive",
+            r"\\?\UNC\server\share\x.acelive",
+            r"\\.\pipe\x.acelive",
+            r"\\?\C:\x.acelive",
+        ] {
+            assert_eq!(
+                parse_playback_input(raw),
+                Err(InputError::NonLocalPath),
+                "{raw}"
+            );
+            assert_eq!(
+                read_validated_local_acelive(Path::new(raw)),
+                Err(InputError::NonLocalPath),
+                "{raw}"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_drive_paths_are_not_treated_as_network_paths() {
+        // The file does not exist: the error must come from the file check, not the origin check.
+        let err = parse_playback_input(r"C:\Users\Public\x.acelive").expect_err("missing file");
+        assert!(matches!(err, InputError::InvalidLocalFile(_)), "{err}");
     }
 }
