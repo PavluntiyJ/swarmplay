@@ -1,26 +1,41 @@
 # Swarmplay
 
+[![Latest release](https://img.shields.io/github/v/release/PavluntiyJ/swarmplay?label=release)](https://github.com/PavluntiyJ/swarmplay/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/PavluntiyJ/swarmplay/total)](https://github.com/PavluntiyJ/swarmplay/releases)
+[![CI](https://github.com/PavluntiyJ/swarmplay/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/PavluntiyJ/swarmplay/actions/workflows/ci.yml)
+[![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux-informational)](#download)
+[![Rust](https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2FPavluntiyJ%2Fswarmplay%2Fmain%2FCargo.toml&query=%24.package%5B%27rust-version%27%5D&label=rust&color=orange)](rust-toolchain.toml)
+[![License: MIT](https://img.shields.io/github/license/PavluntiyJ/swarmplay)](LICENSE)
+
 A lightweight, ad-free, open-source launcher for public, unencrypted P2P live streams: click a link and watch in [mpv](https://mpv.io) with [uosc](https://github.com/tomasklaen/uosc), powered by the [Outpace](https://github.com/outpace-stream/outpace-engine) engine.
 
 Swarmplay opens `acestream://` links and `.acelive` files from your browser, file manager, or command line.
+
+<p align="center">
+  <a href="https://github.com/PavluntiyJ/swarmplay/releases/latest"><img alt="Download the latest version" src="https://img.shields.io/badge/%E2%AC%87%20Download-latest%20version-2ea44f?style=for-the-badge"></a>
+</p>
 
 > [!NOTE]
 > Swarmplay is an independent project and is **not** affiliated with the Outpace, mpv, or uosc projects. Third-party components, licenses, and trademarks are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ---
 
-## Downloads
+## Download
 
-Download the latest release for your platform from **[GitHub Releases](https://github.com/PavluntiyJ/swarmplay/releases)**:
+1. Open the **[latest release](https://github.com/PavluntiyJ/swarmplay/releases/latest)**.
+2. Scroll down to **Assets** and click the one file for your system from the table below. You do not need the other files (source archives, `SHA256SUMS`, notices).
+3. Run it and follow [How It Works](#how-it-works-3-steps).
 
-| Platform | Package | Notes |
+| Your system | File to download | Notes |
 | --- | --- | --- |
-| **Windows x64** | `swarmplay-<version>-windows-x64-setup.exe` | Recommended per-user installer (no administrator rights required). Requires internet access during installation to download and verify `mpv`. |
-| **Windows x64 (Portable)** | `swarmplay-<version>-windows-x64-portable.zip` | No installer. Downloads and verifies `mpv` on first run. |
-| **Linux x86_64** | `swarmplay-<version>-x86_64.AppImage` | Single-file executable for current distributions; uses the system `mpv`, or Flatpak `io.mpv.Mpv` when no system `mpv` is installed. |
-| **Debian / Ubuntu** | `swarmplay_<version>_amd64.deb` | Depends on the system `mpv` package. |
-| **Fedora** | `swarmplay-<version>-1.x86_64.rpm` | Requires the system `mpv` package (`sudo dnf install ./swarmplay-<version>-1.x86_64.rpm`). |
-| **Linux x86_64 (Portable)** | `swarmplay-<version>-linux-x86_64.tar.gz` | Unpack anywhere and run `./swarmplay`; for Arch-based and other distributions without a package. Uses the system `mpv`, or Flatpak `io.mpv.Mpv` when no system `mpv` is installed. |
+| **Windows 10 / 11** (most people) | `swarmplay-<version>-windows-x64-setup.exe` | Per-user installer, no administrator rights required. Needs internet access during installation to download and verify `mpv`. |
+| Windows, without installing | `swarmplay-<version>-windows-x64-portable.zip` | Unpack anywhere and run `swarmplay.exe`. Downloads and verifies `mpv` on first run. |
+| **Ubuntu, Debian, Linux Mint** | `swarmplay_<version>_amd64.deb` | `sudo apt install ./swarmplay_<version>_amd64.deb`. Installs the system `mpv` package. |
+| **Fedora** | `swarmplay-<version>-1.x86_64.rpm` | `sudo dnf install ./swarmplay-<version>-1.x86_64.rpm`. Installs the system `mpv` package. |
+| Any other Linux | `swarmplay-<version>-x86_64.AppImage` | Single file: make it executable and run it. Uses the system `mpv`, or Flatpak `io.mpv.Mpv` when no system `mpv` is installed. |
+| Linux, without installing | `swarmplay-<version>-linux-x86_64.tar.gz` | Unpack anywhere and run `./swarmplay`; for Arch-based and other distributions without a package. Uses the system `mpv`, or Flatpak `io.mpv.Mpv`. |
+
+Not sure? On Windows take the `setup.exe`; on Linux take the `.deb` (Ubuntu-like) or `.rpm` (Fedora), otherwise the AppImage. Only 64-bit x86 PCs are supported (no ARM, no macOS).
 
 > [!IMPORTANT]
 > **Windows internet requirement**: To keep Swarmplay's own release archives minimal and fully compliant with open-source source distribution obligations, `mpv` is **not** bundled inside the Windows installer or portable `.zip`. Both download the pinned `mpv` archive from SourceForge and verify its SHA-256 checksum automatically. **Offline installation on Windows is not supported.**
