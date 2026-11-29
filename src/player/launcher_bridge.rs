@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::input::mask_sensitive;
+use crate::input::mask_launcher_args;
 use crate::logging::Logger;
 
 /// Script-opt that tells `swarmplay_status.lua` to send launcher actions over IPC.
@@ -197,7 +197,7 @@ fn handle(
     logger.info(&format!(
         "Player action on the host: {} {}",
         if request.detach { "detach" } else { "run" },
-        mask_sensitive(&request.args.join(" "))
+        mask_launcher_args(&request.args)
     ));
     let mut cmd = Command::new(launcher);
     cmd.args(&request.args)

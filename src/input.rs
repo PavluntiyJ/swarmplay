@@ -15,6 +15,9 @@ use crate::ip_mask::{IpAliases, mask_ip_addresses};
 /// Maximum accepted length of a raw playback input in bytes.
 pub const MAX_INPUT_LEN: usize = 4096;
 
+/// Stands in for a local file path or name wherever it would otherwise reach a log.
+pub const LOCAL_FILE_PLACEHOLDER: &str = "<local .acelive file>";
+
 /// Maximum accepted size of a local `.acelive` transport file (1 MiB).
 pub const MAX_LOCAL_TRANSPORT_BYTES: usize = 1024 * 1024;
 
@@ -78,7 +81,10 @@ fn infohash(hex: &str) -> (StreamSelector, String) {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InputError {
     Empty,
-    TooLong { len: usize, max: usize },
+    TooLong {
+        len: usize,
+        max: usize,
+    },
     ControlCharacter,
     Whitespace,
     InvalidCharacters,
@@ -86,6 +92,8 @@ pub enum InputError {
     InvalidSelector(String),
     InvalidTargetUrl(String),
     InvalidLocalFile(String),
+    /// A local file path that points at a network share or a device namespace.
+    NonLocalPath,
 }
 
 impl fmt::Display for InputError {
@@ -111,6 +119,10 @@ impl fmt::Display for InputError {
             Self::InvalidSelector(reason) => write!(f, "invalid stream selector: {reason}"),
             Self::InvalidTargetUrl(reason) => write!(f, "invalid target URL: {reason}"),
             Self::InvalidLocalFile(reason) => write!(f, "invalid .acelive file: {reason}"),
+            Self::NonLocalPath => write!(
+                f,
+                "network and device paths are not supported for local files"
+            ),
         }
     }
 }
@@ -136,6 +148,10 @@ impl InputError {
             Self::InvalidSelector(reason) => format!("неверный идентификатор трансляции: {reason}"),
             Self::InvalidTargetUrl(reason) => format!("неверный адрес в ссылке: {reason}"),
             Self::InvalidLocalFile(reason) => format!("неверный файл .acelive: {reason}"),
+            Self::NonLocalPath => {
+                "сетевые пути и пути к устройствам не поддерживаются для локальных файлов"
+                    .to_owned()
+            }
         }
     }
 }
@@ -164,6 +180,7 @@ fn starts_with_any_remote_scheme(s: &str) -> bool {
 
 /// Reads and validates a local `.acelive` transport file: regular file, `1..=1 MiB`, and starts with `b'd'`.
 pub fn read_validated_local_acelive(path: &Path) -> Result<Vec<u8>, InputError> {
+    reject_non_local_path(path)?;
     let meta = fs::metadata(path)
         .map_err(|err| InputError::InvalidLocalFile(format!("cannot read file metadata: {err}")))?;
     if !meta.is_file() {
@@ -211,10 +228,31 @@ pub fn validate_local_acelive_file(path: &Path) -> Result<PathBuf, InputError> {
     Ok(fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()))
 }
 
+/// Rejects network shares and device namespaces before any filesystem call: opening a UNC
+/// path would make Windows contact a remote host (leaking credentials), and `\\.\` or `\\?\`
+/// paths reach devices and named pipes. Local drives are allowed, plain (`C:`) and verbatim
+/// (`\\?\C:`, what `fs::canonicalize` returns on Windows). A no-op on other platforms.
+fn reject_non_local_path(path: &Path) -> Result<(), InputError> {
+    #[cfg(windows)]
+    if matches!(
+        path.components().next(),
+        Some(std::path::Component::Prefix(prefix))
+            if !matches!(
+                prefix.kind(),
+                std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)
+            )
+    ) {
+        return Err(InputError::NonLocalPath);
+    }
+    #[cfg(not(windows))]
+    let _ = path;
+    Ok(())
+}
+
 fn local_acelive_target(path: &Path) -> Result<PlaybackTarget, InputError> {
     let canonical = validate_local_acelive_file(path)?;
     Ok(PlaybackTarget {
-        raw_masked: "<local .acelive file>".to_owned(),
+        raw_masked: LOCAL_FILE_PLACEHOLDER.to_owned(),
         selector: StreamSelector::LocalTransportFile(canonical),
         display_id: "local:acelive".to_owned(),
     })
@@ -249,10 +287,19 @@ pub fn parse_playback_input(raw: &str) -> Result<PlaybackTarget, InputError> {
     // so check them before the URI-only whitespace/ASCII character checks.
     if strip_prefix_ignore_ascii_case(trimmed, "file://").is_some()
         && let Ok(url) = Url::parse(trimmed)
-        && let Ok(path) = url.to_file_path()
-        && has_acelive_extension(&path)
+        && has_acelive_extension(Path::new(url.path()))
     {
-        return local_acelive_target(&path);
+        // Only this computer's files: a host would name a network share.
+        let is_local_host = match url.host_str() {
+            None | Some("") => true,
+            Some(host) => host.eq_ignore_ascii_case("localhost"),
+        };
+        if !is_local_host {
+            return Err(InputError::NonLocalPath);
+        }
+        if let Ok(path) = url.to_file_path() {
+            return local_acelive_target(&path);
+        }
     }
     if !starts_with_any_remote_scheme(trimmed) && has_acelive_extension(Path::new(trimmed)) {
         return local_acelive_target(Path::new(trimmed));
@@ -941,7 +988,8 @@ fn mask_plain_metadata(input: &str) -> String {
 }
 
 fn mask_plain_line(line: &str) -> String {
-    let mut current = line.to_owned();
+    // mpv prints `Playing: <target>`; a local file target would leak the user's file name.
+    let mut current = mask_playing_local_target(line);
 
     // Redact whole-line header/tag formats such as `icy-title: Name` or ` media-title: Name`.
     for prefix in [
@@ -1034,6 +1082,49 @@ fn mask_plain_line(line: &str) -> String {
     }
 
     result
+}
+
+/// Masks launcher arguments for logging: options and stream links go through [`mask_sensitive`],
+/// anything else (a local file path or `file://` URL) becomes [`LOCAL_FILE_PLACEHOLDER`].
+pub fn mask_launcher_args(args: &[String]) -> String {
+    args.iter()
+        .map(|arg| {
+            let is_link_or_option = arg.starts_with('-')
+                || ["acestream://", "acestream:?", "http://", "https://"]
+                    .iter()
+                    .any(|prefix| starts_with_ignore_ascii_case(arg, prefix));
+            if is_link_or_option {
+                mask_sensitive(arg)
+            } else {
+                LOCAL_FILE_PLACEHOLDER.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Replaces the target of an mpv `Playing: <target>` line with [`LOCAL_FILE_PLACEHOLDER`] unless
+/// it is an `http(s)` URL (loopback engine URLs stay readable; foreign URLs are masked earlier).
+fn mask_playing_local_target(line: &str) -> String {
+    const LABEL: &str = "Playing:";
+    let bytes = line.as_bytes();
+    let mut search_from = 0usize;
+    while let Some(rel) = find_ascii_case_insensitive(&line[search_from..], LABEL) {
+        let pos = search_from + rel;
+        let end = pos + LABEL.len();
+        if pos == 0 || bytes[pos - 1].is_ascii_whitespace() || bytes[pos - 1] == b']' {
+            let target = line[end..].trim_start();
+            if target.is_empty()
+                || starts_with_ignore_ascii_case(target, "http://")
+                || starts_with_ignore_ascii_case(target, "https://")
+            {
+                return line.to_owned();
+            }
+            return format!("{} {LOCAL_FILE_PLACEHOLDER}", &line[..end]);
+        }
+        search_from = end;
+    }
+    line.to_owned()
 }
 
 /// Replaces everything after the first boundary-qualified occurrence of the ASCII `label`
@@ -1685,5 +1776,120 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mask_sensitive_hides_local_file_targets_of_mpv_playing_lines() {
+        for line in [
+            "Playing: /home/someone/My Channel.acelive",
+            "[2026-11-26T00:00:00Z] [stdout] Playing: C:\\Users\\Public\\My Channel.acelive",
+            "Playing: file:///home/someone/My%20Channel.acelive",
+            "Playing: \\\\server\\share\\My Channel.acelive",
+        ] {
+            let masked = mask_sensitive(line);
+            assert!(!masked.contains("My"), "{masked}");
+            assert!(masked.ends_with(" <local .acelive file>"), "{masked}");
+            assert!(masked.contains("Playing:"), "{masked}");
+        }
+        // Loopback engine URLs stay readable; foreign URLs are masked by the URL rule.
+        let engine = "Playing: http://127.0.0.1:40000/ace/r/1/2";
+        assert_eq!(mask_sensitive(engine), engine);
+        assert!(!mask_sensitive("Playing: https://example.com/My.acelive").contains("My.acelive"));
+    }
+
+    #[test]
+    fn mask_launcher_args_hides_local_paths_but_keeps_options_and_links() {
+        let args = [
+            "--check-link".to_owned(),
+            "/home/someone/My Channel.acelive".to_owned(),
+        ];
+        assert_eq!(
+            mask_launcher_args(&args),
+            "--check-link <local .acelive file>"
+        );
+        let masked = mask_launcher_args(&["file:///home/someone/My Channel.acelive".to_owned()]);
+        assert_eq!(masked, "<local .acelive file>");
+        let link = format!("acestream://{SAMPLE_HEX_LOWER}");
+        let masked = mask_launcher_args(&["--check-link".to_owned(), link]);
+        assert!(masked.starts_with("--check-link acestream://"), "{masked}");
+        assert!(!masked.contains(SAMPLE_HEX_LOWER), "{masked}");
+    }
+
+    #[test]
+    fn file_url_with_a_remote_host_is_rejected_on_every_os() {
+        for raw in [
+            "file://server/share/x.acelive",
+            "file://192.0.2.1/x.acelive",
+            "file://SERVER/My%20Channel.acelive",
+        ] {
+            assert_eq!(
+                parse_playback_input(raw),
+                Err(InputError::NonLocalPath),
+                "{raw}"
+            );
+        }
+        let message = InputError::NonLocalPath.to_string();
+        assert_eq!(
+            message,
+            "network and device paths are not supported for local files"
+        );
+        assert!(
+            InputError::NonLocalPath
+                .localized(crate::i18n::Lang::Ru)
+                .contains("сетевые пути")
+        );
+    }
+
+    #[test]
+    fn file_url_with_localhost_or_empty_host_still_parses() {
+        let dir = std::env::temp_dir().join(format!("swarmplay-local-host-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let file = dir.join("My Channel.acelive");
+        fs::write(&file, b"d8:announce1:xe").expect("write .acelive");
+        let url = Url::from_file_path(&file).expect("file url");
+        assert!(parse_playback_input(url.as_str()).is_ok());
+        let with_localhost = url.as_str().replacen("file://", "file://localhost", 1);
+        assert!(
+            parse_playback_input(&with_localhost).is_ok(),
+            "{with_localhost}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_network_and_device_paths_are_rejected_before_any_file_access() {
+        for raw in [
+            r"\\server\share\x.acelive",
+            r"//server/share/x.acelive",
+            r"\\?\UNC\server\share\x.acelive",
+            r"\\.\pipe\x.acelive",
+            r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\x.acelive",
+            r"\\?\GLOBALROOT\Device\x.acelive",
+        ] {
+            assert_eq!(
+                parse_playback_input(raw),
+                Err(InputError::NonLocalPath),
+                "{raw}"
+            );
+            assert_eq!(
+                read_validated_local_acelive(Path::new(raw)),
+                Err(InputError::NonLocalPath),
+                "{raw}"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_drive_paths_are_not_treated_as_network_paths() {
+        // The file does not exist: the error must come from the file check, not the origin check.
+        for raw in [r"C:\Users\Public\x.acelive", r"\\?\C:\x.acelive"] {
+            let err = parse_playback_input(raw).expect_err("missing file");
+            assert!(
+                matches!(err, InputError::InvalidLocalFile(_)),
+                "{raw}: {err}"
+            );
+        }
     }
 }

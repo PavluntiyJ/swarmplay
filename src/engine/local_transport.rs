@@ -143,6 +143,21 @@ mod tests {
     use crate::input::MAX_LOCAL_TRANSPORT_BYTES;
     use std::fs;
 
+    /// The launcher passes the canonical path from `parse_playback_input` (a verbatim
+    /// `\\?\C:\...` path on Windows) to the transport server, which validates it again.
+    #[test]
+    fn server_starts_for_the_path_the_parser_returns() {
+        let dir = std::env::temp_dir().join(format!("swarmplay-local-parsed-{}", random_tag()));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let file = dir.join("My Channel.acelive");
+        fs::write(&file, b"d8:announce1:xe").expect("write .acelive");
+
+        let target = crate::input::parse_playback_input(&file.to_string_lossy()).expect("parse");
+        let parsed = target.selector.local_transport_file().expect("local file");
+        LocalTransportServer::start(parsed).expect("start server for parsed path");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn serves_valid_acelive_on_get_and_head_and_rejects_other_paths() {
         let dir = std::env::temp_dir().join(format!("swarmplay-local-transport-{}", random_tag()));
