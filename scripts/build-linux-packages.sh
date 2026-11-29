@@ -204,7 +204,8 @@ build_tarball() {
 
   local out="${OUT_DIR}/${name}.tar.gz"
   # Stable metadata: root-owned entries, sorted names, mtime from the last commit.
-  local epoch="${SOURCE_DATE_EPOCH:-$(git -C "$REPO_ROOT" log -1 --format=%ct 2>/dev/null || date +%s)}"
+  local epoch
+  epoch="${SOURCE_DATE_EPOCH:-$(git -C "$REPO_ROOT" log -1 --format=%ct 2>/dev/null || date +%s)}"
   tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@${epoch}" \
     -C "${BUILD_DIR}/tarball" -cf - "$name" | gzip -9n > "$out"
   echo "Built ${out}"

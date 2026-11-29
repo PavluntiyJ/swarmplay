@@ -42,6 +42,26 @@ jobs:
           persist-credentials: false
       - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
 
+  lint-scripts:
+    name: Lint shell and Lua scripts
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run ShellCheck
+        run: |
+          set -euo pipefail
+          archive="${RUNNER_TEMP}/shellcheck.tar.xz"
+          curl -fsSL -o "$archive" "https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.x86_64.tar.xz"
+          echo "8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198  $archive" | sha256sum -c -
+          mkdir -p "${RUNNER_TEMP}/shellcheck"
+          tar -xJf "$archive" -C "${RUNNER_TEMP}/shellcheck" --strip-components=1 shellcheck-v0.11.0/shellcheck
+          "${RUNNER_TEMP}/shellcheck/shellcheck" scripts/*.sh
+      - name: Run Luacheck
+        run: |
+          docker run --rm -v "$PWD:/data:ro" -w /data ghcr.io/lunarmodules/luacheck:v1.2.0@sha256:46601a794d24e86dda2a94d957cfba6a451db7c0f4f61f8abe04c4fcd5184e0f --codes assets/mpv-config/scripts/*.lua
+
   check-and-test:
     name: Build, unit, and contract tests (${{ matrix.os }})
     strategy:

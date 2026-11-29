@@ -161,9 +161,9 @@ mod backend {
         state: Arc<ProgressState>,
         applied_phase: Cell<Option<Phase>>,
         closing: Cell<bool>,
-        // Text currently shown; kept alive because the dialog gets raw pointers to it.
-        instruction: RefCell<Vec<u16>>,
-        content: RefCell<Vec<u16>>,
+        // Text currently shown; tracked only to skip redundant `TDM_SET_ELEMENT_TEXT` updates.
+        instruction: RefCell<String>,
+        content: RefCell<String>,
     }
 
     pub fn spawn(lang: Lang, state: Arc<ProgressState>) -> Option<JoinHandle<()>> {
@@ -184,7 +184,8 @@ mod backend {
 
     fn run(lang: Lang, state: Arc<ProgressState>) {
         let (instruction, content) = texts(lang, &state);
-        // Initial strings stay alive for the whole dialog; updates go through `Ui`.
+        // Initial wide strings stay alive on this stack frame for the whole modal dialog;
+        // subsequent updates use stack-local buffers in `send_element_text`.
         let title = wide(crate::APP_NAME);
         let initial_instruction = wide(&instruction);
         let initial_content = wide(&content);
@@ -193,14 +194,15 @@ mod backend {
             state,
             applied_phase: Cell::new(None),
             closing: Cell::new(false),
-            instruction: RefCell::new(initial_instruction.clone()),
-            content: RefCell::new(initial_content.clone()),
+            instruction: RefCell::new(instruction),
+            content: RefCell::new(content),
         };
 
         let config = TASKDIALOGCONFIG {
             cbSize: size_of::<TASKDIALOGCONFIG>() as u32,
             hwndParent: null_mut(),
-            // Safety: a null name returns the handle of the running executable.
+            // SAFETY: a null module name returns the handle of the running executable, which
+            // remains valid for the lifetime of the process.
             hInstance: unsafe { GetModuleHandleW(null()) },
             dwFlags: TDF_SHOW_PROGRESS_BAR | TDF_CALLBACK_TIMER | TDF_ALLOW_DIALOG_CANCELLATION,
             dwCommonButtons: TDCBF_CANCEL_BUTTON,
@@ -229,8 +231,10 @@ mod backend {
             lpCallbackData: &ui as *const Ui as isize,
             cxWidth: 0,
         };
-        // Safety: `config`, its strings, and `ui` outlive the modal call, which returns only
-        // after the dialog is destroyed; the output pointers may be null.
+        // SAFETY: `config`, its NUL-terminated UTF-16 strings (`title`, `initial_instruction`,
+        // `initial_content`), and `ui` all live on this stack frame for the entire synchronous
+        // `TaskDialogIndirect` call, which returns only after the dialog is destroyed; the optional
+        // output pointers may be null.
         unsafe {
             TaskDialogIndirect(&config, null_mut(), null_mut(), null_mut());
         }
@@ -243,8 +247,12 @@ mod backend {
         _lparam: LPARAM,
         data: isize,
     ) -> HRESULT {
-        // Safety: `data` is the `Ui` passed in `lpCallbackData`; it lives on the window
-        // thread's stack until `TaskDialogIndirect` returns, and only this thread uses it.
+        if data == 0 {
+            return S_OK;
+        }
+        // SAFETY: `data` is non-zero and holds `&ui as *const Ui` passed in `lpCallbackData`; `ui`
+        // lives on the window thread's stack until `TaskDialogIndirect` returns, and only this
+        // thread invokes `callback`.
         let ui = unsafe { &*(data as *const Ui) };
         // The callback receives a `u32`; the notification constants are `i32`.
         match msg as TASKDIALOG_NOTIFICATIONS {
@@ -269,48 +277,108 @@ mod backend {
         }
     }
 
-    fn send(hwnd: HWND, msg: i32, wparam: usize, lparam: isize) {
-        // Safety: `hwnd` is the live task dialog (called only from its own callback).
+    /// Integer-only `TDM_*` messages (never carry pointers in `wparam` or `lparam`).
+    enum TaskDialogIntMsg {
+        EnableButton { id: i32, enabled: bool },
+        ClickButton { id: i32 },
+        SetMarqueeProgressBar { marquee: bool },
+        SetProgressBarMarquee { animate: bool, speed_ms: isize },
+        SetProgressBarRange { min: u16, max: u16 },
+        SetProgressBarPos { pos: usize },
+    }
+
+    fn send_int(hwnd: HWND, msg: TaskDialogIntMsg) {
+        let (code, wparam, lparam) = match msg {
+            TaskDialogIntMsg::EnableButton { id, enabled } => {
+                (TDM_ENABLE_BUTTON, id as usize, isize::from(enabled))
+            }
+            TaskDialogIntMsg::ClickButton { id } => (TDM_CLICK_BUTTON, id as usize, 0),
+            TaskDialogIntMsg::SetMarqueeProgressBar { marquee } => {
+                (TDM_SET_MARQUEE_PROGRESS_BAR, usize::from(marquee), 0)
+            }
+            TaskDialogIntMsg::SetProgressBarMarquee { animate, speed_ms } => {
+                (TDM_SET_PROGRESS_BAR_MARQUEE, usize::from(animate), speed_ms)
+            }
+            TaskDialogIntMsg::SetProgressBarRange { min, max } => (
+                TDM_SET_PROGRESS_BAR_RANGE,
+                0,
+                (min as isize) | ((max as isize) << 16),
+            ),
+            TaskDialogIntMsg::SetProgressBarPos { pos } => (TDM_SET_PROGRESS_BAR_POS, pos, 0),
+        };
+        // SAFETY: `hwnd` is the live task dialog (called only from its own callback), and all
+        // `TaskDialogIntMsg` variants pass integer parameters only (no pointers).
         unsafe {
-            SendMessageW(hwnd, msg as u32, wparam, lparam);
+            SendMessageW(hwnd, code as u32, wparam, lparam);
+        }
+    }
+
+    fn send_element_text(hwnd: HWND, element: TASKDIALOG_ELEMENTS, text: &str) {
+        let wide_buf = wide(text);
+        // SAFETY: `hwnd` is the live task dialog (called only from its own callback); `wide_buf`
+        // is a local NUL-terminated UTF-16 buffer that remains pinned and immutable on this stack
+        // frame for the entire synchronous `SendMessageW` call, so no re-entrant callback can
+        // mutate or free it.
+        unsafe {
+            SendMessageW(
+                hwnd,
+                TDM_SET_ELEMENT_TEXT as u32,
+                element as usize,
+                wide_buf.as_ptr() as isize,
+            );
         }
     }
 
     fn refresh(ui: &Ui, hwnd: HWND) {
         if ui.state.is_finished() {
             ui.closing.set(true);
-            send(hwnd, TDM_ENABLE_BUTTON, IDCANCEL as usize, 1);
-            send(hwnd, TDM_CLICK_BUTTON, IDCANCEL as usize, 0);
+            send_int(
+                hwnd,
+                TaskDialogIntMsg::EnableButton {
+                    id: IDCANCEL,
+                    enabled: true,
+                },
+            );
+            send_int(hwnd, TaskDialogIntMsg::ClickButton { id: IDCANCEL });
             return;
         }
 
         let phase = ui.state.phase();
         if ui.applied_phase.get() != Some(phase) {
             let marquee = phase != Phase::Downloading;
-            send(hwnd, TDM_SET_MARQUEE_PROGRESS_BAR, usize::from(marquee), 0);
+            send_int(hwnd, TaskDialogIntMsg::SetMarqueeProgressBar { marquee });
             if marquee {
-                send(hwnd, TDM_SET_PROGRESS_BAR_MARQUEE, 1, MARQUEE_SPEED_MS);
+                send_int(
+                    hwnd,
+                    TaskDialogIntMsg::SetProgressBarMarquee {
+                        animate: true,
+                        speed_ms: MARQUEE_SPEED_MS,
+                    },
+                );
             } else {
-                // MAKELPARAM(0, 1000)
-                send(hwnd, TDM_SET_PROGRESS_BAR_RANGE, 0, 1000 << 16);
+                send_int(
+                    hwnd,
+                    TaskDialogIntMsg::SetProgressBarRange { min: 0, max: 1000 },
+                );
             }
             let cancel_enabled = phase != Phase::Installing;
-            send(
+            send_int(
                 hwnd,
-                TDM_ENABLE_BUTTON,
-                IDCANCEL as usize,
-                isize::from(cancel_enabled),
+                TaskDialogIntMsg::EnableButton {
+                    id: IDCANCEL,
+                    enabled: cancel_enabled,
+                },
             );
             ui.applied_phase.set(Some(phase));
         }
 
         if phase == Phase::Downloading {
             let (downloaded, total) = ui.state.progress();
-            send(
+            send_int(
                 hwnd,
-                TDM_SET_PROGRESS_BAR_POS,
-                permille(downloaded, total),
-                0,
+                TaskDialogIntMsg::SetProgressBarPos {
+                    pos: permille(downloaded, total),
+                },
             );
         }
 
@@ -319,14 +387,16 @@ mod backend {
         set_text(hwnd, TDE_CONTENT, &ui.content, &content);
     }
 
-    fn set_text(hwnd: HWND, element: TASKDIALOG_ELEMENTS, shown: &RefCell<Vec<u16>>, text: &str) {
-        let text = wide(text);
-        if *shown.borrow() == text {
-            return;
+    fn set_text(hwnd: HWND, element: TASKDIALOG_ELEMENTS, shown: &RefCell<String>, text: &str) {
+        {
+            let mut current = shown.borrow_mut();
+            if *current == text {
+                return;
+            }
+            current.clear();
+            current.push_str(text);
         }
-        *shown.borrow_mut() = text;
-        let ptr = shown.borrow().as_ptr();
-        send(hwnd, TDM_SET_ELEMENT_TEXT, element as usize, ptr as isize);
+        send_element_text(hwnd, element, text);
     }
 }
 

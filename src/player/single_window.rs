@@ -560,7 +560,8 @@ pub fn bring_window_to_front(pid: u32) -> bool {
     let Some(hwnd) = find_main_window(pid) else {
         return false;
     };
-    // Safety: `hwnd` is a live top-level window handle owned by `pid`.
+    // SAFETY: `hwnd` is a non-null window handle returned by `find_main_window`; `IsIconic`,
+    // `ShowWindow`, and `SetForegroundWindow` handle an invalidated HWND safely.
     unsafe {
         if IsIconic(hwnd) != 0 {
             ShowWindow(hwnd, SW_RESTORE);
@@ -584,13 +585,15 @@ pub(crate) fn find_main_window(pid: u32) -> Option<windows_sys::Win32::Foundatio
     }
 
     unsafe extern "system" fn visit(hwnd: HWND, lparam: LPARAM) -> BOOL {
-        // Safety: `lparam` is the `&mut Search` passed to EnumWindows below and outlives the call.
+        // SAFETY: `lparam` is `&raw mut search` passed to `EnumWindows` below and lives on the
+        // caller's stack for the entire synchronous enumeration.
         let search = unsafe { &mut *(lparam as *mut Search) };
         let mut owner_pid = 0u32;
-        // Safety: `hwnd` comes from EnumWindows; `owner_pid` is a valid out pointer.
+        // SAFETY: `hwnd` is supplied by `EnumWindows`, and `owner_pid` is a valid out-pointer.
         unsafe { GetWindowThreadProcessId(hwnd, &mut owner_pid) };
-        // Safety: plain queries on a window handle supplied by EnumWindows.
+        // SAFETY: `hwnd` is supplied by `EnumWindows`; `GetWindow` only inspects its owner link.
         let top_level = unsafe { GetWindow(hwnd, GW_OWNER) }.is_null();
+        // SAFETY: `hwnd` is supplied by `EnumWindows`; `IsWindowVisible` is a read-only query.
         let visible = unsafe { IsWindowVisible(hwnd) } != 0;
         if owner_pid == search.pid && top_level && visible {
             search.found = hwnd;
@@ -603,8 +606,9 @@ pub(crate) fn find_main_window(pid: u32) -> Option<windows_sys::Win32::Foundatio
         pid,
         found: std::ptr::null_mut(),
     };
-    // Safety: `visit` only dereferences `lparam` as the `Search` that lives for this call.
-    unsafe { EnumWindows(Some(visit), &mut search as *mut Search as LPARAM) };
+    // SAFETY: `visit` only casts `lparam` back to `&mut Search`, and `search` lives on this
+    // stack frame for the entire synchronous `EnumWindows` call.
+    unsafe { EnumWindows(Some(visit), &raw mut search as LPARAM) };
     (!search.found.is_null()).then_some(search.found)
 }
 

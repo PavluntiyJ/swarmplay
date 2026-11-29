@@ -164,18 +164,44 @@ mod imp {
         }
     }
 
+    /// Owned Win32 icon handle destroyed on drop.
+    struct OwnedIcon(HICON);
+
+    impl OwnedIcon {
+        /// Wraps a non-null icon handle owned exclusively by the caller.
+        ///
+        /// # Safety
+        ///
+        /// If `raw` is non-null, it must be an owned, unshared `HICON` (such as from
+        /// `LoadImageW` without `LR_SHARED`, or `CopyIcon`) that is not destroyed elsewhere.
+        unsafe fn from_raw(raw: HICON) -> Option<Self> {
+            (!raw.is_null()).then_some(Self(raw))
+        }
+
+        fn as_isize(&self) -> isize {
+            self.0 as isize
+        }
+
+        fn as_lparam(&self) -> LPARAM {
+            self.0 as LPARAM
+        }
+    }
+
+    impl Drop for OwnedIcon {
+        fn drop(&mut self) {
+            // SAFETY: `OwnedIcon::from_raw` guarantees `self.0` is non-null and exclusively
+            // owned by this wrapper, so destroying it once on drop is valid.
+            unsafe {
+                DestroyIcon(self.0);
+            }
+        }
+    }
+
     /// Icons loaded for one DPI.
     struct Icons {
         dpi: u32,
-        big: HICON,
-        small: HICON,
-    }
-
-    impl Drop for Icons {
-        fn drop(&mut self) {
-            destroy(self.big);
-            destroy(self.small);
-        }
+        big: OwnedIcon,
+        small: OwnedIcon,
     }
 
     /// Icons for every DPI seen so far. Entries are never removed before the watcher ends, since
@@ -184,7 +210,7 @@ mod imp {
         entries: Vec<Icons>,
         /// Creates an owned icon of the given pixel dimensions; replaced in tests, because the
         /// unit test executable does not embed the application icon resource.
-        loader: fn(i32, i32) -> HICON,
+        loader: fn(i32, i32) -> Option<OwnedIcon>,
     }
 
     impl Default for IconCache {
@@ -203,7 +229,7 @@ mod imp {
         dpi: u32,
         fallback: (i32, i32),
     ) -> (i32, i32) {
-        // Safety: system metric queries for a DPI value.
+        // SAFETY: `GetSystemMetricsForDpi` only reads system metrics for the given metric ID and DPI.
         let (cx, cy) = unsafe {
             (
                 GetSystemMetricsForDpi(cx_metric, dpi),
@@ -230,32 +256,24 @@ mod imp {
             }
             let (big_cx, big_cy) = icon_dimensions(SM_CXICON, SM_CYICON, dpi, (32, 32));
             let (small_cx, small_cy) = icon_dimensions(SM_CXSMICON, SM_CYSMICON, dpi, (16, 16));
-            // `Icons` owns the handles from here on, also when only one of them loaded.
-            let icons = Icons {
-                dpi,
-                big: (self.loader)(big_cx, big_cy),
-                small: (self.loader)(small_cx, small_cy),
-            };
-            if icons.big.is_null() || icons.small.is_null() {
-                return None;
-            }
-            self.entries.push(icons);
+            let big = (self.loader)(big_cx, big_cy)?;
+            let small = (self.loader)(small_cx, small_cy)?;
+            self.entries.push(Icons { dpi, big, small });
             Some(self.entries.len() - 1)
         }
     }
 
-    fn destroy(icon: HICON) {
-        if !icon.is_null() {
-            // Safety: `icon` was created by LoadImageW without LR_SHARED and is owned by `Icons`.
-            unsafe { DestroyIcon(icon) };
+    fn load_icon(cx: i32, cy: i32) -> Option<OwnedIcon> {
+        // SAFETY: a null module name queries the current executable's handle without
+        // incrementing its reference count.
+        let module = unsafe { GetModuleHandleW(std::ptr::null()) };
+        if module.is_null() {
+            return None;
         }
-    }
-
-    fn load_icon(cx: i32, cy: i32) -> HICON {
-        // Safety: a null module name returns this executable's handle; the resource ID is passed
-        // as MAKEINTRESOURCE (an integer in the pointer argument), as LoadImageW documents.
-        unsafe {
-            let module = GetModuleHandleW(std::ptr::null());
+        // SAFETY: `module` is non-null, `APP_ICON_ID` is passed as `MAKEINTRESOURCEW`, and
+        // `LR_DEFAULTCOLOR` without `LR_SHARED` returns a freshly allocated icon handle owned by
+        // the caller (or null on failure).
+        let raw = unsafe {
             LoadImageW(
                 module,
                 APP_ICON_ID as *const u16,
@@ -264,19 +282,40 @@ mod imp {
                 cy,
                 LR_DEFAULTCOLOR,
             ) as HICON
-        }
+        };
+        // SAFETY: `raw` (if non-null) is an unshared icon handle created by `LoadImageW` above.
+        unsafe { OwnedIcon::from_raw(raw) }
     }
 
-    fn send(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
+    fn get_icon(hwnd: HWND, kind: u32) -> Option<isize> {
         let mut result = 0usize;
-        // Safety: plain message to a window handle; SMTO_ABORTIFHUNG avoids blocking on a hung
-        // window and the result pointer is valid for the call.
+        // SAFETY: `WM_GETICON` with `lparam = 0` only queries an icon handle as an integer;
+        // `SMTO_ABORTIFHUNG` avoids blocking on a hung window, and `result` is a valid out-pointer.
         let ok = unsafe {
             SendMessageTimeoutW(
                 hwnd,
-                msg,
-                wparam,
-                lparam,
+                WM_GETICON,
+                kind as WPARAM,
+                0,
+                SMTO_ABORTIFHUNG,
+                SEND_TIMEOUT_MS,
+                &mut result,
+            )
+        };
+        (ok != 0).then_some(result as isize)
+    }
+
+    fn set_icon(hwnd: HWND, kind: u32, icon: &OwnedIcon) -> Option<isize> {
+        let mut result = 0usize;
+        // SAFETY: `icon` is a live `OwnedIcon` kept alive in `IconCache` until the watcher exits
+        // (after mpv has exited); `SMTO_ABORTIFHUNG` avoids blocking on a hung window, and
+        // `result` is a valid out-pointer.
+        let ok = unsafe {
+            SendMessageTimeoutW(
+                hwnd,
+                WM_SETICON,
+                kind as WPARAM,
+                icon.as_lparam(),
                 SMTO_ABORTIFHUNG,
                 SEND_TIMEOUT_MS,
                 &mut result,
@@ -296,7 +335,7 @@ mod imp {
 
     /// Sets the Swarmplay icons on `hwnd` unless it already shows them.
     pub fn apply_to_hwnd(hwnd: HWND, cache: &mut IconCache, stop: &StopSignal) {
-        // Safety: query on a live window handle; returns 0 for an invalid one.
+        // SAFETY: `GetDpiForWindow` is a read-only query; invalid HWNDs return 0.
         let dpi = match unsafe { GetDpiForWindow(hwnd) } {
             0 => 96,
             dpi => dpi,
@@ -305,32 +344,27 @@ mod imp {
             return;
         };
         let icons = &cache.entries[index];
-        let big = send(hwnd, WM_GETICON, ICON_BIG as WPARAM, 0);
+        let big = get_icon(hwnd, ICON_BIG);
         if big.is_none() || stop.is_stopped() {
             return;
         }
-        let small = send(hwnd, WM_GETICON, ICON_SMALL as WPARAM, 0);
+        let small = get_icon(hwnd, ICON_SMALL);
         if stop.is_stopped() {
             return;
         }
-        if decide(big, small, icons.big as isize, icons.small as isize) == IconAction::Set {
+        if decide(big, small, icons.big.as_isize(), icons.small.as_isize()) == IconAction::Set {
             set_icons(hwnd, icons, stop);
         }
     }
 
     fn set_icons(hwnd: HWND, icons: &Icons, stop: &StopSignal) {
-        if send(hwnd, WM_SETICON, ICON_BIG as WPARAM, icons.big as LPARAM).is_none() {
+        if set_icon(hwnd, ICON_BIG, &icons.big).is_none() {
             return;
         }
         if stop.is_stopped() {
             return;
         }
-        send(
-            hwnd,
-            WM_SETICON,
-            ICON_SMALL as WPARAM,
-            icons.small as LPARAM,
-        );
+        set_icon(hwnd, ICON_SMALL, &icons.small);
     }
 
     #[cfg(test)]
@@ -341,8 +375,44 @@ mod imp {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             CopyIcon, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
             GetMessageW, IDI_APPLICATION, LoadIconW, MSG, PostMessageW, PostQuitMessage,
-            RegisterClassW, WM_CLOSE, WM_DESTROY, WNDCLASSW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+            RegisterClassW, UnregisterClassW, WM_CLOSE, WM_DESTROY, WNDCLASSW, WS_OVERLAPPEDWINDOW,
+            WS_VISIBLE,
         };
+
+        type Gate = std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>;
+
+        struct TestWindowGuard {
+            hwnd: HWND,
+            gate: Option<Gate>,
+            thread: Option<std::thread::JoinHandle<()>>,
+        }
+
+        impl TestWindowGuard {
+            fn hwnd(&self) -> HWND {
+                self.hwnd
+            }
+        }
+
+        impl Drop for TestWindowGuard {
+            fn drop(&mut self) {
+                if let Some(gate) = &self.gate {
+                    if let Ok(mut released) = gate.0.lock() {
+                        *released = true;
+                    }
+                    gate.1.notify_all();
+                }
+                if !self.hwnd.is_null() {
+                    // SAFETY: `self.hwnd` is the window created by the test thread and stays valid
+                    // until `WM_CLOSE` causes it to destroy itself and quit its message loop.
+                    unsafe {
+                        PostMessageW(self.hwnd, WM_CLOSE, 0, 0);
+                    }
+                }
+                if let Some(thread) = self.thread.take() {
+                    let _ = thread.join();
+                }
+            }
+        }
 
         #[test]
         fn decide_skips_failed_queries_and_matching_icons() {
@@ -368,28 +438,30 @@ mod imp {
             lparam: LPARAM,
         ) -> isize {
             if msg == WM_CLOSE {
-                // Safety: `hwnd` is this window, destroyed on its own thread.
+                // SAFETY: `hwnd` is this window, destroyed on its own thread.
                 unsafe { DestroyWindow(hwnd) };
                 return 0;
             }
             if msg == WM_DESTROY {
-                // Safety: ends this thread's message loop.
+                // SAFETY: ends this thread's message loop.
                 unsafe { PostQuitMessage(0) };
                 return 0;
             }
-            // Safety: default processing for messages this window does not handle.
+            // SAFETY: default processing for messages this window does not handle.
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
 
         /// An owned (destroyable) copy of a stock icon, standing in for the embedded resource.
-        fn copy_stock_icon(_cx: i32, _cy: i32) -> HICON {
-            // Safety: LoadIconW returns a shared stock icon; CopyIcon makes an owned copy.
-            unsafe { CopyIcon(LoadIconW(std::ptr::null_mut(), IDI_APPLICATION)) }
+        fn copy_stock_icon(_cx: i32, _cy: i32) -> Option<OwnedIcon> {
+            // SAFETY: `LoadIconW` with a null `HINSTANCE` returns a shared stock icon; `CopyIcon`
+            // creates a freshly allocated, owned copy (or null on failure).
+            let raw = unsafe { CopyIcon(LoadIconW(std::ptr::null_mut(), IDI_APPLICATION)) };
+            // SAFETY: `raw` (if non-null) is an unshared icon handle created by `CopyIcon` above.
+            unsafe { OwnedIcon::from_raw(raw) }
         }
 
-        /// Creates a top-level window on its own thread; returns its handle (as usize, to cross
-        /// threads) and the thread to join after closing it.
-        fn spawn_window(visible: bool) -> (usize, std::thread::JoinHandle<()>) {
+        /// Creates a top-level window on its own thread wrapped in a panic-safe RAII guard.
+        fn spawn_window(visible: bool) -> TestWindowGuard {
             let (tx, rx) = std::sync::mpsc::channel();
             let thread = std::thread::spawn(move || {
                 let class: Vec<u16> = "SwarmplayIconTest\0".encode_utf16().collect();
@@ -398,43 +470,62 @@ mod imp {
                 } else {
                     WS_OVERLAPPEDWINDOW
                 };
-                // Safety: standard class registration and window creation with valid, NUL
-                // terminated strings; the message loop runs on the creating thread.
+                // SAFETY: standard class registration and window creation with a valid,
+                // NUL-terminated class name; the message loop runs on the creating thread and
+                // unregisters the class when it exits.
                 unsafe {
                     let module = GetModuleHandleW(std::ptr::null()) as HINSTANCE;
+                    if module.is_null() {
+                        let _ = tx.send(0usize);
+                        return;
+                    }
                     let mut wc: WNDCLASSW = std::mem::zeroed();
                     wc.lpfnWndProc = Some(test_proc);
                     wc.hInstance = module;
                     wc.lpszClassName = class.as_ptr();
-                    RegisterClassW(&wc);
-                    let hwnd = CreateWindowExW(
-                        0,
-                        class.as_ptr(),
-                        class.as_ptr(),
-                        style,
-                        0,
-                        0,
-                        200,
-                        100,
-                        std::ptr::null_mut(),
-                        std::ptr::null_mut(),
-                        module,
-                        std::ptr::null(),
-                    );
-                    tx.send(hwnd as usize).unwrap();
-                    let mut msg: MSG = std::mem::zeroed();
-                    while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
-                        DispatchMessageW(&msg);
+                    let registered = RegisterClassW(&wc) != 0;
+                    let hwnd = if registered {
+                        CreateWindowExW(
+                            0,
+                            class.as_ptr(),
+                            class.as_ptr(),
+                            style,
+                            0,
+                            0,
+                            200,
+                            100,
+                            std::ptr::null_mut(),
+                            std::ptr::null_mut(),
+                            module,
+                            std::ptr::null(),
+                        )
+                    } else {
+                        std::ptr::null_mut()
+                    };
+                    let _ = tx.send(hwnd as usize);
+                    if !hwnd.is_null() {
+                        let mut msg: MSG = std::mem::zeroed();
+                        while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+                            DispatchMessageW(&msg);
+                        }
+                    }
+                    if registered {
+                        UnregisterClassW(class.as_ptr(), module);
                     }
                 }
             });
-            (rx.recv().unwrap(), thread)
+            let hwnd = rx.recv().unwrap() as HWND;
+            TestWindowGuard {
+                hwnd,
+                gate: None,
+                thread: Some(thread),
+            }
         }
 
         #[test]
         fn apply_sets_both_icons_on_a_real_window_and_keeps_them_alive() {
-            let (hwnd, thread) = spawn_window(true);
-            let hwnd = hwnd as HWND;
+            let win = spawn_window(true);
+            let hwnd = win.hwnd();
             assert!(!hwnd.is_null());
 
             let stop = StopSignal::default();
@@ -445,28 +536,16 @@ mod imp {
             apply(std::process::id(), &mut cache, &stop);
 
             let icons = &cache.entries[0];
-            assert!(!icons.big.is_null() && !icons.small.is_null());
-            assert_eq!(
-                send(hwnd, WM_GETICON, ICON_BIG as WPARAM, 0),
-                Some(icons.big as isize)
-            );
-            assert_eq!(
-                send(hwnd, WM_GETICON, ICON_SMALL as WPARAM, 0),
-                Some(icons.small as isize)
-            );
+            assert_eq!(get_icon(hwnd, ICON_BIG), Some(icons.big.as_isize()));
+            assert_eq!(get_icon(hwnd, ICON_SMALL), Some(icons.small.as_isize()));
 
             // A second pass finds the icons in place and keeps the same cache entry.
             apply(std::process::id(), &mut cache, &stop);
             assert_eq!(cache.entries.len(), 1);
-
-            // Safety: closes the test window created above.
-            unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) };
-            thread.join().unwrap();
         }
 
         #[test]
         fn hung_window_does_not_block_apply_or_guard_drop() {
-            type Gate = std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>;
             thread_local! {
                 static HUNG_GATE: std::cell::RefCell<Option<Gate>> =
                     const { std::cell::RefCell::new(None) };
@@ -491,7 +570,7 @@ mod imp {
                         }
                     }
                 }
-                // Safety: delegates standard window lifecycle handling to `test_proc`.
+                // SAFETY: delegates standard window lifecycle handling to `test_proc`.
                 unsafe { test_proc(hwnd, msg, wparam, lparam) }
             }
 
@@ -502,40 +581,59 @@ mod imp {
             let thread = std::thread::spawn(move || {
                 HUNG_GATE.with(|cell| *cell.borrow_mut() = Some(gate_for_thread));
                 let class: Vec<u16> = "SwarmplayHungIconTest\0".encode_utf16().collect();
-                // Safety: registers a test class and creates an invisible window on this thread so
-                // parallel `find_main_window` tests in the same process do not pick it up.
+                // SAFETY: registers a test class and creates an invisible window on this thread so
+                // parallel `find_main_window` tests in the same process do not pick it up;
+                // unregisters the class when the message loop exits.
                 unsafe {
                     let module = GetModuleHandleW(std::ptr::null()) as HINSTANCE;
-                    let mut wc: WNDCLASSW = std::mem::zeroed();
-                    wc.lpfnWndProc = Some(hung_proc);
-                    wc.hInstance = module;
-                    wc.lpszClassName = class.as_ptr();
-                    RegisterClassW(&wc);
-                    let hwnd = CreateWindowExW(
-                        0,
-                        class.as_ptr(),
-                        class.as_ptr(),
-                        WS_OVERLAPPEDWINDOW,
-                        0,
-                        0,
-                        200,
-                        100,
-                        std::ptr::null_mut(),
-                        std::ptr::null_mut(),
-                        module,
-                        std::ptr::null(),
-                    );
-                    tx.send(hwnd as usize).unwrap();
-                    let mut msg: MSG = std::mem::zeroed();
-                    while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
-                        DispatchMessageW(&msg);
+                    if module.is_null() {
+                        let _ = tx.send(0usize);
+                    } else {
+                        let mut wc: WNDCLASSW = std::mem::zeroed();
+                        wc.lpfnWndProc = Some(hung_proc);
+                        wc.hInstance = module;
+                        wc.lpszClassName = class.as_ptr();
+                        let registered = RegisterClassW(&wc) != 0;
+                        let hwnd = if registered {
+                            CreateWindowExW(
+                                0,
+                                class.as_ptr(),
+                                class.as_ptr(),
+                                WS_OVERLAPPEDWINDOW,
+                                0,
+                                0,
+                                200,
+                                100,
+                                std::ptr::null_mut(),
+                                std::ptr::null_mut(),
+                                module,
+                                std::ptr::null(),
+                            )
+                        } else {
+                            std::ptr::null_mut()
+                        };
+                        let _ = tx.send(hwnd as usize);
+                        if !hwnd.is_null() {
+                            let mut msg: MSG = std::mem::zeroed();
+                            while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+                                DispatchMessageW(&msg);
+                            }
+                        }
+                        if registered {
+                            UnregisterClassW(class.as_ptr(), module);
+                        }
                     }
                 }
                 HUNG_GATE.with(|cell| *cell.borrow_mut() = None);
             });
 
             let hwnd = rx.recv().unwrap() as HWND;
-            assert!(!hwnd.is_null());
+            let win = TestWindowGuard {
+                hwnd,
+                gate: Some(gate),
+                thread: Some(thread),
+            };
+            assert!(!win.hwnd().is_null());
 
             let stop = StopSignal::default();
             let mut cache = IconCache {
@@ -544,7 +642,7 @@ mod imp {
             };
 
             let started = Instant::now();
-            apply_to_hwnd(hwnd, &mut cache, &stop);
+            apply_to_hwnd(win.hwnd(), &mut cache, &stop);
             assert!(
                 started.elapsed() < Duration::from_secs(1),
                 "apply_to_hwnd blocked for {:?}",
@@ -553,7 +651,7 @@ mod imp {
 
             let idx = cache.get_or_load(96).expect("load icons");
             let set_started = Instant::now();
-            set_icons(hwnd, &cache.entries[idx], &stop);
+            set_icons(win.hwnd(), &cache.entries[idx], &stop);
             assert!(
                 set_started.elapsed() < Duration::from_secs(1),
                 "set_icons blocked for {:?}",
@@ -568,15 +666,6 @@ mod imp {
                 "WindowIconGuard start/drop blocked for {:?}",
                 guard_started.elapsed()
             );
-
-            if let Ok(mut released) = gate.0.lock() {
-                *released = true;
-            }
-            gate.1.notify_all();
-
-            // Safety: closes the test window created above.
-            unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) };
-            thread.join().unwrap();
         }
 
         #[test]
@@ -595,10 +684,12 @@ mod imp {
 
             let h96 = &cache.entries[0];
             let h144 = &cache.entries[1];
-            assert!(!h96.big.is_null() && !h96.small.is_null());
-            assert!(!h144.big.is_null() && !h144.small.is_null());
-            assert_ne!(h96.big, h144.big);
-            assert_ne!(h96.small, h144.small);
+            assert_ne!(h96.big.as_isize(), 0);
+            assert_ne!(h96.small.as_isize(), 0);
+            assert_ne!(h144.big.as_isize(), 0);
+            assert_ne!(h144.small.as_isize(), 0);
+            assert_ne!(h96.big.as_isize(), h144.big.as_isize());
+            assert_ne!(h96.small.as_isize(), h144.small.as_isize());
 
             for i in 0..20u32 {
                 let idx = cache.get_or_load(200 + i * 24);

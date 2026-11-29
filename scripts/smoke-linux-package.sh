@@ -100,7 +100,7 @@ swarmplay "acestream://${ID}" >"${HOME}/launcher.log" 2>&1 &
 LAUNCHER=$!
 
 engine_up=0
-for _ in $(seq 1 60); do
+for _ in {1..60}; do
   if pgrep -x outpace >/dev/null && pgrep -x mpv >/dev/null; then engine_up=1; break; fi
   sleep 0.5
 done
@@ -119,10 +119,10 @@ ss -Hulnp | grep '"outpace"' | awk '{print $4}' | grep -qv '^127\.0\.0\.1:' \
 step "kill -9 of the launcher leaves no orphan"
 kill -9 "$LAUNCHER"
 wait "$LAUNCHER" 2>/dev/null || true
-for _ in $(seq 1 20); do pgrep -x mpv >/dev/null || break; sleep 0.5; done
+for _ in {1..20}; do pgrep -x mpv >/dev/null || break; sleep 0.5; done
 pgrep -a -x mpv && fail "mpv outlived the killed launcher"
 # The supervisor stops outpace after its 15 s grace period.
-for _ in $(seq 1 50); do pgrep -x outpace >/dev/null || break; sleep 0.5; done
+for _ in {1..50}; do pgrep -x outpace >/dev/null || break; sleep 0.5; done
 pgrep -a -x outpace && fail "outpace still running after the grace period"
 pgrep -a -f -- '--supervise-engine' && fail "engine supervisor still running"
 kill "$XVFB" 2>/dev/null || true

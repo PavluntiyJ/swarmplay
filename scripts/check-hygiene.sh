@@ -41,11 +41,15 @@ for file in "${FILES[@]}"; do
     continue
   fi
 
+  is_workflow=0
+  if [[ "$file" == .github/workflows/* || "$file" == ./.github/workflows/* ]]; then
+    is_workflow=1
+  fi
+
   lineno=0
   while IFS= read -r line || [[ -n "$line" ]]; do
     ((lineno++)) || true
-    if [[ "$file" == .github/workflows/* || "$file" == ./.github/workflows/* ]] \
-      && [[ "$line" =~ $ACTION_PIN_REGEX ]]; then
+    if [[ "$is_workflow" -eq 1 && "$line" =~ $ACTION_PIN_REGEX ]]; then
       continue
     fi
     rest="$line"

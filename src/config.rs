@@ -143,7 +143,7 @@ impl AppPaths {
 pub(crate) fn make_private(dir: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let meta = fs::symlink_metadata(dir)?;
-    // Safety: `getuid` has no preconditions.
+    // SAFETY: `getuid` has no preconditions and cannot fail.
     let uid = unsafe { libc::getuid() };
     if meta.uid() != uid || !meta.is_dir() {
         return Err(std::io::Error::new(
@@ -169,7 +169,7 @@ pub(crate) fn make_private(_dir: &Path) -> std::io::Result<()> {
 fn current_user_tag() -> String {
     #[cfg(unix)]
     {
-        // Safety: `getuid` has no preconditions.
+        // SAFETY: `getuid` has no preconditions and cannot fail.
         unsafe { libc::getuid() }.to_string()
     }
     #[cfg(not(unix))]

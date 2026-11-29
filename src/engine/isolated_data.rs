@@ -93,7 +93,8 @@ fn process_alive(pid: u32) -> bool {
     if pid <= 0 {
         return false;
     }
-    // Safety: signal 0 performs only the existence and permission check.
+    // SAFETY: `pid > 0` targets a single process (not a process group), and signal 0 performs
+    // only an existence and permission check without delivering a signal.
     if unsafe { libc::kill(pid, 0) } == 0 {
         return true;
     }
@@ -102,24 +103,25 @@ fn process_alive(pid: u32) -> bool {
 
 #[cfg(windows)]
 fn process_alive(pid: u32) -> bool {
-    use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, STILL_ACTIVE};
     use windows_sys::Win32::System::Threading::{
         GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
     };
 
-    // Safety: `OpenProcess` has no memory preconditions; a null handle means no access.
-    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-    if handle.is_null() {
+    // SAFETY: `OpenProcess` has no memory preconditions; a null return means the process does
+    // not exist or cannot be opened.
+    let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if raw.is_null() {
         // Access denied still means the process exists.
-        return io::Error::last_os_error().raw_os_error() == Some(5);
+        return io::Error::last_os_error().raw_os_error() == Some(ERROR_ACCESS_DENIED as i32);
     }
+    // SAFETY: `raw` is a non-null process handle returned by `OpenProcess` and owned
+    // exclusively by this `OwnedHandle`.
+    let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
     let mut code = 0u32;
-    // Safety: `handle` is a valid process handle we own; `code` is a valid out pointer.
-    let ok = unsafe { GetExitCodeProcess(handle, &mut code) } != 0;
-    // Safety: closing the handle opened above exactly once.
-    unsafe {
-        CloseHandle(handle);
-    }
+    // SAFETY: `handle` is a valid process handle we own, and `code` is a valid out-pointer.
+    let ok = unsafe { GetExitCodeProcess(handle.as_raw_handle(), &mut code) } != 0;
     ok && code == STILL_ACTIVE as u32
 }
 
