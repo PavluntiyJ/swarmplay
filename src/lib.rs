@@ -1,5 +1,7 @@
 //! Swarmplay core crate.
 
+#![warn(clippy::undocumented_unsafe_blocks)]
+
 pub mod collect_logs;
 pub mod config;
 pub mod diagnose;

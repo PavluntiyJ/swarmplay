@@ -35,7 +35,7 @@ pub fn ui_language() -> Lang {
     }
     #[cfg(windows)]
     {
-        // Safety: no arguments; returns the user's UI LANGID.
+        // SAFETY: `GetUserDefaultUILanguage` takes no arguments and has no preconditions.
         let langid = unsafe { windows_sys::Win32::Globalization::GetUserDefaultUILanguage() };
         const LANG_RUSSIAN: u16 = 0x19;
         if langid & 0x3ff == LANG_RUSSIAN {

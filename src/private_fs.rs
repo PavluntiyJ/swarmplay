@@ -120,6 +120,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let base = std::env::temp_dir().join(format!("swarmplay-pd-{}", random_tag()));
         fs::create_dir_all(&base).unwrap();
+        // SAFETY: `geteuid` has no preconditions and cannot fail.
         let uid = unsafe { libc::geteuid() };
         let dir = base.join("sock");
         ensure_private_dir(&dir, uid).unwrap();
