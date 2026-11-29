@@ -39,15 +39,47 @@ fn open_pipe_retrying_busy(endpoint: &str) -> std::io::Result<fs::File> {
     }
 }
 
+/// Connects to mpv's JSON IPC endpoint, waiting up to 5 s for it to appear.
+///
+/// The player's scripts can log their first lines (which tests wait for) before mpv has created
+/// its IPC socket or pipe, so a connect right after such a line can fail with "not found"
+/// (Unix: also "connection refused" while the socket file exists but is not listening yet).
+#[cfg(unix)]
+fn connect_ipc_waiting(endpoint: &str) -> std::io::Result<std::os::unix::net::UnixStream> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match std::os::unix::net::UnixStream::connect(endpoint) {
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+                ) && Instant::now() < deadline =>
+            {
+                thread::sleep(Duration::from_millis(50));
+            }
+            result => return result,
+        }
+    }
+}
+
+#[cfg(windows)]
+fn connect_ipc_waiting(endpoint: &str) -> std::io::Result<fs::File> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match open_pipe_retrying_busy(endpoint) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound && Instant::now() < deadline => {
+                thread::sleep(Duration::from_millis(50));
+            }
+            result => return result,
+        }
+    }
+}
+
 /// Sends one JSON IPC command to the single-window player whose data directory is `data_dir`.
 pub fn send_ipc_to(data_dir: &Path, command: &[&str]) {
     let endpoint = swarmplay::player::single_window::ipc_endpoint(data_dir);
     let line = format!("{}\n", serde_json::json!({ "command": command }));
-    #[cfg(windows)]
-    let mut conn = open_pipe_retrying_busy(&endpoint).expect("connect to mpv IPC pipe");
-    #[cfg(unix)]
-    let mut conn =
-        std::os::unix::net::UnixStream::connect(&endpoint).expect("connect to mpv IPC socket");
+    let mut conn = connect_ipc_waiting(&endpoint).expect("connect to mpv IPC endpoint");
     conn.write_all(line.as_bytes()).expect("write IPC command");
     conn.flush().expect("flush IPC command");
     // Give mpv a moment to read the command before the handle closes.
