@@ -142,11 +142,35 @@ pub fn build_isolated_local_transport_outpace_command(
 /// Makes the spawned child receive `SIGTERM` when the spawning thread's process dies
 /// (Linux `PR_SET_PDEATHSIG`), so a crashed or `kill -9`ed parent leaves no orphan.
 ///
-/// The signal fires when the *thread* that called `spawn` exits, so spawn from a thread that
-/// lives as long as the child (the launcher's and supervisor's main threads do).
+/// For children that stop cleanly and quickly on `SIGTERM` (`outpace`). The signal fires when
+/// the *thread* that called `spawn` exits, so spawn from a thread that lives as long as the
+/// child (the launcher's and supervisor's main threads do).
 /// No-op on other platforms; Windows uses a Job Object instead.
 pub fn terminate_with_parent(cmd: &mut Command) {
     #[cfg(target_os = "linux")]
+    set_parent_death_signal(cmd, libc::SIGTERM);
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = cmd;
+    }
+}
+
+/// Like [`terminate_with_parent`], but the child receives `SIGKILL`.
+///
+/// For the player: on `SIGTERM` mpv quits gracefully, which waits for its scripts and can
+/// take many seconds while a stream is still opening, so the window would outlive the dead
+/// launcher. `SIGKILL` matches Windows, where the Job Object ends mpv without a graceful quit.
+pub fn kill_with_parent(cmd: &mut Command) {
+    #[cfg(target_os = "linux")]
+    set_parent_death_signal(cmd, libc::SIGKILL);
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = cmd;
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn set_parent_death_signal(cmd: &mut Command, signal: libc::c_int) {
     {
         use std::os::unix::process::CommandExt;
         // Captured before fork: if the parent dies between fork and prctl, the child would
@@ -158,20 +182,20 @@ pub fn terminate_with_parent(cmd: &mut Command) {
         unsafe {
             cmd.pre_exec(move || {
                 // `prctl` is variadic and the kernel reads `unsigned long` arguments.
-                let signal = libc::SIGTERM as libc::c_ulong;
-                if libc::prctl(libc::PR_SET_PDEATHSIG, signal, 0 as libc::c_ulong) != 0 {
+                if libc::prctl(
+                    libc::PR_SET_PDEATHSIG,
+                    signal as libc::c_ulong,
+                    0 as libc::c_ulong,
+                ) != 0
+                {
                     return Err(io::Error::last_os_error());
                 }
                 if libc::getppid() != parent {
-                    libc::raise(libc::SIGTERM);
+                    libc::raise(signal);
                 }
                 Ok(())
             });
         }
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = cmd;
     }
 }
 

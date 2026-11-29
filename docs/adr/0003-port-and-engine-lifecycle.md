@@ -43,7 +43,7 @@ Swarmplay separates the **launcher** (one invocation per clicked link) from a li
 
 - **Windows**: Assign `outpace.exe` to a Windows **Job Object** configured with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, and spawn child processes with `CREATE_NO_WINDOW` so no console window flashes.
 - **Linux**: Configure `PR_SET_PDEATHSIG(SIGTERM)` via `pre_exec` before exec'ing `outpace` so `outpace` exits immediately if the supervisor dies unexpectedly.
-- *Amended 2026-11-29:* the same protection applies to `mpv`: the launcher puts the `mpv` child in a Job Object on Windows and sets `PR_SET_PDEATHSIG` on it on Linux (Flatpak `mpv` additionally runs with `--die-with-parent`, ADR 0004). "Graceful" shutdown in section 2 means `SIGTERM` (then `SIGKILL` if needed) on Linux; on Windows `stop_gracefully()` calls `kill()` + `wait()` on the child, and the Job Object cleans up anything left (`src/engine/process.rs`).
+- *Amended 2026-11-29:* the same protection applies to `mpv`: the launcher puts the `mpv` child in a Job Object on Windows and sets `PR_SET_PDEATHSIG(SIGKILL)` on it on Linux (not `SIGTERM`: mpv's graceful quit can take many seconds while a stream is still opening, so the window outlived the dead launcher in CI; `SIGKILL` matches the Job Object on Windows) (Flatpak `mpv` additionally runs with `--die-with-parent`, ADR 0004). "Graceful" shutdown in section 2 means `SIGTERM` (then `SIGKILL` if needed) on Linux; on Windows `stop_gracefully()` calls `kill()` + `wait()` on the child, and the Job Object cleans up anything left (`src/engine/process.rs`).
 
 ## Alternatives Considered
 
