@@ -769,8 +769,9 @@ fn run_player_window(
     let mut cmd = mpv_bin
         .command(&paths.data_dir, &paths.config_dir, mpv_config_dir, &envs)
         .map_err(|e| format!("Failed to prepare mpv: {e}"))?;
-    // No orphan mpv if the launcher crashes or is killed (called on the main thread).
-    engine::process::terminate_with_parent(&mut cmd);
+    // No orphan mpv if the launcher crashes or is killed (called on the main thread). SIGKILL,
+    // not SIGTERM: mpv's graceful quit can hang while a stream is still opening.
+    engine::process::kill_with_parent(&mut cmd);
     let mut child = cmd
         .args(&args)
         .stdin(Stdio::null())

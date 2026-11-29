@@ -1685,6 +1685,53 @@ mp.register_script_message("swarmplay-switch", on_switch)
 -- only while one of its menus is open, takes precedence and closes the menu first.
 local CLOSE_SESSION_REQUEST = "swarmplay-close-session-request"
 
+-- Esc in the first moments of a window can come before the launcher's relay is connected.
+-- The close request then waits for it like an early status request (released by the relay
+-- property, at the latest by the relay wait deadline) instead of being dropped.
+local pending_close_url = nil
+local pending_close_timer = nil
+
+local function flush_pending_close()
+    pending_close_timer = kill_timer(pending_close_timer)
+    local stream = pending_close_url
+    pending_close_url = nil
+    if not stream then
+        return
+    end
+    if stream == published_stream_url then
+        -- The same stream plays again; its session must stay open.
+        return
+    end
+    if relay_ready() then
+        mp.commandv("script-message", CLOSE_SESSION_REQUEST, stream)
+    else
+        mp.msg.info("[idle] launcher relay unavailable; the engine closes the idle session itself")
+    end
+end
+
+if RELAY_EXPECTED then
+    mp.observe_property(RELAY_PROPERTY, "bool", function(_, ready)
+        if ready == true and pending_close_url then
+            flush_pending_close()
+        end
+    end)
+end
+
+local function request_session_close(stream)
+    if relay_ready() then
+        mp.commandv("script-message", CLOSE_SESSION_REQUEST, stream)
+        return
+    end
+    local remaining = relay_wait_until - mp.get_time()
+    if RELAY_EXPECTED and relay_failures == 0 and remaining > 0 then
+        pending_close_url = stream
+        pending_close_timer = kill_timer(pending_close_timer)
+        pending_close_timer = mp.add_timeout(math.max(0.01, remaining), flush_pending_close)
+        return
+    end
+    mp.msg.info("[idle] launcher relay unavailable; the engine closes the idle session itself")
+end
+
 local function return_to_idle()
     -- Same lifecycle reset as on_switch: late replies of this stream are ignored.
     stop_polling()
@@ -1695,11 +1742,7 @@ local function return_to_idle()
     -- idle handling closes the session.
     local stream = published_stream_url
     if stream:match("^http://127%.0%.0%.1:%d+/streams/ace/") then
-        if relay_ready() then
-            mp.commandv("script-message", CLOSE_SESSION_REQUEST, stream)
-        else
-            mp.msg.info("[idle] launcher relay unavailable; the engine closes the idle session itself")
-        end
+        request_session_close(stream)
     end
 
     -- Set before `stop`: the resulting end-file must not be treated as a dropped stream.
