@@ -123,17 +123,21 @@ jobs:
           subject-path: release/*
       - name: Write release notes
         run: |
+          dl="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/v${VERSION}"
           cat > build/release-notes.md <<EOF
-          Swarmplay ${VERSION} for Windows x64 and Linux x86_64.
+          Swarmplay ${VERSION} for Windows x64 and Linux x86_64. Download **one** file for your
+          system; the other assets are checksums and source archives you do not need to run it.
 
-          | Platform | File |
+          | Your system | Download |
           | --- | --- |
-          | Windows installer (per user, downloads and verifies mpv) | \`swarmplay-${VERSION}-windows-x64-setup.exe\` |
-          | Windows portable | \`swarmplay-${VERSION}-windows-x64-portable.zip\` |
-          | Linux, any current distribution | \`swarmplay-${VERSION}-x86_64.AppImage\` |
-          | Linux portable | \`swarmplay-${VERSION}-linux-x86_64.tar.gz\` |
-          | Debian / Ubuntu | \`swarmplay_${VERSION}_amd64.deb\` |
-          | Fedora | \`swarmplay-${VERSION}-1.x86_64.rpm\` |
+          | **Windows 10 / 11** (recommended: per-user installer, downloads and verifies mpv) | [\`swarmplay-${VERSION}-windows-x64-setup.exe\`](${dl}/swarmplay-${VERSION}-windows-x64-setup.exe) |
+          | Windows, without installing | [\`swarmplay-${VERSION}-windows-x64-portable.zip\`](${dl}/swarmplay-${VERSION}-windows-x64-portable.zip) |
+          | **Ubuntu / Debian / Linux Mint** | [\`swarmplay_${VERSION}_amd64.deb\`](${dl}/swarmplay_${VERSION}_amd64.deb) |
+          | **Fedora** | [\`swarmplay-${VERSION}-1.x86_64.rpm\`](${dl}/swarmplay-${VERSION}-1.x86_64.rpm) |
+          | Any other Linux | [\`swarmplay-${VERSION}-x86_64.AppImage\`](${dl}/swarmplay-${VERSION}-x86_64.AppImage) |
+          | Linux, without installing | [\`swarmplay-${VERSION}-linux-x86_64.tar.gz\`](${dl}/swarmplay-${VERSION}-linux-x86_64.tar.gz) |
+
+          First steps and troubleshooting: see the [README](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}#how-it-works-3-steps).
 
           Verify downloads with \`sha256sum -c SHA256SUMS --ignore-missing\`.
 
