@@ -5,7 +5,7 @@
 
 ## Context
 
-Swarmplay plays streams through one external engine: unmodified Outpace (`outpace-stream/outpace-engine`, `AGPL-3.0-or-later`), pinned at `v1.3.0`. Outpace has a single maintainer. Host-system testing also showed upstream stalls with stale live windows (see `docs/engine-notes.md`, section 6), which only upstream can fix. If Outpace stops being developed, Swarmplay must be able to keep working and to move to another engine without rewriting the launcher.
+Swarmplay plays streams through one external engine: unmodified Outpace (`outpace-stream/outpace-engine`, `AGPL-3.0-or-later`), pinned at `v1.3.0` when this ADR was written (now `v1.4.0`, see `third-party.toml`). Outpace has a single maintainer. Host-system testing also showed upstream stalls with stale live windows (see `docs/engine-notes.md`, section 6), which only upstream can fix. If Outpace stops being developed, Swarmplay must be able to keep working and to move to another engine without rewriting the launcher.
 
 This ADR prepares that move. It does not implement any new engine backend.
 
@@ -23,7 +23,7 @@ All launcher-to-engine communication goes through `src/engine/api.rs`:
 | Stream URL, status URL, reopen URL, compat lease | `open_stream` | `swarmplay <link>` |
 | Close the previous session after a switch | `closable_session_url`, `close_session` | single-window handoff |
 
-- The link parser (`src/input.rs`) produces an engine-neutral `StreamSelector` (`ContentId`, `Infohash`, `Forward(query)`) and knows no engine routes.
+- The link parser (`src/input.rs`) produces an engine-neutral `StreamSelector` (`ContentId`, `Infohash`, `Forward(query)`, and since ADR 0008 `LocalTransportFile(path)` for a local `.acelive` file) and knows no engine routes.
 - `OutpaceApi` is the only implementation. Port-based helpers (`engine::port::probe_healthz*`) are thin wrappers around it.
 - Data formats consumed outside Rust are part of the same contract and are documented in `docs/engine-notes.md`: the `/status` JSON read by `swarmplay_status.lua`, and the engine log lines masked by `mask_sensitive`.
 
@@ -55,7 +55,7 @@ The player-side contract is covered against a fake engine with real mpv: `tests/
 
 ### A. Keep the pinned version (default)
 
-- **When**: upstream is quiet but `v1.3.0` keeps working for public streams.
+- **When**: upstream is quiet but the pinned version keeps working for public streams.
 - **Swarmplay changes**: none. Pins and SHA-256 values in `third-party.toml` stay. The weekly workflow keeps reporting that no newer release exists.
 - **Verification**: the existing CI (`engine_contract`, `mpv_contract`, `single_window`, `idle_window`) plus one manual live check per Swarmplay release (`docs/releasing.md`).
 - **Risk**: network-side changes (trackers, descriptor formats) can break playback with no upstream fix. Watch for `no_peers` / `unresolvable` errors across many users.

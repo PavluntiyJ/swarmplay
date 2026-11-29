@@ -15,5 +15,6 @@
 - [ ] `cargo test` passes
 - [ ] `cargo deny check` passes (if dependencies changed)
 - [ ] `bash scripts/check-hygiene.sh` passes (no real content IDs, infohashes, stream names, or stream-hosting links)
+- [ ] `python scripts/check-mcp-configs.py` passes (if agent MCP configs changed)
 - [ ] Documentation and tests updated if behavior changed
 - [ ] Changes are strictly scoped to public, unencrypted streams and introduce no telemetry

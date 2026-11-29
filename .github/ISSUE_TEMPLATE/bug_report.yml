@@ -25,7 +25,7 @@ body:
     id: version
     attributes:
       label: Swarmplay Version
-      placeholder: "e.g. 0.1.0 (installer / portable / AppImage / deb / rpm)"
+      placeholder: "e.g. 0.3.1 (installer / portable / AppImage / deb / rpm / tar.gz)"
     validations:
       required: true
   - type: textarea
@@ -47,5 +47,5 @@ body:
     id: logs
     attributes:
       label: Masked log excerpt
-      description: Paste relevant lines from `swarmplay.log`, `outpace.log`, or `mpv.log` (verify all content IDs and infohashes are masked).
+      description: Paste relevant lines from `swarmplay.log`, `supervisor.log`, `outpace.log`, `outpace-local.log`, or `mpv.log` (verify all content IDs and infohashes are masked).
       render: text

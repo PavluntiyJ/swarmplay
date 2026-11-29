@@ -29,7 +29,7 @@ Key reasons:
 
 ## Consequences
 
-- Every `ureq::Agent` in Swarmplay must be constructed via `swarmplay::http::build_http_agent` (or `build_http_agent_with_roots` in tests).
+- Every `ureq::Agent` in Swarmplay must be constructed via `swarmplay::http::build_http_agent`, `swarmplay::http::build_loopback_agent` (local engine calls on `127.0.0.1`), or `build_http_agent_with_roots` in tests.
 - `Cargo.toml` no longer enables `native-tls`; Linux packaging in Phase 3 does not depend on OpenSSL development headers or runtime `libssl` SONAME matching.
 - `swarmplay --diagnose` verifies live HTTPS connectivity against the pinned `mpv` URL using `HEAD` (with a 64-byte `Range` `GET` fallback) so broken TLS configuration or blocked HTTPS access is caught immediately.
 

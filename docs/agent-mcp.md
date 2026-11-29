@@ -14,6 +14,13 @@
 | `context7` | `https://mcp.context7.com/mcp` |
 | `microsoft-learn` | `https://learn.microsoft.com/api/mcp` |
 
+What they are for:
+
+- **Context7**: version-specific documentation for the Rust crates pinned in `Cargo.lock`, Inno Setup, Renovate, GitHub Actions, AppImage tooling, `mpv`, and `uosc`, instead of stale model memory.
+- **Microsoft Learn**: official Windows API and platform documentation (`HKCU\Software\Classes` URL protocol handlers, Job Objects and `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, `CREATE_NO_WINDOW`, Windows Firewall, code signing).
+
+For GitHub issues, pull requests, releases, and workflow runs, use the locally authenticated `gh` CLI rather than a GitHub MCP server. Do not add other MCP servers to these files without maintainer approval.
+
 Rules for these files: remote HTTPS endpoints only; no `command`, `args`, `env`, or `headers`; no `npx`; no secrets or absolute paths. A cloned repository must never be able to run local code through its MCP config.
 
 ## Trust and approval per client

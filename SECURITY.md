@@ -2,7 +2,7 @@
 
 ## Scope
 
-Swarmplay acts as an OS protocol handler (`acestream://`) launched directly from untrusted web pages and external applications. Because of this trust boundary:
+Swarmplay acts as an OS protocol handler (`acestream://`) and as the handler for local `.acelive` transport files, launched directly from untrusted web pages, downloaded files, and external applications. A local `.acelive` file is parsed by the launcher, served over a per-session loopback `LocalTransportServer`, and played by an isolated engine process ([ADR 0008](docs/adr/0008-local-acelive-files.md)). Because of this trust boundary:
 
 - **Input parsing, argument injection, URL handling, and process invocation bugs are treated as security vulnerabilities.**
 - **Third-party download verification (SHA-256 checks and atomic staging) bugs are treated as security vulnerabilities.**

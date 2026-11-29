@@ -20,7 +20,7 @@ Download the latest release for your platform from **[GitHub Releases](https://g
 | **Linux x86_64** | `swarmplay-<version>-x86_64.AppImage` | Single-file executable for current distributions; uses the system `mpv`, or Flatpak `io.mpv.Mpv` when no system `mpv` is installed. |
 | **Debian / Ubuntu** | `swarmplay_<version>_amd64.deb` | Depends on the system `mpv` package. |
 | **Fedora** | `swarmplay-<version>-1.x86_64.rpm` | Requires the system `mpv` package (`sudo dnf install ./swarmplay-<version>-1.x86_64.rpm`). |
-| **Linux x86_64 (Portable)** | `swarmplay-<version>-linux-x86_64.tar.gz` | Unpack anywhere and run `./swarmplay`; for Arch-based and other distributions without a package. Uses the system `mpv`. |
+| **Linux x86_64 (Portable)** | `swarmplay-<version>-linux-x86_64.tar.gz` | Unpack anywhere and run `./swarmplay`; for Arch-based and other distributions without a package. Uses the system `mpv`, or Flatpak `io.mpv.Mpv` when no system `mpv` is installed. |
 
 > [!IMPORTANT]
 > **Windows internet requirement**: To keep Swarmplay's own release archives minimal and fully compliant with open-source source distribution obligations, `mpv` is **not** bundled inside the Windows installer or portable `.zip`. Both download the pinned `mpv` archive from SourceForge and verify its SHA-256 checksum automatically. **Offline installation on Windows is not supported.**
@@ -68,7 +68,7 @@ Early releases of Swarmplay are **unsigned**. When running the installer or port
 ## Developer Guide
 
 ### Prerequisites
-- Rust toolchain pinned in [`rust-toolchain.toml`](rust-toolchain.toml) (`1.99.1`)
+- Rust toolchain pinned in [`rust-toolchain.toml`](rust-toolchain.toml) (`1.100.1`; MSRV `1.99.1` in `Cargo.toml`)
 - `cargo-deny` (optional locally, enforced in CI)
 
 ### Build & Local Checks
@@ -78,10 +78,12 @@ git config core.hooksPath .githooks
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
+cargo deny check
 bash scripts/check-hygiene.sh
+python scripts/check-mcp-configs.py
 ```
 
-Linux packages (`.rpm`, `.deb`, AppImage) are built with `bash scripts/build-linux-packages.sh all`; see [docs/packaging.md](docs/packaging.md#linux-packages).
+Linux packages (`.rpm`, `.deb`, AppImage, portable `.tar.gz`) are built with `bash scripts/build-linux-packages.sh all`; see [docs/packaging.md](docs/packaging.md#linux-packages).
 
 See [docs/architecture.md](docs/architecture.md), [docs/engine-notes.md](docs/engine-notes.md), [docs/packaging.md](docs/packaging.md), [docs/releasing.md](docs/releasing.md), and [CONTRIBUTING.md](CONTRIBUTING.md) for architecture details, ADRs, and contribution rules.
 
