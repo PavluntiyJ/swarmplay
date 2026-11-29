@@ -26,6 +26,11 @@ const SAMPLE_ID: &str = "0123456789abcdef0123456789abcdef01234567";
 ///   so this exits immediately.
 /// - When spawned by `build_outpace_command` with argument `"serve"`, `libtest` runs only this
 ///   function, acting as an in-repo fake `outpace serve` HTTP `/healthz` process.
+///
+/// `"serve"` is a substring filter: any other test whose name contains it also runs inside the
+/// fake engine process and starts its own engine there, recursively. Never name another test in
+/// a file with a fake `serve` entry point `*serve*` (`fake_engine_entry_points_are_unique`
+/// checks all test files).
 #[test]
 fn serve() {
     let (Ok(bind), Ok(_rtmp), Ok(_data)) = (
@@ -350,7 +355,7 @@ fn supervisor_reports_io_error_when_binary_is_missing() {
 }
 
 #[test]
-fn supervisor_reports_startup_timeout_when_binary_never_serves_healthz() {
+fn supervisor_reports_startup_timeout_when_binary_never_answers_healthz() {
     let root = unique_temp_dir("startup-timeout");
     let paths = AppPaths::from_dirs(root.join("data"), root.join("config"));
     paths.ensure_dirs().expect("create test dirs");
@@ -389,7 +394,45 @@ fn supervisor_reports_startup_timeout_when_binary_never_serves_healthz() {
         "port {port} must be free after supervisor stops hanging child"
     );
 
+    // Windows cannot delete the open log file: close it first.
+    drop(logger);
     let _ = fs::remove_dir_all(root);
+}
+
+/// Every test binary that doubles as a fake engine is started with the libtest filter `serve`,
+/// which matches by substring. Another test with `serve` in its name would then also run inside
+/// the fake engine, start a nested engine, and leave its temp directory behind when killed.
+#[test]
+fn fake_engine_entry_points_are_unique() {
+    let tests_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let mut offenders = Vec::new();
+    for entry in fs::read_dir(&tests_dir).expect("read tests dir") {
+        let path = entry.expect("dir entry").path();
+        if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+            continue;
+        }
+        let source = fs::read_to_string(&path).expect("read test source");
+        if !source.contains("fn serve()") {
+            continue;
+        }
+        for (idx, line) in source.lines().enumerate() {
+            let Some(rest) = line.trim_start().strip_prefix("fn ") else {
+                continue;
+            };
+            let name: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            if name != "serve" && name.contains("serve") {
+                offenders.push(format!("{}:{}: {name}", path.display(), idx + 1));
+            }
+        }
+    }
+    assert!(
+        offenders.is_empty(),
+        "functions named *serve* in a test file with a fake `serve` engine:\n{}",
+        offenders.join("\n")
+    );
 }
 
 #[test]
