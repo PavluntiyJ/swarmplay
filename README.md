@@ -1,6 +1,6 @@
 # Swarmplay
 
-A lightweight, ad-free, open-source **"click a link and watch"** player launcher for public, unencrypted P2P live streams — powered by the [Outpace](https://github.com/outpace-stream/outpace-engine) engine and [mpv](https://mpv.io) with [uosc](https://github.com/tomasklaen/uosc).
+A lightweight, ad-free, open-source launcher for public, unencrypted P2P live streams: click a link and watch in [mpv](https://mpv.io) with [uosc](https://github.com/tomasklaen/uosc), powered by the [Outpace](https://github.com/outpace-stream/outpace-engine) engine.
 
 Swarmplay opens `acestream://` links and `.acelive` files from your browser, file manager, or command line.
 

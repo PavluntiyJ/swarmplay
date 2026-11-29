@@ -395,7 +395,7 @@ fn desktop_entry_contents(exec_program: &str) -> String {
          Type=Application\n\
          Name=Swarmplay\n\
          GenericName=P2P live stream player\n\
-         Comment=Play stream links with mpv\n\
+         Comment=Play P2P live stream links with mpv\n\
          Exec={exec_program} %u\n\
          TryExec={try_exec}\n\
          Icon=swarmplay\n\

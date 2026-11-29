@@ -2,7 +2,7 @@
 Type=Application
 Name=Swarmplay
 GenericName=P2P live stream player
-Comment=Play stream links with mpv
+Comment=Play P2P live stream links with mpv
 Exec=swarmplay
 TryExec=swarmplay
 Icon=swarmplay
