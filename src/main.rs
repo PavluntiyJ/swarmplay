@@ -850,6 +850,7 @@ fn run_player_window(
 fn start_isolated_local_engine(
     paths: &AppPaths,
     config: &AppConfig,
+    data_dir: &engine::IsolatedDataDir,
     logger: &Logger,
 ) -> Result<(u16, engine::ManagedChild), String> {
     let bin = engine::resolve_outpace_binary()
@@ -860,15 +861,21 @@ fn start_isolated_local_engine(
             i18n::error_prefix::ENGINE_START
         )
     })?;
-    let mut cmd =
-        engine::process::build_isolated_local_transport_outpace_command(&bin, port, paths, config);
-    let mut child = match Logger::new_named(&paths.logs_dir, "outpace.log") {
+    let mut cmd = engine::process::build_isolated_local_transport_outpace_command(
+        &bin,
+        port,
+        paths,
+        config,
+        data_dir.path(),
+    );
+    // Own log file: the shared engine may be writing `outpace.log` at the same time.
+    let mut child = match Logger::new_named(&paths.logs_dir, "outpace-local.log") {
         Ok(outpace_logger) => {
             engine::ManagedChild::spawn_logged(&mut cmd, Arc::new(outpace_logger))
         }
         Err(err) => {
             logger.warn(&format!(
-                "Could not open outpace.log ({err}); spawning without child pipe logging"
+                "Could not open outpace-local.log ({err}); spawning without child pipe logging"
             ));
             engine::ManagedChild::spawn(&mut cmd)
         }
@@ -1073,7 +1080,18 @@ fn handle_play_local_acelive(
 ) -> Result<(), String> {
     let transport = engine::LocalTransportServer::start(acelive_path)
         .map_err(|e| format!("{}: {e}", i18n::error_prefix::ENGINE_START))?;
-    let (isolated_port, mut isolated_child) = start_isolated_local_engine(paths, config, logger)?;
+    // Declared before the engine child so it is dropped (removed) only after the child has
+    // been stopped and waited for, on every return path.
+    let isolated_data =
+        engine::IsolatedDataDir::create(&engine::isolated_data_root(paths), std::process::id())
+            .map_err(|e| {
+                format!(
+                    "{}: failed to create isolated engine data directory: {e}",
+                    i18n::error_prefix::ENGINE_START
+                )
+            })?;
+    let (isolated_port, mut isolated_child) =
+        start_isolated_local_engine(paths, config, &isolated_data, logger)?;
     logger.info(&format!(
         "Isolated Outpace engine ready on 127.0.0.1:{isolated_port}"
     ));

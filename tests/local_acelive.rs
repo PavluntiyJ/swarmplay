@@ -186,6 +186,30 @@ fn serve() {
     }
 }
 
+/// The one running isolated engine's data directory (`data/outpace-local/<launcher pid>`).
+fn single_isolated_dir(h: &Harness) -> PathBuf {
+    let dirs = h.isolated_data_dirs();
+    assert_eq!(
+        dirs.len(),
+        1,
+        "expected exactly one isolated engine data directory, found {dirs:?}\n{}",
+        h.diagnostics()
+    );
+    dirs.into_iter().next().unwrap_or_default()
+}
+
+/// The isolated engine must never touch the shared engine's node identity or peer cache.
+fn assert_shared_data_untouched(h: &Harness) {
+    let shared = h.root.join("data").join("outpace");
+    for name in ["isolated.pid", "fetched-transport.bin"] {
+        assert!(
+            !shared.join(name).exists(),
+            "isolated engine wrote {name} into the shared data directory\n{}",
+            h.diagnostics()
+        );
+    }
+}
+
 fn wait_for_request_prefix(h: &Harness, prefix: &str, timeout: Duration) -> bool {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
@@ -224,14 +248,20 @@ fn local_acelive_file_with_spaces_plays_via_isolated_engine() {
         h.diagnostics()
     );
 
-    let fetched = fs::read(
+    let isolated_dir = single_isolated_dir(&h);
+    let fetched = fs::read(isolated_dir.join("fetched-transport.bin"))
+        .expect("fake engine should have fetched .acelive bytes from LocalTransportServer");
+    assert_eq!(fetched, payload);
+    assert_shared_data_untouched(&h);
+    assert!(
         h.root
             .join("data")
-            .join("outpace")
-            .join("fetched-transport.bin"),
-    )
-    .expect("fake engine should have fetched .acelive bytes from LocalTransportServer");
-    assert_eq!(fetched, payload);
+            .join("logs")
+            .join("outpace-local.log")
+            .exists(),
+        "isolated engine output must go to outpace-local.log\n{}",
+        h.diagnostics()
+    );
 
     assert!(
         !h.root.join("data").join("engine.json").exists(),
@@ -271,26 +301,22 @@ fn dropped_acelive_file_plays_in_waiting_window_and_cleans_up_on_switch() {
         "dropped .acelive file did not play in waiting window\n{}",
         h.diagnostics()
     );
-    let fetched = fs::read(
-        h.root
-            .join("data")
-            .join("outpace")
-            .join("fetched-transport.bin"),
-    )
-    .expect("fake engine should have fetched dropped .acelive bytes");
+    let isolated_dir = single_isolated_dir(&h);
+    let fetched = fs::read(isolated_dir.join("fetched-transport.bin"))
+        .expect("fake engine should have fetched dropped .acelive bytes");
     assert_eq!(fetched, payload);
+    assert_shared_data_untouched(&h);
     assert!(
         !h.root.join("data").join("engine.json").exists(),
         "isolated .acelive playback must not write data/engine.json\n{}",
         h.diagnostics()
     );
 
-    let isolated_pid: u32 =
-        fs::read_to_string(h.root.join("data").join("outpace").join("isolated.pid"))
-            .expect("read isolated.pid")
-            .trim()
-            .parse()
-            .expect("parse isolated.pid");
+    let isolated_pid: u32 = fs::read_to_string(isolated_dir.join("isolated.pid"))
+        .expect("read isolated.pid")
+        .trim()
+        .parse()
+        .expect("parse isolated.pid");
     assert!(
         process_alive(isolated_pid),
         "isolated engine pid {isolated_pid} should be running"
@@ -317,6 +343,15 @@ fn dropped_acelive_file_plays_in_waiting_window_and_cleans_up_on_switch() {
     assert!(
         !process_alive(isolated_pid),
         "isolated engine (pid {isolated_pid}) did not stop after switching away from .acelive\n{}",
+        h.diagnostics()
+    );
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while isolated_dir.exists() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(100));
+    }
+    assert!(
+        !isolated_dir.exists(),
+        "isolated engine data directory was not removed after the session ended\n{}",
         h.diagnostics()
     );
     assert!(

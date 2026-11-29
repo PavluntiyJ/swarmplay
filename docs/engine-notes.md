@@ -79,7 +79,7 @@ All Outpace daemon settings are read once at startup:
 | --- | --- | --- | --- |
 | `OUTPACE_BIND` | `127.0.0.1:6878` | `127.0.0.1:<random free port>` (`preferred_port` in `config.toml` to pin one) | Loopback-only; avoids colliding with other local P2P engines on the common default port `6878`. |
 | `OUTPACE_RTMP_BIND` | `127.0.0.1:1935` | `127.0.0.1:0` | Ephemeral loopback port avoids conflicts on `1935`. |
-| `OUTPACE_DATA_DIR` | platform data dir + `outpace` | `<swarmplay_data_dir>/outpace` | Stores node identity and warm peer cache cleanly under Swarmplay's directory. |
+| `OUTPACE_DATA_DIR` | platform data dir + `outpace` | `<swarmplay_data_dir>/outpace` | Stores node identity and warm peer cache cleanly under Swarmplay's directory. The isolated local `.acelive` engine uses its own throwaway `<swarmplay_data_dir>/outpace-local/<launcher pid>` instead ([ADR 0008](adr/0008-local-acelive-files.md)). |
 | `OUTPACE_ENABLE_INBOUND` | `true` | `0` | Outbound-only by default (no listening peer port, no Windows Firewall prompt). Configurable to `1` for full-participant mode. |
 | `OUTPACE_ENABLE_SEEDING` | `true` | `1` | Uploads to connected outbound peers (reciprocal seeding). |
 | `OUTPACE_PEER_LISTEN` | `0.0.0.0:8621` | `0.0.0.0:8621` (used only when inbound is enabled) | TCP-only listener when `OUTPACE_ENABLE_INBOUND=1` (no UDP listener; DHT/trackers use outbound ephemeral UDP). |

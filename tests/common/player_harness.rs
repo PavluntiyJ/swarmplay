@@ -249,11 +249,36 @@ impl Harness {
         self.root.join("data").join("outpace").join("requests.log")
     }
 
-    pub fn requests(&self) -> Vec<String> {
-        fs::read_to_string(self.requests_log())
+    /// Per-session data directories of isolated local `.acelive` engines
+    /// (`data/outpace-local/<launcher pid>`) that currently exist.
+    #[allow(dead_code)]
+    pub fn isolated_data_dirs(&self) -> Vec<PathBuf> {
+        fs::read_dir(self.root.join("data").join("outpace-local"))
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|p| p.is_dir())
+                    .collect()
+            })
             .unwrap_or_default()
-            .lines()
-            .map(str::to_owned)
+    }
+
+    /// Requests seen by the shared engine plus any running isolated engine.
+    pub fn requests(&self) -> Vec<String> {
+        std::iter::once(self.requests_log())
+            .chain(
+                self.isolated_data_dirs()
+                    .into_iter()
+                    .map(|d| d.join("requests.log")),
+            )
+            .flat_map(|log| {
+                fs::read_to_string(log)
+                    .unwrap_or_default()
+                    .lines()
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            })
             .collect()
     }
 

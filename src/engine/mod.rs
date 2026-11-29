@@ -1,6 +1,7 @@
 //! Outpace engine lifecycle, port selection, process supervision, and locking.
 
 pub mod api;
+pub mod isolated_data;
 pub mod local_transport;
 pub mod port;
 pub mod process;
@@ -12,6 +13,7 @@ use std::fmt;
 use std::path::PathBuf;
 
 pub use api::{ApiMode, EngineApi, OutpaceApi, StreamEndpoints, StreamRoutes};
+pub use isolated_data::{IsolatedDataDir, isolated_data_root};
 pub use local_transport::LocalTransportServer;
 pub use port::{probe_healthz, select_loopback_port};
 pub use process::{ManagedChild, build_outpace_command, resolve_outpace_binary};
