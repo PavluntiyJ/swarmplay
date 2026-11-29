@@ -13,7 +13,7 @@ use crate::config::{AppConfig, AppPaths};
 use crate::engine::port::{probe_healthz_detailed, select_loopback_port};
 use crate::engine::process::{ManagedChild, build_outpace_command, resolve_outpace_binary};
 use crate::engine::state::read_engine_state;
-use crate::engine::wait_for_healthz;
+use crate::engine::{EngineError, wait_for_child_healthz};
 use crate::http::{HttpTimeouts, build_http_agent};
 use crate::input::mask_sensitive;
 use crate::logging::Logger;
@@ -439,35 +439,35 @@ fn trial_run_outpace(
         .ensure_dirs()
         .map_err(|e| format!("failed creating temp diagnose dirs: {e}"))?;
 
-    let result = (|| {
-        let port = select_loopback_port(0).map_err(|e| format!("select port failed: {e}"))?;
-        let mut cmd = build_outpace_command(outpace_bin, port, &paths, config);
-        let child_logger = Logger::new_named(&paths.logs_dir, "outpace-diagnose.log")
-            .map_err(|e| format!("failed opening temp diagnose log: {e}"))?;
-        let started = Instant::now();
-        let mut child = ManagedChild::spawn_logged(&mut cmd, Arc::new(child_logger))
-            .map_err(|e| format!("failed spawning outpace: {e}"))?;
+    let result =
+        (|| {
+            let port = select_loopback_port(0).map_err(|e| format!("select port failed: {e}"))?;
+            let mut cmd = build_outpace_command(outpace_bin, port, &paths, config);
+            let child_logger = Logger::new_named(&paths.logs_dir, "outpace-diagnose.log")
+                .map_err(|e| format!("failed opening temp diagnose log: {e}"))?;
+            let started = Instant::now();
+            let mut child = ManagedChild::spawn_logged(&mut cmd, Arc::new(child_logger))
+                .map_err(|e| format!("failed spawning outpace: {e}"))?;
 
-        let healthy = wait_for_healthz(port, Duration::from_secs(10));
-        let detail = if healthy {
-            probe_healthz_detailed(port, Duration::from_millis(500))
-                .unwrap_or_else(|_| "HTTP 200 ok".to_owned())
-        } else {
-            let err = probe_healthz_detailed(port, Duration::from_millis(250))
-                .err()
-                .unwrap_or_else(|| "timed out".to_owned());
-            let exited = child.try_wait().ok().flatten().map(|s| s.to_string());
+            let detail = wait_for_child_healthz(&mut child, port, Duration::from_secs(10))
+                .map_err(|err| match err {
+                    EngineError::PrematureExit { status: Some(code) } => {
+                        format!("exited with code {code} before /healthz")
+                    }
+                    EngineError::PrematureExit { status: None } => {
+                        "exited via signal before /healthz".to_owned()
+                    }
+                    EngineError::StartupTimeout { .. } => {
+                        format!("timed out waiting for 127.0.0.1:{port}/healthz")
+                    }
+                    EngineError::Io { context, source } => format!("{context}: {source}"),
+                    EngineError::OutpaceNotFound(_) => err.to_string(),
+                })?;
+
+            let elapsed_ms = started.elapsed().as_millis();
             child.stop_gracefully();
-            return Err(match exited {
-                Some(status) => format!("exited with {status} before /healthz ({err})"),
-                None => format!("timed out waiting for 127.0.0.1:{port}/healthz ({err})"),
-            });
-        };
-
-        let elapsed_ms = started.elapsed().as_millis();
-        child.stop_gracefully();
-        Ok((port, elapsed_ms, detail))
-    })();
+            Ok((port, elapsed_ms, detail))
+        })();
 
     let _ = fs::remove_dir_all(&temp_root);
     result

@@ -162,8 +162,8 @@ fn starts_with_any_remote_scheme(s: &str) -> bool {
         || s.contains("://")
 }
 
-/// Validates a local `.acelive` transport file: regular file, `1..=1 MiB`, and starts with `b'd'`.
-pub fn validate_local_acelive_file(path: &Path) -> Result<PathBuf, InputError> {
+/// Reads and validates a local `.acelive` transport file: regular file, `1..=1 MiB`, and starts with `b'd'`.
+pub fn read_validated_local_acelive(path: &Path) -> Result<Vec<u8>, InputError> {
     let meta = fs::metadata(path)
         .map_err(|err| InputError::InvalidLocalFile(format!("cannot read file metadata: {err}")))?;
     if !meta.is_file() {
@@ -202,6 +202,12 @@ pub fn validate_local_acelive_file(path: &Path) -> Result<PathBuf, InputError> {
         ));
     }
 
+    Ok(bytes)
+}
+
+/// Validates a local `.acelive` transport file: regular file, `1..=1 MiB`, and starts with `b'd'`.
+pub fn validate_local_acelive_file(path: &Path) -> Result<PathBuf, InputError> {
+    let _ = read_validated_local_acelive(path)?;
     Ok(fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()))
 }
 

@@ -3,7 +3,6 @@
 //! Serves a single validated `.acelive` payload on `127.0.0.1:<port>/<32-hex-token>/stream.acelive`
 //! for an isolated per-session `outpace serve` process (ADR 0008).
 
-use std::fs;
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::Path;
@@ -12,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use crate::input::MAX_LOCAL_TRANSPORT_BYTES;
+use crate::input::read_validated_local_acelive;
 use crate::private_fs::random_tag;
 
 const MAX_REQUEST_HEAD_BYTES: usize = 4096;
@@ -31,7 +30,7 @@ pub struct LocalTransportServer {
 impl LocalTransportServer {
     /// Reads and validates `file_path`, binds `127.0.0.1:0`, and starts serving the payload.
     pub fn start(file_path: &Path) -> Result<Self, String> {
-        let payload = read_validated_payload(file_path)?;
+        let payload = read_validated_local_acelive(file_path).map_err(|err| err.to_string())?;
 
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .map_err(|err| format!("failed to bind local transport server: {err}"))?;
@@ -93,44 +92,6 @@ impl Drop for LocalTransportServer {
     }
 }
 
-fn read_validated_payload(file_path: &Path) -> Result<Vec<u8>, String> {
-    let meta = fs::metadata(file_path)
-        .map_err(|err| format!("failed to inspect local .acelive file: {err}"))?;
-    if !meta.is_file() {
-        return Err("local .acelive path is not a regular file".to_owned());
-    }
-    if meta.len() == 0 {
-        return Err("local .acelive file is empty".to_owned());
-    }
-    if meta.len() > MAX_LOCAL_TRANSPORT_BYTES as u64 {
-        return Err(format!(
-            "local .acelive file exceeds maximum size ({} > {MAX_LOCAL_TRANSPORT_BYTES} bytes)",
-            meta.len()
-        ));
-    }
-
-    let file = fs::File::open(file_path)
-        .map_err(|err| format!("failed to open local .acelive file: {err}"))?;
-    let mut bytes = Vec::with_capacity((meta.len() as usize).min(MAX_LOCAL_TRANSPORT_BYTES));
-    file.take((MAX_LOCAL_TRANSPORT_BYTES + 1) as u64)
-        .read_to_end(&mut bytes)
-        .map_err(|err| format!("failed to read local .acelive file: {err}"))?;
-
-    if bytes.is_empty() {
-        return Err("local .acelive file is empty".to_owned());
-    }
-    if bytes.len() > MAX_LOCAL_TRANSPORT_BYTES {
-        return Err(format!(
-            "local .acelive file exceeds maximum size ({} > {MAX_LOCAL_TRANSPORT_BYTES} bytes)",
-            bytes.len()
-        ));
-    }
-    if bytes[0] != b'd' {
-        return Err("local .acelive file is not a valid bencoded descriptor".to_owned());
-    }
-    Ok(bytes)
-}
-
 fn handle_connection(stream: &mut TcpStream, expected_path: &str, payload: &[u8]) {
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
@@ -179,6 +140,8 @@ fn read_request_head(stream: &mut TcpStream) -> String {
 mod tests {
     use super::*;
     use crate::http::{HttpTimeouts, build_loopback_agent};
+    use crate::input::MAX_LOCAL_TRANSPORT_BYTES;
+    use std::fs;
 
     #[test]
     fn serves_valid_acelive_on_get_and_head_and_rejects_other_paths() {

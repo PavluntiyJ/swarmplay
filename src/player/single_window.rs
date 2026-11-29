@@ -233,6 +233,11 @@ fn read_replies<R: io::Read>(reader: R) -> Replies {
 }
 
 #[cfg(windows)]
+type IpcStream = std::fs::File;
+#[cfg(unix)]
+type IpcStream = std::os::unix::net::UnixStream;
+
+#[cfg(windows)]
 pub(crate) fn connect(endpoint: &str) -> io::Result<std::fs::File> {
     const ERROR_PIPE_BUSY: i32 = 231;
     let mut last_err = None;
@@ -273,22 +278,46 @@ fn is_no_listener(err: &io::Error) -> bool {
     )
 }
 
-/// Returns the process id of the open single-window `mpv`, or `None` when no window is open.
-/// Used when Swarmplay is started without a link: the open window is focused instead of
-/// opening a second one.
-pub fn existing_window_pid(endpoint: &str, timeout: Duration) -> Result<Option<u32>, String> {
+/// Connects to `endpoint`, writes `payload`, and reads the parsed reply on a worker thread
+/// within `timeout`. Returns `Ok(None)` when no listener exists at `endpoint`.
+fn request_once<T, F>(
+    endpoint: &str,
+    payload: &str,
+    timeout: Duration,
+    parse: F,
+) -> Result<Option<T>, String>
+where
+    T: Send + 'static,
+    F: FnOnce(IpcStream) -> T + Send + 'static,
+{
     let mut conn = match connect(endpoint) {
         Ok(conn) => conn,
         Err(err) if is_no_listener(&err) => return Ok(None),
         Err(err) => return Err(format!("failed to connect to mpv IPC: {err}")),
     };
-    let request = json!({"command": ["get_property", "pid"], "request_id": REQ_PID});
-    conn.write_all(format!("{request}\n").as_bytes())
+    conn.write_all(payload.as_bytes())
         .and_then(|()| conn.flush())
         .map_err(|e| format!("failed to send mpv IPC request: {e}"))?;
 
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
+        let _ = tx.send(parse(conn));
+    });
+    // On timeout a synchronous pipe reader thread stays blocked until the handle closes.
+    rx.recv_timeout(timeout)
+        .map(Some)
+        .map_err(|_| "timed out waiting for mpv IPC reply".to_owned())
+}
+
+/// Returns the process id of the open single-window `mpv`, or `None` when no window is open.
+/// Used when Swarmplay is started without a link: the open window is focused instead of
+/// opening a second one.
+pub fn existing_window_pid(endpoint: &str, timeout: Duration) -> Result<Option<u32>, String> {
+    let payload = format!(
+        "{}\n",
+        json!({"command": ["get_property", "pid"], "request_id": REQ_PID})
+    );
+    let Some(reply) = request_once(endpoint, &payload, timeout, |conn| {
         // `None`: the connection closed without a reply (the window is closing).
         let mut reply = None;
         for line in BufReader::new(conn).lines() {
@@ -306,14 +335,16 @@ pub fn existing_window_pid(endpoint: &str, timeout: Duration) -> Result<Option<u
                 break;
             }
         }
-        let _ = tx.send(reply);
-    });
-    match rx.recv_timeout(timeout) {
-        Err(_) => Err("timed out waiting for mpv IPC reply".to_owned()),
+        reply
+    })?
+    else {
+        return Ok(None);
+    };
+    match reply {
         // Closed without answering: treat as no window, so a new one opens.
-        Ok(None) => Ok(None),
+        None => Ok(None),
         // A listener that answers without a pid is still an open window.
-        Ok(Some(pid)) => Ok(Some(pid.unwrap_or(0))),
+        Some(pid) => Ok(Some(pid.unwrap_or(0))),
     }
 }
 
@@ -352,25 +383,144 @@ fn read_current_stream_reply<R: io::Read>(reader: R) -> Option<String> {
 /// Returns the active stream URL of the open single-window `mpv`, `Some("")` when idle, or
 /// `None` when no listener exists or the IPC pipe closed before answering.
 pub fn current_stream_url(endpoint: &str, timeout: Duration) -> Result<Option<String>, String> {
-    let mut conn = match connect(endpoint) {
-        Ok(conn) => conn,
-        Err(err) if is_no_listener(&err) => return Ok(None),
-        Err(err) => return Err(format!("failed to connect to mpv IPC: {err}")),
-    };
     let req_stream = json!({"command": ["get_property", CURRENT_STREAM_PROPERTY], "request_id": REQ_STREAM_PROP});
     let req_path = json!({"command": ["get_property", "path"], "request_id": REQ_PATH});
     let payload = format!("{req_stream}\n{req_path}\n");
-    conn.write_all(payload.as_bytes())
-        .and_then(|()| conn.flush())
-        .map_err(|e| format!("failed to send mpv IPC request: {e}"))?;
+    Ok(request_once(endpoint, &payload, timeout, read_current_stream_reply)?.flatten())
+}
 
+/// Reason [`watch_stream_prefix`] stopped watching an existing window's stream URL.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WatchStop {
+    WindowClosed,
+    SwitchedAway,
+    Aborted,
+    ConnectFailed(String),
+}
+
+const WATCH_ID_STREAM: u64 = 1;
+const WATCH_ID_PATH: u64 = 2;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WatchSignal {
+    /// An observed property changed: re-read the window's stream.
+    Changed,
+    /// The IPC connection ended: the window is gone.
+    Closed,
+}
+
+/// Forwards one [`WatchSignal::Changed`] per observed property change, then
+/// [`WatchSignal::Closed`] when the connection ends.
+///
+/// The event payload is deliberately not trusted: older mpv builds (e.g. distribution mpv on
+/// Linux) do not report changes of `user-data` sub-keys, so an observed `stream_url` value can
+/// stay stale. A change only triggers a fresh [`current_stream_url`] read.
+fn read_watch_signals<R: io::Read>(reader: R, tx: &mpsc::Sender<WatchSignal>) {
+    for line in BufReader::new(reader).lines() {
+        let Ok(line) = line else { break };
+        let Ok(value) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        let is_watched_change = value.get("event").and_then(Value::as_str)
+            == Some("property-change")
+            && matches!(
+                value.get("id").and_then(Value::as_u64),
+                Some(WATCH_ID_STREAM | WATCH_ID_PATH)
+            );
+        if is_watched_change && tx.send(WatchSignal::Changed).is_err() {
+            return;
+        }
+    }
+    let _ = tx.send(WatchSignal::Closed);
+}
+
+/// Watches the open window until it closes, its stream no longer starts with
+/// `expected_prefix`, or `should_abort` returns `true`.
+///
+/// One IPC connection observes `user-data/swarmplay/stream_url` and `path`; each change (and
+/// the end of the initial `grace` period) leads to one [`current_stream_url`] read, which
+/// decides with the same rules as the former once-a-second poll. No timer polls the window.
+pub fn watch_stream_prefix(
+    endpoint: &str,
+    expected_prefix: &str,
+    grace: Duration,
+    mut should_abort: impl FnMut() -> bool,
+) -> WatchStop {
+    let mut conn = match connect(endpoint) {
+        Ok(conn) => conn,
+        Err(err) if is_no_listener(&err) => return WatchStop::WindowClosed,
+        Err(err) => return WatchStop::ConnectFailed(err.to_string()),
+    };
+    #[cfg(unix)]
+    let _ = conn.set_read_timeout(None);
+
+    let commands = [
+        json!({"command": ["disable_event", "all"]}),
+        json!({"command": ["enable_event", "property-change"]}),
+        json!({"command": ["observe_property", WATCH_ID_STREAM, CURRENT_STREAM_PROPERTY]}),
+        json!({"command": ["observe_property", WATCH_ID_PATH, "path"]}),
+    ];
+    let mut payload = String::new();
+    for cmd in commands {
+        payload.push_str(&cmd.to_string());
+        payload.push('\n');
+    }
+    if let Err(err) = conn
+        .write_all(payload.as_bytes())
+        .and_then(|()| conn.flush())
+    {
+        return WatchStop::ConnectFailed(format!("failed to subscribe to mpv IPC: {err}"));
+    }
+
+    #[cfg(unix)]
+    let shutdown_handle = conn.try_clone().ok();
     let (tx, rx) = mpsc::channel();
-    thread::spawn(move || {
-        let _ = tx.send(read_current_stream_reply(conn));
-    });
-    match rx.recv_timeout(timeout) {
-        Err(_) => Err("timed out waiting for mpv IPC reply".to_owned()),
-        Ok(reply) => Ok(reply),
+    let reader = thread::spawn(move || read_watch_signals(conn, &tx));
+    // Unix: unblock and join the reader. Windows: a synchronous pipe read cannot be
+    // interrupted; the reader ends with the connection or with the launcher process.
+    let finish = |stop: WatchStop| {
+        #[cfg(unix)]
+        {
+            if let Some(stream) = &shutdown_handle {
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+            }
+            let _ = reader.join();
+        }
+        #[cfg(not(unix))]
+        drop(reader);
+        stop
+    };
+
+    let grace_deadline = std::time::Instant::now() + grace;
+    // Check once when the grace period ends even if nothing changed meanwhile.
+    let mut check_pending = true;
+    loop {
+        if should_abort() {
+            return finish(WatchStop::Aborted);
+        }
+        match rx.recv_timeout(Duration::from_millis(250)) {
+            Ok(WatchSignal::Changed) => {
+                // Coalesce a burst of changes into one check.
+                while let Ok(WatchSignal::Changed) = rx.try_recv() {}
+                check_pending = true;
+            }
+            Ok(WatchSignal::Closed) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return finish(WatchStop::WindowClosed);
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        if check_pending && std::time::Instant::now() >= grace_deadline {
+            check_pending = false;
+            match current_stream_url(endpoint, Duration::from_secs(2)) {
+                Ok(None) => return finish(WatchStop::WindowClosed),
+                Ok(Some(url)) if !url.starts_with(expected_prefix) => {
+                    return finish(WatchStop::SwitchedAway);
+                }
+                Ok(Some(_)) => {}
+                // Busy or slow window: try again on the next tick.
+                Err(_) => check_pending = true,
+            }
+        }
     }
 }
 
@@ -383,24 +533,9 @@ pub fn try_handoff(
     req: &SwitchRequest<'_>,
     timeout: Duration,
 ) -> Result<HandoffOutcome, String> {
-    let mut conn = match connect(endpoint) {
-        Ok(conn) => conn,
-        Err(err) if is_no_listener(&err) => return Ok(HandoffOutcome::NoWindow),
-        Err(err) => return Err(format!("failed to connect to mpv IPC: {err}")),
+    let Some(replies) = request_once(endpoint, &build_requests(req), timeout, read_replies)? else {
+        return Ok(HandoffOutcome::NoWindow);
     };
-
-    conn.write_all(build_requests(req).as_bytes())
-        .and_then(|()| conn.flush())
-        .map_err(|e| format!("failed to send mpv IPC request: {e}"))?;
-
-    let (tx, rx) = mpsc::channel();
-    thread::spawn(move || {
-        let _ = tx.send(read_replies(conn));
-    });
-    // On timeout the reader thread stays blocked on the pipe; the launcher exits soon after.
-    let replies = rx
-        .recv_timeout(timeout)
-        .map_err(|_| "timed out waiting for mpv IPC reply".to_owned())?;
 
     match replies.switch_ok {
         Some(Ok(())) => Ok(HandoffOutcome::HandedOff {
@@ -629,5 +764,37 @@ mod tests {
         let closed =
             "{\"data\":\"http://127.0.0.1:1234/x\",\"request_id\":1,\"error\":\"success\"}\n";
         assert_eq!(read_current_stream_reply(closed.as_bytes()), None);
+    }
+
+    #[test]
+    fn watch_reader_signals_observed_changes_and_close() {
+        // Every change of an observed id is a signal (values are re-read, never trusted);
+        // replies, other events and other ids are ignored; the end of the stream is Closed.
+        let input = concat!(
+            "{\"request_id\":0,\"error\":\"success\"}\n",
+            "{\"event\":\"property-change\",\"id\":1,\"data\":\"http://127.0.0.1:43210/s\"}\n",
+            "{\"event\":\"property-change\",\"id\":2}\n",
+            "{\"event\":\"property-change\",\"id\":7,\"data\":\"x\"}\n",
+            "{\"event\":\"end-file\"}\n",
+            "not json\n",
+            "{\"event\":\"property-change\",\"id\":2,\"data\":\"\"}\n",
+        );
+        let (tx, rx) = mpsc::channel();
+        read_watch_signals(input.as_bytes(), &tx);
+        let signals: Vec<_> = rx.try_iter().collect();
+        assert_eq!(
+            signals,
+            vec![
+                WatchSignal::Changed,
+                WatchSignal::Changed,
+                WatchSignal::Changed,
+                WatchSignal::Closed,
+            ]
+        );
+
+        // The watcher dropped its receiver: the reader stops without panicking.
+        let (tx, rx) = mpsc::channel();
+        drop(rx);
+        read_watch_signals(input.as_bytes(), &tx);
     }
 }

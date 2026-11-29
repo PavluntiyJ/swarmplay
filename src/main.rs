@@ -893,48 +893,23 @@ fn start_isolated_local_engine(
     ));
 
     let started = Instant::now();
-    let deadline = started + ISOLATED_ENGINE_STARTUP_TIMEOUT;
-    let mut backoff = engine::port::HealthPollBackoff::new();
-    loop {
-        if let Ok(detail) = engine::port::probe_healthz_detailed(port, Duration::from_millis(250)) {
+    match engine::wait_for_child_healthz(&mut child, port, ISOLATED_ENGINE_STARTUP_TIMEOUT) {
+        Ok(detail) => {
             logger.debug(&format!(
                 "Isolated Outpace /healthz passed in {}ms ({detail})",
                 started.elapsed().as_millis()
             ));
-            return Ok((port, child));
+            Ok((port, child))
         }
-
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                return Err(format!(
-                    "{}: isolated Outpace exited prematurely (status={status})",
-                    i18n::error_prefix::ENGINE_START
-                ));
-            }
-            Ok(None) => {}
-            Err(err) => {
-                child.stop_gracefully();
-                return Err(format!(
-                    "{}: failed to poll isolated Outpace process: {err}",
-                    i18n::error_prefix::ENGINE_START
-                ));
-            }
-        }
-
-        let now = Instant::now();
-        if now >= deadline {
-            child.stop_gracefully();
-            return Err(format!(
-                "{}: isolated Outpace timed out on 127.0.0.1:{port}/healthz",
-                i18n::error_prefix::ENGINE_START
-            ));
-        }
-
-        thread::sleep(
-            deadline
-                .saturating_duration_since(now)
-                .min(backoff.next_delay()),
-        );
+        Err(engine::EngineError::PrematureExit { status }) => Err(format!(
+            "{}: isolated Outpace exited prematurely (status={status:?})",
+            i18n::error_prefix::ENGINE_START
+        )),
+        Err(engine::EngineError::StartupTimeout { .. }) => Err(format!(
+            "{}: isolated Outpace timed out on 127.0.0.1:{port}/healthz",
+            i18n::error_prefix::ENGINE_START
+        )),
+        Err(err) => Err(format!("{}: {err}", i18n::error_prefix::ENGINE_START)),
     }
 }
 
@@ -945,38 +920,56 @@ fn guard_isolated_handoff(
     logger: &Logger,
 ) {
     let prefix = format!("http://127.0.0.1:{isolated_port}/");
-    // Give mpv a moment to load the stream and publish user-data/swarmplay/stream_url.
-    for _ in 0..4 {
-        if !matches!(isolated_child.try_wait(), Ok(None)) {
-            return;
-        }
-        thread::sleep(Duration::from_millis(500));
-    }
-
-    loop {
-        if !matches!(isolated_child.try_wait(), Ok(None)) {
+    match single_window::watch_stream_prefix(endpoint, &prefix, Duration::from_secs(2), || {
+        !matches!(isolated_child.try_wait(), Ok(None))
+    }) {
+        single_window::WatchStop::Aborted => {
             logger.info("Isolated Outpace engine exited during handoff");
-            return;
         }
-        match single_window::current_stream_url(endpoint, IPC_HANDOFF_TIMEOUT) {
-            Ok(None) => {
-                logger.info("Swarmplay window closed; stopping isolated Outpace engine");
-                return;
+        single_window::WatchStop::WindowClosed => {
+            logger.info("Swarmplay window closed; stopping isolated Outpace engine");
+        }
+        single_window::WatchStop::SwitchedAway => {
+            logger.info(
+                "Swarmplay window switched away from local .acelive stream; stopping isolated Outpace engine",
+            );
+        }
+        single_window::WatchStop::ConnectFailed(err) => {
+            logger.debug(&format!(
+                "Isolated handoff IPC watch unavailable ({err}); falling back to poll"
+            ));
+            for _ in 0..4 {
+                if !matches!(isolated_child.try_wait(), Ok(None)) {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(500));
             }
-            Ok(Some(url)) if !url.starts_with(&prefix) => {
-                logger.info(
-                    "Swarmplay window switched away from local .acelive stream; stopping isolated Outpace engine",
-                );
-                return;
-            }
-            Ok(Some(_)) => {}
-            Err(err) => {
-                logger.debug(&format!(
-                    "Isolated handoff IPC poll failed ({err}); continuing to watch"
-                ));
+            loop {
+                if !matches!(isolated_child.try_wait(), Ok(None)) {
+                    logger.info("Isolated Outpace engine exited during handoff");
+                    return;
+                }
+                match single_window::current_stream_url(endpoint, IPC_HANDOFF_TIMEOUT) {
+                    Ok(None) => {
+                        logger.info("Swarmplay window closed; stopping isolated Outpace engine");
+                        return;
+                    }
+                    Ok(Some(url)) if !url.starts_with(&prefix) => {
+                        logger.info(
+                            "Swarmplay window switched away from local .acelive stream; stopping isolated Outpace engine",
+                        );
+                        return;
+                    }
+                    Ok(Some(_)) => {}
+                    Err(err) => {
+                        logger.debug(&format!(
+                            "Isolated handoff IPC poll failed ({err}); continuing to watch"
+                        ));
+                    }
+                }
+                thread::sleep(Duration::from_secs(1));
             }
         }
-        thread::sleep(Duration::from_secs(1));
     }
 }
 
@@ -1066,6 +1059,27 @@ fn try_handoff_to_existing_window(
     }
 }
 
+fn finish_handoff(
+    close_api: Option<OutpaceApi>,
+    previous_path: Option<&str>,
+    new_stream_url: &str,
+    mpv_pid: Option<u32>,
+    logger: &Logger,
+) {
+    if let Some(api) = close_api
+        && let Some(old_url) = api.closable_session_url(previous_path, new_stream_url)
+    {
+        match api.close_session(&old_url) {
+            Ok(code) => logger.info(&format!("Closed previous engine session (HTTP {code})")),
+            Err(err) => logger.warn(&format!("Failed to close previous engine session: {err}")),
+        }
+    }
+    if let Some(pid) = mpv_pid {
+        let focused = single_window::bring_window_to_front(pid);
+        logger.debug(&format!("Brought existing window to front: {focused}"));
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn handle_play_local_acelive(
     acelive_path: &Path,
@@ -1078,6 +1092,8 @@ fn handle_play_local_acelive(
     logger: &Arc<Logger>,
     debug_mode: bool,
 ) -> Result<(), String> {
+    let _engine_tailer =
+        debug_mode.then(|| LogTailer::start(paths.logs_dir.join("outpace-local.log"), "[engine]"));
     let transport = engine::LocalTransportServer::start(acelive_path)
         .map_err(|e| format!("{}: {e}", i18n::error_prefix::ENGINE_START))?;
     // Declared before the engine child so it is dropped (removed) only after the child has
@@ -1123,25 +1139,17 @@ fn handle_play_local_acelive(
     ) {
         // Release window.lock before guarding the handed-off session for its whole duration.
         drop(start_lock);
-        if let Ok(Some(state)) = engine::read_engine_state(&paths.engine_state_file) {
-            let shared_api = OutpaceApi::new(state.port);
-            if let Some(old_url) =
-                shared_api.closable_session_url(previous_path.as_deref(), &endpoints.stream_url)
-            {
-                match shared_api.close_session(&old_url) {
-                    Ok(code) => {
-                        logger.info(&format!("Closed previous engine session (HTTP {code})"))
-                    }
-                    Err(err) => {
-                        logger.warn(&format!("Failed to close previous engine session: {err}"))
-                    }
-                }
-            }
-        }
-        if let Some(pid) = mpv_pid {
-            let focused = single_window::bring_window_to_front(pid);
-            logger.debug(&format!("Brought existing window to front: {focused}"));
-        }
+        let shared_api = engine::read_engine_state(&paths.engine_state_file)
+            .ok()
+            .flatten()
+            .map(|state| OutpaceApi::new(state.port));
+        finish_handoff(
+            shared_api,
+            previous_path.as_deref(),
+            &endpoints.stream_url,
+            mpv_pid,
+            logger,
+        );
         if let Some(endpoint) = ipc_endpoint.as_deref() {
             guard_isolated_handoff(endpoint, isolated_port, &mut isolated_child, logger);
         }
@@ -1197,11 +1205,8 @@ fn handle_play(
     let _session_guard = SessionGuard::acquire(&paths.sessions_dir)
         .map_err(|e| format!("Failed to acquire playback session lock: {e}"))?;
 
-    let engine_tailer =
-        debug_mode.then(|| LogTailer::start(paths.logs_dir.join("outpace.log"), "[engine]"));
-
     if let Some(acelive_path) = target.selector.local_transport_file() {
-        let result = handle_play_local_acelive(
+        return handle_play_local_acelive(
             acelive_path,
             &target,
             &mpv_bin,
@@ -1212,11 +1217,10 @@ fn handle_play(
             logger,
             debug_mode,
         );
-        if let Some(tailer) = engine_tailer {
-            tailer.stop();
-        }
-        return result;
     }
+
+    let _engine_tailer =
+        debug_mode.then(|| LogTailer::start(paths.logs_dir.join("outpace.log"), "[engine]"));
 
     let engine_handle = engine::ensure_engine_running(paths, config, logger)
         .map_err(|e| format!("{}: {e}", i18n::error_prefix::ENGINE_START))?;
@@ -1242,25 +1246,17 @@ fn handle_play(
         target.display_id(),
         logger,
     ) {
-        if let Some(old_url) =
-            api.closable_session_url(previous_path.as_deref(), &endpoints.stream_url)
-        {
-            match api.close_session(&old_url) {
-                Ok(code) => logger.info(&format!("Closed previous engine session (HTTP {code})")),
-                Err(err) => logger.warn(&format!("Failed to close previous engine session: {err}")),
-            }
-        }
-        if let Some(pid) = mpv_pid {
-            let focused = single_window::bring_window_to_front(pid);
-            logger.debug(&format!("Brought existing window to front: {focused}"));
-        }
-        if let Some(tailer) = engine_tailer {
-            tailer.stop();
-        }
+        finish_handoff(
+            Some(api),
+            previous_path.as_deref(),
+            &endpoints.stream_url,
+            mpv_pid,
+            logger,
+        );
         return Ok(());
     }
 
-    let result = launch_player_for_endpoints(
+    launch_player_for_endpoints(
         &mpv_bin,
         &mpv_config_dir,
         exe_path,
@@ -1273,11 +1269,7 @@ fn handle_play(
         target.display_id(),
         ipc_endpoint.is_some(),
         start_lock,
-    );
-    if let Some(tailer) = engine_tailer {
-        tailer.stop();
-    }
-    result
+    )
 }
 
 fn create_launcher_logger(paths: &AppPaths, debug_mode: bool) -> Result<Arc<Logger>, String> {
@@ -1285,6 +1277,38 @@ fn create_launcher_logger(paths: &AppPaths, debug_mode: bool) -> Result<Arc<Logg
         .map_err(|e| format!("Logger error: {e}"))?
         .with_optional_console_echo(debug_mode.then_some("[launcher]"));
     Ok(Arc::new(logger))
+}
+
+fn env_path_override(name: &str) -> Option<PathBuf> {
+    env::var_os(name)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
+fn with_diagnose_context<T>(
+    exe_path: &Path,
+    exe_dir: &Path,
+    f: impl FnOnce(&DiagnoseContext<'_>) -> T,
+) -> Result<T, String> {
+    let paths = AppPaths::resolve();
+    let config =
+        AppConfig::load(&paths).map_err(|e| format!("{}: {e}", i18n::error_prefix::CONFIG))?;
+    let outpace_override = env_path_override("SWARMPLAY_OUTPACE_BIN");
+    let mpv_override = env_path_override("SWARMPLAY_MPV_BIN");
+    let ctx = DiagnoseContext {
+        exe_path,
+        exe_dir,
+        paths: &paths,
+        config: &config,
+        outpace_bin_override: outpace_override.as_deref(),
+        mpv_bin_override: mpv_override.as_deref(),
+        https_probe_url_override: None,
+        https_agent_override: None,
+        skip_https_probe: env_is_truthy("SWARMPLAY_DIAGNOSE_SKIP_HTTPS"),
+        #[cfg(windows)]
+        hkcu_subkey_override: None,
+    };
+    Ok(f(&ctx))
 }
 
 fn run(opts: &CliOptions, debug_mode: bool) -> Result<(), String> {
@@ -1308,29 +1332,7 @@ fn run(opts: &CliOptions, debug_mode: bool) -> Result<(), String> {
 
     match &opts.action {
         CliAction::Diagnose => {
-            let paths = AppPaths::resolve();
-            let config = AppConfig::load(&paths)
-                .map_err(|e| format!("{}: {e}", i18n::error_prefix::CONFIG))?;
-            let outpace_override = env::var_os("SWARMPLAY_OUTPACE_BIN")
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from);
-            let mpv_override = env::var_os("SWARMPLAY_MPV_BIN")
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from);
-            let ctx = DiagnoseContext {
-                exe_path: &exe_path,
-                exe_dir: &exe_dir,
-                paths: &paths,
-                config: &config,
-                outpace_bin_override: outpace_override.as_deref(),
-                mpv_bin_override: mpv_override.as_deref(),
-                https_probe_url_override: None,
-                https_agent_override: None,
-                skip_https_probe: env_is_truthy("SWARMPLAY_DIAGNOSE_SKIP_HTTPS"),
-                #[cfg(windows)]
-                hkcu_subkey_override: None,
-            };
-            let report = diagnose::run_diagnostics(&ctx);
+            let report = with_diagnose_context(&exe_path, &exe_dir, diagnose::run_diagnostics)?;
             print!("{}", report.render());
             let _ = io::stdout().flush();
             if report.is_ok() {
@@ -1343,29 +1345,9 @@ fn run(opts: &CliOptions, debug_mode: bool) -> Result<(), String> {
             }
         }
         CliAction::CollectLogs { dest_dir } => {
-            let paths = AppPaths::resolve();
-            let config = AppConfig::load(&paths)
-                .map_err(|e| format!("{}: {e}", i18n::error_prefix::CONFIG))?;
-            let outpace_override = env::var_os("SWARMPLAY_OUTPACE_BIN")
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from);
-            let mpv_override = env::var_os("SWARMPLAY_MPV_BIN")
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from);
-            let ctx = DiagnoseContext {
-                exe_path: &exe_path,
-                exe_dir: &exe_dir,
-                paths: &paths,
-                config: &config,
-                outpace_bin_override: outpace_override.as_deref(),
-                mpv_bin_override: mpv_override.as_deref(),
-                https_probe_url_override: None,
-                https_agent_override: None,
-                skip_https_probe: env_is_truthy("SWARMPLAY_DIAGNOSE_SKIP_HTTPS"),
-                #[cfg(windows)]
-                hkcu_subkey_override: None,
-            };
-            let zip_path = collect_logs::collect_logs_bundle(dest_dir, &ctx, &paths.logs_dir)?;
+            let zip_path = with_diagnose_context(&exe_path, &exe_dir, |ctx| {
+                collect_logs::collect_logs_bundle(dest_dir, ctx, &ctx.paths.logs_dir)
+            })??;
             println!("Collected masked logs -> {}", zip_path.display());
             let _ = io::stdout().flush();
             Ok(())
