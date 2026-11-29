@@ -7,7 +7,7 @@ Swarmplay ships built-in diagnostics and debug logging modes that never affect n
 Run Swarmplay from a terminal with `--diagnose` to check your environment without starting playback:
 
 ```powershell
-.\swarmplay.exe --diagnose      # Windows (portable folder or C:\Program Files\Swarmplay)
+.\swarmplay.exe --diagnose      # Windows (portable folder or %LOCALAPPDATA%\Programs\Swarmplay)
 ```
 
 ```bash
@@ -18,10 +18,10 @@ swarmplay --diagnose             # Linux .rpm / .deb (AppImage: ./swarmplay-*.Ap
 - Swarmplay version, platform, and pinned component versions (`outpace`, `uosc`, `mpv`)
 - Resolved `mpv` executable path and SHA-256 verification against `third-party.toml` (Windows)
 - Current per-user `acestream://` handler registration (`Swarmplay`, another application, or not registered)
-- Live HTTPS/TLS check against the pinned `mpv` download URL (`HEAD` / small byte-range request)
+- Live HTTPS/TLS check against the pinned `mpv` download URL (`HEAD` / small byte-range request; Windows only, because Linux uses the system `mpv`; set `SWARMPLAY_DIAGNOSE_SKIP_HTTPS=1` to skip it offline)
 - The engine port setting (a random free loopback port by default; with `preferred_port` set, whether that port is free)
 - A trial `outpace` launch on an ephemeral loopback port, `/healthz` response check, and clean shutdown
-- Windows PE import-table check verifying neither `swarmplay.exe` nor `outpace.exe` depends on `VCRUNTIME*.dll` or `MSVCP*.dll`
+- Windows PE import-table check verifying that none of `swarmplay.exe`, `outpace.exe` and `mpv.exe` depends on `VCRUNTIME*.dll` or `MSVCP*.dll`
 
 `--diagnose` never prints stream content IDs, infohashes, or stream URLs.
 
@@ -57,7 +57,7 @@ To inspect a browser-triggered launch:
 
 ## 4. Exporting Masked Logs & Windows Sandbox (`--collect-logs`)
 
-To export all masked logs (`swarmplay.log*`, `supervisor.log*`, `outpace.log*`, `mpv.log*`) together with `diagnose.txt` into a single `.zip` archive:
+To export all masked logs (`swarmplay.log*`, `supervisor.log*`, `outpace.log*`, `outpace-local.log*`, `mpv.log*`) together with `diagnose.txt` into a single `.zip` archive:
 
 ```powershell
 .\swarmplay.exe --collect-logs C:\Users\WDAGUtilityAccount\Desktop\sandbox-out
@@ -75,6 +75,7 @@ Swarmplay writes rotating UTF-8 logs (`1 MiB` max per file, up to 3 rotations: `
   - `swarmplay.log` — launcher events
   - `supervisor.log` — engine supervisor events (start, reuse, grace period, shutdown)
   - `outpace.log` — masked `outpace` stdout/stderr
+  - `outpace-local.log` — masked output of the isolated per-session engine that plays a local `.acelive` file ([ADR 0008](adr/0008-local-acelive-files.md))
   - `mpv.log` — masked `mpv` logs (`AV:/V:/A:` status-line spam filtered from disk; 10 s `[stats]` snapshots in `--debug`)
 
 All log files, `--collect-logs`, `--diagnose`, and `--debug` console output pass every line through `mask_sensitive`, redacting:
@@ -83,25 +84,26 @@ All log files, `--collect-logs`, `--diagnose`, and `--debug` console output pass
 - whole `magnet:` links, and `http(s)://` URLs on any host other than the local engine and the pinned download hosts (shown as `https://<redacted>`);
 - stream/channel titles (`title`, `icy-title`, `media-title`, `categories`);
 - your home folder in paths (shown as `<HOME>`) in `--diagnose` and `--collect-logs` output;
-- IPv4 and IPv6 addresses (peers and your own external address reported by peers). Each address becomes a stable alias within one log file — `peer-1`, `peer-2`, … (`self-1` for an address reported as `yourip`) — so you can still follow one peer through the log; ports are kept (`peer-1:8621`). `127.0.0.1` / `::1` and `0.0.0.0` / `::` are not masked.
+- IPv4 and IPv6 addresses (peers and your own external address reported by peers). Each address becomes a stable alias for as long as the process writing the log runs (a later launch appending to the same file starts again at `peer-1`) — `peer-1`, `peer-2`, … (`self-1` for an address reported as `yourip`) — so you can still follow one peer through the log; ports are kept (`peer-1:8621`). `127.0.0.1` / `::1` and `0.0.0.0` / `::` are not masked.
 
 If a live stream hits EOF or drops temporarily while peers are scarce, `mpv` stays open, displays an overlay with the elapsed wait (`Stream interrupted, waiting for data... 45 s, peers: N`), and retries the engine URL for up to 3 minutes before prompting with an on-screen `[ Retry ]` button (or press `R`). Persistent stalls with a frozen live window are upstream Outpace behavior (see `docs/engine-notes.md`, section 6).
 
 ## 5a. Starting Without a Link, Pasting Links, and the Swarmplay Menu
 
 - Starting Swarmplay without a link (Start menu shortcut, double-clicking `swarmplay.exe`) opens the player window with *"Paste a stream link or ID"*, a short hint (*"Ctrl+V, drag it into this window, or click a stream link in your browser"*) and a **Paste** button. If a Swarmplay window is already open, it is brought to the front instead.
-- **Ctrl+V**, the **Paste** button on the waiting screen, the **Paste link or ID** item in the window menu (right click → **Swarmplay**; also works during playback), or **dragging a link into the window** opens it through exactly the same path as a click in the browser (`swarmplay <link>`: same validation, same single-window behavior). Text that is not a stream link shows an error in the window; the window stays open and the current stream (if any) continues.
+- **Ctrl+V**, the **Paste** button on the waiting screen, the **Paste link or ID** item in the window menu (right click → **Swarmplay**; also works during playback), or **dragging a link or a local `.acelive` file into the window** opens it through exactly the same path as a click in the browser (`swarmplay <link>`: same validation, same single-window behavior). Text that is not a stream link shows an error in the window; the window stays open and the current stream (if any) continues.
 - **Esc steps back and never quits.** In fullscreen it only leaves fullscreen. In a window that shows a stream (connecting, playing, reconnecting, or the retry prompt) it stops the stream, asks the launcher to close that stream's engine session, and returns the same window, with its size and position, to the waiting screen. There Esc does nothing, so it cannot close the window by accident; pasting or clicking a link plays in the same window as in one opened without a link. While a menu is open, Esc closes the menu first. **Q**, the window's close button and **Quit** in the menu still quit. Esc is a named key, so it works in any keyboard layout. If the launcher's status relay is not available (curl fallback), the stream still stops and the engine closes the unused session by itself (`mpv.log` notes it).
 - The window keeps its size and position when playback starts or another stream is opened; the video is scaled to fit (mpv's `auto-window-resize=no`, set by `swarmplay_status.lua` where the mpv build supports it).
 - Volume and mute are remembered between launches in `player-audio.txt` in the data directory (`%LOCALAPPDATA%\swarmplay\Swarmplay\data\` on Windows, `~/.local/share/swarmplay/` on Linux); delete the file to go back to full volume.
 - Ctrl+V works in any keyboard layout (for example Russian, where the key arrives as `Ctrl+м`) and with Caps Lock on. Besides stream links, a bare 40-character id and playback URLs of another local engine (`http://127.0.0.1:<port>/ace/getstream?id=...`) are accepted; when text is rejected, the reason is shown in the window and written to `mpv.log`.
 - **Menu** (right click, or the menu button) → **Swarmplay**:
-  - **Link handling: on / off** — turns opening `acestream://` links in this Swarmplay copy on or off (per user, no administrator rights). "off (another Swarmplay copy)" / "off (another program)" means links currently open elsewhere; choosing the item makes them open here.
+  - **Paste link or ID** — opens the link or ID from the clipboard (same as Ctrl+V).
+  - **Link handling: on / off** — turns opening `acestream://` links and `.acelive` files in this Swarmplay copy on or off (per user, no administrator rights). "off (another Swarmplay copy)" / "off (another program)" means links currently open elsewhere; choosing the item makes them open here.
   - **Check for updates** — checks GitHub Releases and opens the download page when a newer version exists.
   - **Open logs folder** — opens the folder with the masked logs.
   - **About** — version and project link.
 - Window texts, status lines and dialogs follow the display language (English, or Russian): the Windows display language, or on Linux the interface language from `LANGUAGE` (set by KDE Plasma and GNOME) and otherwise `LC_ALL` / `LC_MESSAGES` / `LANG`. Set `SWARMPLAY_UI_LANG=en` or `ru` to override. Russian error dialogs keep the technical details in English, as they appear in the logs.
-- The portable build asks once on first start whether to open links in Swarmplay (*"Yes, open links in Swarmplay"* / *"Not now"*). The installer asks with its checkbox on a fresh install only; after that, the menu item is the single place to change it, and upgrades keep the current setting.
+- The portable build asks once on first start whether to open links in Swarmplay (*"Open acestream:// links and .acelive files in Swarmplay?"* — *"Yes, open them in Swarmplay"* / *"Not now"*). The installer asks with its checkbox on a fresh install only; after that, the menu item is the single place to change it, and upgrades keep the current setting.
 
 ## 5b. One Window vs. Several Windows (`multi_window`)
 
@@ -156,4 +158,7 @@ Turn link handling off **before** removing Swarmplay, so links do not point at a
 - **Linux AppImage / `.tar.gz`**: run `--unregister` with that copy (`./swarmplay-*.AppImage --unregister`), then delete it.
 - **Settings and logs (Linux)**: delete `~/.config/swarmplay` and `~/.local/share/swarmplay` if you no longer need them.
 
-If the program is already gone: delete `~/.local/share/applications/swarmplay.desktop` (Linux), or the `HKCU\Software\Classes\acestream` key (Windows), to stop links pointing at it.
+If the program is already gone, remove what link handling wrote, so links and `.acelive` files stop pointing at it:
+
+- Linux: `~/.local/share/applications/swarmplay.desktop` and the `swarmplay.desktop` entries for `x-scheme-handler/acestream` and `application/x-acelive` in `~/.config/mimeapps.list`; for an AppImage or `.tar.gz` copy also `~/.local/share/mime/packages/swarmplay-acelive.xml` (then run `update-mime-database ~/.local/share/mime`) and `~/.local/share/icons/hicolor/256x256/apps/swarmplay.png`.
+- Windows: the `HKCU\Software\Classes\acestream` key, `HKCU\Software\Classes\Swarmplay.Acelive`, and `HKCU\Software\Classes\.acelive` if its default value is still `Swarmplay.Acelive`.

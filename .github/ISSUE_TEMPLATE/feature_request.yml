@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Note: Swarmplay is a lightweight launcher for public, unencrypted `acestream://` links using Outpace and mpv. Channel catalogs, playlists, EPG, accounts, and DRM/encrypted content are explicit non-goals.
+        Note: Swarmplay is a lightweight launcher for public, unencrypted `acestream://` links and local `.acelive` files using Outpace and mpv. Channel catalogs, playlists, EPG, accounts, and DRM/encrypted content are explicit non-goals.
   - type: textarea
     id: problem
     attributes:

@@ -1,6 +1,6 @@
 //! Native message dialogs with headless suppression for CI and automated tests.
 //!
-//! Every question uses buttons that say what they do ("Yes, open links in Swarmplay" /
+//! Every question uses buttons that say what they do ("Yes, open them in Swarmplay" /
 //! "Not now", "Retry download" / "Cancel"); there are no generic Yes/No/Cancel prompts.
 //!
 //! - Windows: `rfd` message boxes. Custom labels need Common Controls v6, which `build.rs`

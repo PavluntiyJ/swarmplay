@@ -75,7 +75,7 @@ All Outpace daemon settings are read once at startup:
 - **Booleans** strictly accept only `1`, `true`, `0`, or `false`. Empty or invalid values fail startup.
 - **Socket addresses** must be numeric (`IP:PORT`), not hostnames.
 
-| Variable | Upstream v1.3.0 Default | Swarmplay Default | Notes |
+| Variable | Upstream Default (verified at v1.3.0; v1.4.0 changes in section 7) | Swarmplay Default | Notes |
 | --- | --- | --- | --- |
 | `OUTPACE_BIND` | `127.0.0.1:6878` | `127.0.0.1:<random free port>` (`preferred_port` in `config.toml` to pin one) | Loopback-only; avoids colliding with other local P2P engines on the common default port `6878`. |
 | `OUTPACE_RTMP_BIND` | `127.0.0.1:1935` | `127.0.0.1:0` | Ephemeral loopback port avoids conflicts on `1935`. |
@@ -95,6 +95,8 @@ All Outpace daemon settings are read once at startup:
 | `OUTPACE_PREBUFFER_MS` | `30000` | default (`30000`, configurable) | Server-side startup reservoir target before releasing direct TS; exposed in Swarmplay config. |
 | `OUTPACE_PREBUFFER_BYTES` | `134217728` (128 MiB) | default | Ceiling on startup reservoir payload. |
 | `OUTPACE_PREBUFFER_TIMEOUT_MS` | `15000` | default | Max wait from first media byte before releasing queued bytes. |
+| `OUTPACE_ALLOW_NON_GLOBAL_TRANSPORT` | `false` | unset on the shared engine; `1` only on the isolated per-session engine for a local `.acelive` file | Lets the isolated engine fetch the transport file from Swarmplay's loopback `LocalTransportServer` ([ADR 0008](adr/0008-local-acelive-files.md)); the shared engine keeps SSRF protection for untrusted links. |
+| `OUTPACE_DESCRIPTOR_FALLBACK_ENTRIES` | `64` (new in v1.4.0) | default (`64`) | Size of the last-known-good descriptor cache (section 7). |
 
 ---
 
@@ -213,11 +215,11 @@ Note that `format=json` on `/ace/getstream` often returns HTTP `200` with `{"res
 | Code | HTTP Status (start routes) | Meaning | User-Facing Lua Status Message |
 | --- | --- | --- | --- |
 | `no_peers` | `404` | No peer is sharing this stream | `No peers found for this stream.` |
-| `network` | `404` (or `422` for `ih:`) | Catalog/network unreachable | `Could not reach stream catalog. Check your internet connection.` |
-| `unresolvable` | `422` | Content id or infohash lacks a verified descriptor | `Stream not found or cannot be resolved.` |
+| `network` | `404` (or `422` for `ih:`) | Catalog/network unreachable | `Network or catalog error. Check your connection.` |
+| `unresolvable` | `422` | Content id or infohash lacks a verified descriptor | `Stream not found or unavailable.` |
 | `protected` | `422` | Encrypted or restricted content (unsupported) | `Encrypted or restricted streams are not supported.` |
-| `not_found` | `404` | Unknown network or refused start | `Stream not found.` |
-| `capacity` | `503` + `Retry-After: 1` | Session or resolver limit reached | `Engine is busy; please retry in a moment.` |
+| `not_found` | `404` | Unknown network or refused start | `Stream not found or unavailable.` |
+| `capacity` | `503` + `Retry-After: 1` | Session or resolver limit reached | `Engine is busy. Please retry.` |
 | `no_space` | `507` | Disk cache out of space (VOD) | `Not enough free disk space.` |
 | `internal` | `404` | Other engine failure | `Engine failed to start the stream.` |
 
@@ -237,13 +239,14 @@ Swarmplay follows an **omnivorous input policy**: the launcher validates untrust
 | --- | --- | --- | --- |
 | `acestream://<id>` (optional `?index=0` or query) | Scheme `acestream://`, safe path/query chars, max length, `<id>` exactly 40 hex (the engine plays no other content id; other ids are rejected by the launcher) | Native `GET /streams/ace/<id>` (with no query or only `index=0`), else Compat `GET /ace/getstream?id=<id>&<query>&format=` | Native `GET /streams/ace/<id>/status` (or compat `stat_url`) |
 | `<40-hex>` (bare CLI arg or pasted text) | Exact 40 ASCII hex digits (invisible spacing such as a no-break or zero-width space around a pasted value is trimmed) | Native `GET /streams/ace/<id>` | Native `GET /streams/ace/<id>/status` |
-| `acestream:?content_id=<id>` | Safe query encoding, no duplicate/forbidden keys | Native `GET /streams/ace/<id>` (when 40-hex; same route as a bare content id, see ADR 0006) | Native `GET /streams/ace/<id>/status` |
+| `acestream:?content_id=<id>` | Safe query encoding, no duplicate/forbidden keys | Native `GET /streams/ace/<id>` when `content_id` is the only parameter (optionally with `index=0`; same route as a bare content id, see ADR 0006); with other parameters (for example `index=2`) Compat `GET /ace/getstream?<params>&format=`. A `content_id`, `infohash` or `id` that is not exactly 40 hex is rejected. | Native `GET /streams/ace/<id>/status` |
 | `acestream:?infohash=<hash>` | Safe query encoding | Native `GET /streams/ace/ih:<hash>` (when 40-hex) | Native `GET /streams/ace/ih:<hash>/status` |
 | `acestream:?magnet=<encoded>` | Safe query encoding | Compat `GET /ace/getstream?magnet=<url-encoded>&format=` (or `format=json` lease -> `playback_url`) | Compat `stat_url` (or `ih:<hex>/status` when decoded) |
 | `magnet:?xt=urn:btih:...` | `magnet:` scheme, safe ASCII chars | Compat `GET /ace/getstream?magnet=<url-encoded>&format=` | Compat `stat_url` |
-| `acestream:?url=<encoded HTTP(S)>` | Safe query encoding, `http://` or `https://` target | Compat `GET /ace/getstream?url=<url-encoded>&format=` | Compat `stat_url` (or `GET /streams/ace/turl-.../status` once active) |
+| `acestream:?url=<encoded HTTP(S)>` | Safe query encoding, `http://` or `https://` target on a public host (no loopback, private or link-local address, no credentials) | Compat `GET /ace/getstream?url=<url-encoded>&format=` | Compat `stat_url` (or `GET /streams/ace/turl-.../status` once active) |
 | `http://127.0.0.1:<port>/ace/getstream?id=<id>&pid=...` (or `/ace/manifest.m3u8`, `localhost`, `infohash=`) — playback URLs from playlists made for another local P2P engine | Loopback host and exactly these paths; one 40-hex `id`/`content_id` or `infohash`, optional numeric `index`; host, port and all other parameters (`pid`, ...) are dropped, the URL itself is never fetched | Same as the matching `<40-hex>` / `infohash` / `index` form above | Same as that form |
 | `http://...` or `https://...` (transport-file URL on CLI) | `http://` or `https://` scheme, safe URL chars, public host (no loopback, private or link-local address, no credentials) | Compat `GET /ace/getstream?url=<url-encoded>&format=` | Compat `stat_url` |
+| Local `.acelive` file (CLI path, `file://` URI, file association, or drag-and-drop) | Regular file of 1 byte to 1 MiB that starts as a bencoded dictionary (`d`); path and file name are never logged | Served by a per-session loopback `LocalTransportServer` to an isolated `outpace`, opened there as `url=<loopback transport URL>` (see below and [ADR 0008](adr/0008-local-acelive-files.md)) | Status of that session on the isolated engine |
 | Any other `acestream:?<params>` | Safe scheme & bounded printable ASCII | Forwarded safely URL-encoded to Compat `GET /ace/getstream?<params>&format=` | Compat `stat_url` / `/streams` |
 
 ### Local Transport Files (`.acelive` / `.torrent`) — `.acelive` Supported in `v0.3.0`
@@ -273,7 +276,7 @@ Verified in `outpace-stream/outpace-engine` (`crates/ace-engine/src/cli.rs`, `tr
    - Reproduced on a regular (non-sandboxed) Windows host, both through Swarmplay and with a bare `outpace serve` + `mpv` setup using upstream defaults (no Swarmplay involved). Both behave the same.
    - Sequence in `outpace.log`: after `upstream pool stale — no live progress for 12s`, the engine reconnects again and again to the same peer whose live window is frozen, so the live head never advances and playback stalls.
    - The node reported `externally reachable: no`, so enabling inbound mode (`OUTPACE_ENABLE_INBOUND=1`) would not add inbound peers. Swarmplay keeps the `OUTPACE_ENABLE_INBOUND=0` default.
-   - Swarmplay cannot fix peer selection from the launcher; its role is limited to keeping the window open, showing the wait time and peer count, and retrying (section 3). The issue is being reported upstream by the maintainer; this note intentionally contains no peer addresses or stream identifiers.
+   - Swarmplay cannot fix peer selection from the launcher; its role is limited to keeping the window open, showing the wait time and peer count, and retrying (item 3 above). Outpace `v1.4.0` targets these stalls upstream (#565, section 7); this note intentionally contains no peer addresses or stream identifiers.
 
 ---
 

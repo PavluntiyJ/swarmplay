@@ -18,6 +18,7 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 bash scripts/check-hygiene.sh
 cargo deny check   # if cargo-deny is installed locally
+python scripts/check-mcp-configs.py   # Python 3.11+; CI runs it in the hygiene job
 ```
 
 ## Pull Request & Commit Conventions
@@ -35,7 +36,7 @@ cargo deny check   # if cargo-deny is installed locally
 2. **Never commit real content IDs, infohashes, stream/channel names, or stream-hosting URLs** in code, tests, docs, issues, or screenshots. Use the synthetic placeholder `0123456789abcdef0123456789abcdef01234567`. The pre-commit hook and CI reject any 40-hex string other than this placeholder and explicit `.hygiene-allowlist` entries.
 3. **No telemetry or analytics**.
 4. **No personal details** (names, emails, local paths) in committed files.
-5. **No upstream brand names**: do not write the link-scheme vendor's product, brand, or player name anywhere (UI, docs, comments, metadata). Only the `acestream://` / `acestream:?` scheme where it is technically needed, the protocol registry key, Outpace routes/variables, and the single trademark line in `THIRD_PARTY_NOTICES.md` are allowed. `scripts/check-hygiene.sh` (pre-commit hook and CI) fails on violations; see [`AGENTS.md`](AGENTS.md) section 1.
+5. **No upstream brand names**: do not write the link-scheme vendor's product, brand, or player name anywhere (UI, docs, comments, metadata). Only the `acestream://` / `acestream:?` scheme where it is technically needed, the protocol registry key and the `x-scheme-handler/acestream` MIME type, Outpace routes/variables and third-party repository names, and the single trademark line in `THIRD_PARTY_NOTICES.md` are allowed. `scripts/check-hygiene.sh` (pre-commit hook and CI) fails on violations; see [`AGENTS.md`](AGENTS.md) section 1.
 6. **Licensing**: Swarmplay's own code is MIT. Never add dependencies with non-permissive licenses to the Rust crate without maintainer approval.
 
 ## AI-Assisted Contributions

@@ -4,13 +4,13 @@
 //!
 //! - `--die-with-parent`: the sandbox is torn down when the launcher dies. `PR_SET_PDEATHSIG`
 //!   on the `flatpak` process alone does not reach mpv inside `bwrap`.
-//! - Swarmplay's data directory is shared read-write (mpv's IPC socket lives there, and links
-//!   pasted into the window run `swarmplay <link>` inside the sandbox, which needs the same
-//!   engine state and session locks). The mpv config and Swarmplay config directories are
-//!   shared read-only.
+//! - Swarmplay's data directory is shared read-write (mpv's IPC socket lives there). The mpv
+//!   config and Swarmplay config directories are shared read-only.
 //! - Flatpak points `XDG_*` at `~/.var/app/io.mpv.Mpv`, so `SWARMPLAY_DATA_DIR` and
 //!   `SWARMPLAY_CONFIG_DIR` are passed explicitly; `SWARMPLAY_MPV_SANDBOX=flatpak` tells the
-//!   overlay to hide actions that need the host (link handling).
+//!   overlay it runs sandboxed. Launcher actions (pasted links, link handling, the menu actions)
+//!   run on the host through the launcher bridge (`super::launcher_bridge`), so the overlay
+//!   hides nothing while the bridge is active.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};

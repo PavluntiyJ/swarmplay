@@ -4,17 +4,17 @@ Swarmplay ships **no silent self-updates**. Users always run the exact, tested c
 
 ## 1. End-User Update Behavior
 
-- **In-app update check**: At most a non-blocking `"A new version is available"` notice linking to `https://github.com/PavluntiyJ/swarmplay/releases`. Nothing downloads or replaces binaries silently in the background.
-- **In-place upgrade**: Running a newer Windows installer upgrades over the existing installation in `{autopf}\Swarmplay` while preserving user configuration and data directories.
+- **In-app update check**: Manual only — the player menu → **Swarmplay** → **Check for updates** (`swarmplay --check-updates`); Swarmplay never checks on its own. When a newer release exists, the window shows `"Swarmplay <version> is available. Opening the download page..."` and opens `https://github.com/PavluntiyJ/swarmplay/releases` in the browser. Nothing downloads or replaces binaries silently in the background.
+- **In-place upgrade**: Running a newer Windows installer upgrades over the existing installation in `{autopf}\Swarmplay` (per-user install: `%LOCALAPPDATA%\Programs\Swarmplay`) while preserving user configuration and data directories.
 
 ## 2. Standard Update & Release Workflow
 
 1. **Pinned manifest**: All upstream versions, download URLs, and SHA-256 digests live in [`third-party.toml`](../third-party.toml).
 2. **Update PRs**:
-   - **Outpace & uosc** (plus Rust crates and GitHub Actions): Renovate (`renovate.json`) opens automated PRs updating version pins and digests. `automerge` is intentionally **disabled**. Download URLs in `third-party.toml` are `{version}` templates (enforced by `tests/third_party_manifest.rs`), so a version bump changes the URL too; the SHA-256 values still have to be updated by hand in the same PR. GitHub Actions are pinned by commit SHA with the version as a comment (`uses: owner/repo@<sha> # vX.Y.Z`); Renovate updates both, and `scripts/check-hygiene.sh` allows 40-hex tokens only in that line shape inside `.github/workflows/`. `licenses/rust-crates.txt` (license texts of the linked Rust crates) is not kept in git: the packaging scripts regenerate it from `Cargo.lock` for every package, and the package smoke tests check that it is installed. A uosc or AppImage runtime bump must re-check `licenses/bundled-components.txt` (bundled fonts, `ziggy`'s Go dependencies, the runtime's statically linked libraries).
+   - **Outpace, uosc, `appimagetool` and the AppImage type 2 runtime** (plus Rust crates and GitHub Actions): Renovate (`renovate.json`) opens automated PRs updating the version pins in `third-party.toml`. `automerge` is intentionally **disabled**. Download URLs in `third-party.toml` are `{version}` templates (enforced by `tests/third_party_manifest.rs`), so a version bump changes the URL too; the SHA-256 values still have to be updated by hand in the same PR. GitHub Actions are pinned by commit SHA with the version as a comment (`uses: owner/repo@<sha> # vX.Y.Z`); Renovate updates both, and `scripts/check-hygiene.sh` allows 40-hex tokens only in that line shape inside `.github/workflows/`. `licenses/rust-crates.txt` (license texts of the linked Rust crates) is not kept in git: the packaging scripts regenerate it from `Cargo.lock` for every package, and the package smoke tests check that it is installed. A uosc or AppImage runtime bump must re-check `licenses/bundled-components.txt` (bundled fonts, `ziggy`'s Go dependencies, the runtime's statically linked libraries).
    - **Windows `mpv` (SourceForge)**: Updated via the manual procedure in Section 3 (Renovate does not support SourceForge RSS out of the box, and automated weekly checks alert us if the pinned URL ever breaks).
 3. **Automated CI verification**: Every PR runs the full Windows + Linux CI suite, including:
-   - Formatting, Clippy (`-D warnings`), unit tests, `cargo-deny`, and 40-hex identifier hygiene.
+   - Formatting, Clippy (`-D warnings`), unit tests, `cargo-deny`, `scripts/check-hygiene.sh` (40-hex identifiers and naming), and `scripts/check-mcp-configs.py` (agent MCP config parity).
    - Outpace contract tests (`outpace serve`, `/healthz`, `/streams/ace/.../status`, stream URL, error codes).
    - `mpv` contract tests (CLI args, `--config-dir`, loading `uosc` + Swarmplay's Lua script headless without errors).
    - Mock-server download + SHA-256 verification tests (success, bad checksum, network interruption).
@@ -55,7 +55,7 @@ SourceForge does not have a built-in Renovate datasource. Rather than maintainin
 - [ ] `third-party.toml` pins and SHA-256 digests are up to date and verified.
 - [ ] `THIRD_PARTY_NOTICES.md` and `licenses/` match the bundled components (`outpace`, `uosc`, and the AppImage runtime with libfuse).
 - [ ] `README.md` download links/table and `docs/engine-notes.md` reflect the current release.
-- [ ] Full CI suite passes on `main` (Windows + Linux + Fedora RPM container + `cargo-deny` + hygiene).
+- [ ] Full CI suite passes on `main` (Windows + Linux + Fedora RPM container + Ubuntu DEB container + `cargo-deny` + hygiene).
 - [ ] Maintainer confirmed one live public stream manually.
 - [ ] Draft release inspected (`SHA256SUMS`, artifacts, `outpace` + `uosc` source archives attached, plus `type2-runtime` + `fuse-3.15.0.tar.xz` when the AppImage is attached) before explicit maintainer approval to publish.
 
@@ -64,7 +64,7 @@ SourceForge does not have a built-in Renovate datasource. Rather than maintainin
 After the GitHub Release is published:
 
 1. **Download or verify the published installer checksum**: obtain `swarmplay-<ver>-windows-x64-setup.exe` (or read its digest from `SHA256SUMS` on the release).
-2. **Generate the WinGet manifests**: run `python3 scripts/generate-winget-manifests.py --installer dist/swarmplay-<ver>-windows-x64-setup.exe` (or pass `--sha256 <64-hex> --version <ver>`). Manifests are written to `build/winget/manifests/p/PavluntiyJ/Swarmplay/<ver>/`.
+2. **Generate the WinGet manifests**: run `python scripts/generate-winget-manifests.py --installer dist/swarmplay-<ver>-windows-x64-setup.exe` (or pass `--sha256 <64-hex> --version <ver>`). Manifests are written to `build/winget/manifests/p/PavluntiyJ/Swarmplay/<ver>/`. On Windows use `python` or `py`: `python3` may resolve to the Microsoft Store execution alias stub.
 3. **Validate locally on Windows**: run `winget validate --manifest build/winget/manifests/p/PavluntiyJ/Swarmplay/<ver>` and confirm all schema and installer checks pass.
 4. **Test local install (recommended)**: enable local manifests (`winget settings --enable LocalManifestFiles`) and test `winget install --manifest build/winget/manifests/p/PavluntiyJ/Swarmplay/<ver>` in Windows Sandbox or a clean profile.
 5. **Submit or update the `microsoft/winget-pkgs` PR**: copy the generated directory into a fork of `microsoft/winget-pkgs` under `manifests/p/PavluntiyJ/Swarmplay/<ver>/` and open a PR (or run `wingetcreate update PavluntiyJ.Swarmplay --version <ver> --urls https://github.com/PavluntiyJ/swarmplay/releases/download/v<ver>/swarmplay-<ver>-windows-x64-setup.exe --submit`).

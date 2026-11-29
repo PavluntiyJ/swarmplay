@@ -40,7 +40,7 @@ Local `.acelive` playback never uses the shared `outpace` engine:
 - **New window (`NoWindow` or `multi_window = true`)**: the launcher runs `mpv` directly, and stops the isolated engine (`stop_gracefully`) and drops `LocalTransportServer` as soon as `mpv` exits.
 - **Single-window handoff (`HandedOff`)**:
   - If an existing shared engine is active (`engine.json`), any previous closable session on that shared engine is closed.
-  - Because the existing `mpv` window is owned by another process, the `.acelive` launcher remains alive as a guardian (`guard_isolated_handoff`), polling `single_window::current_stream_url` every 1s after an initial 2s load grace period.
+  - Because the existing `mpv` window is owned by another process, the `.acelive` launcher remains alive as a guardian (`guard_isolated_handoff`). It watches the window over JSON IPC (`single_window::watch_stream_prefix`: `observe_property` on the window's stream URL and `path`, with a 2s load grace period) and reacts to property changes as they arrive. Only if that IPC watch cannot connect does it fall back to polling `single_window::current_stream_url` every 1s (after a 2s grace period).
   - As soon as the isolated engine exits, the player window closes (`Ok(None)`), or the window's active stream URL no longer points to `http://127.0.0.1:<isolated_port>/` (user switched streams or pressed `Esc`), the guardian stops the isolated engine gracefully, drops `LocalTransportServer`, and exits.
 
 ## Consequences
