@@ -490,19 +490,80 @@ local RELAY_PROPERTY = "user-data/swarmplay/status_relay"
 local RELAY_TIMEOUT_SECS = 3
 local RELAY_MAX_FAILURES = 3
 -- The relay connects right after mpv opens its IPC endpoint. Requests made before that wait
--- for it this long instead of starting `curl`.
+-- for it via `observe_property` instead of starting `curl`.
 local RELAY_EXPECTED = (tonumber(opts.status_relay) or 0) == 1
 local RELAY_WAIT_SECS = 2
-local RELAY_WAIT_STEP_SECS = 0.1
 local relay_wait_until = mp.get_time() + RELAY_WAIT_SECS
+local relay_connected = (mp.get_property_native(RELAY_PROPERTY) == true)
 local relay_failures = 0
 local relay_next_id = 0
 local relay_pending = {}
--- Timers that retry a request while the launcher relay is still connecting (set of timers).
-local relay_wait_timers = {}
+local relay_wait_queue = {}
+local relay_wait_timer = nil
 
 local function relay_ready()
-    return relay_failures < RELAY_MAX_FAILURES and mp.get_property_native(RELAY_PROPERTY) == true
+    return relay_failures < RELAY_MAX_FAILURES and relay_connected
+end
+
+local function send_relay_request(url, callback)
+    relay_next_id = relay_next_id + 1
+    local id = tostring(relay_next_id)
+    relay_pending[id] = {
+        callback = callback,
+        timer = mp.add_timeout(RELAY_TIMEOUT_SECS, function()
+            if not relay_pending[id] then
+                return
+            end
+            relay_pending[id] = nil
+            relay_failures = relay_failures + 1
+            if relay_failures >= RELAY_MAX_FAILURES then
+                mp.msg.warn("[status] launcher relay stopped answering; using curl")
+            end
+            callback(nil, nil)
+        end),
+    }
+    mp.commandv("script-message", "swarmplay-status-request", id, url)
+end
+
+local function send_curl_request(url, callback)
+    run_curl_async(url, function(success, result, _err)
+        if not success or not result or result.status ~= 0 then
+            callback(nil, nil)
+            return
+        end
+        local body, http_code = split_http_response(result.stdout)
+        if not http_code or http_code == 0 then
+            callback(nil, nil)
+            return
+        end
+        callback(http_code, body or "")
+    end)
+end
+
+local function flush_relay_wait_queue()
+    relay_wait_timer = kill_timer(relay_wait_timer)
+    if #relay_wait_queue == 0 then
+        return
+    end
+    local queued = relay_wait_queue
+    relay_wait_queue = {}
+    local use_relay = relay_ready()
+    for _, req in ipairs(queued) do
+        if use_relay then
+            send_relay_request(req.url, req.callback)
+        else
+            send_curl_request(req.url, req.callback)
+        end
+    end
+end
+
+if RELAY_EXPECTED then
+    mp.observe_property(RELAY_PROPERTY, "bool", function(_, ready)
+        relay_connected = (ready == true)
+        if relay_connected then
+            flush_relay_wait_queue()
+        end
+    end)
 end
 
 mp.register_script_message("swarmplay-status-reply", function(id, code, body)
@@ -525,46 +586,20 @@ end)
 -- when the engine did not answer.
 local function http_get_async(url, callback)
     if relay_ready() then
-        relay_next_id = relay_next_id + 1
-        local id = tostring(relay_next_id)
-        relay_pending[id] = {
-            callback = callback,
-            timer = mp.add_timeout(RELAY_TIMEOUT_SECS, function()
-                if not relay_pending[id] then
-                    return
-                end
-                relay_pending[id] = nil
-                relay_failures = relay_failures + 1
-                if relay_failures >= RELAY_MAX_FAILURES then
-                    mp.msg.warn("[status] launcher relay stopped answering; using curl")
-                end
-                callback(nil, nil)
-            end),
-        }
-        mp.commandv("script-message", "swarmplay-status-request", id, url)
+        send_relay_request(url, callback)
         return
     end
-    if RELAY_EXPECTED and relay_failures == 0 and mp.get_time() < relay_wait_until then
-        local wait_timer
-        wait_timer = mp.add_timeout(RELAY_WAIT_STEP_SECS, function()
-            relay_wait_timers[wait_timer] = nil
-            http_get_async(url, callback)
-        end)
-        relay_wait_timers[wait_timer] = true
-        return
+    if RELAY_EXPECTED and relay_failures == 0 then
+        local remaining = relay_wait_until - mp.get_time()
+        if remaining > 0 then
+            relay_wait_queue[#relay_wait_queue + 1] = { url = url, callback = callback }
+            if not relay_wait_timer then
+                relay_wait_timer = mp.add_timeout(math.max(0.01, remaining), flush_relay_wait_queue)
+            end
+            return
+        end
     end
-    run_curl_async(url, function(success, result, _err)
-        if not success or not result or result.status ~= 0 then
-            callback(nil, nil)
-            return
-        end
-        local body, http_code = split_http_response(result.stdout)
-        if not http_code or http_code == 0 then
-            callback(nil, nil)
-            return
-        end
-        callback(http_code, body or "")
-    end)
+    send_curl_request(url, callback)
 end
 
 -- Drops every pending engine request of the current stream: their timers are killed, late
@@ -575,10 +610,8 @@ local function cancel_stream_requests()
         kill_timer(pending.timer)
     end
     relay_pending = {}
-    for timer in pairs(relay_wait_timers) do
-        timer:kill()
-    end
-    relay_wait_timers = {}
+    relay_wait_timer = kill_timer(relay_wait_timer)
+    relay_wait_queue = {}
     for handle in pairs(curl_inflight) do
         mp.abort_async_command(handle)
     end
@@ -600,6 +633,23 @@ local function trigger_reopen(reason, force_now)
     last_reopen_at = now
     mp.msg.info(string.format("[reconnect] reopening stream (%s)", reason))
     mp.commandv("loadfile", target, "replace")
+end
+
+local function reset_stream_state(reset_rebuffer_count)
+    generation = generation + 1
+    cancel_stream_requests()
+    stop_stall_timer()
+    remove_retry_bindings()
+    notice_timer = kill_timer(notice_timer)
+    reconnect_started = nil
+    waiting_since = nil
+    last_reopen_at = 0
+    saw_active_status = false
+    poll_in_flight = false
+    last_paused_for_cache = false
+    if reset_rebuffer_count then
+        rebuffer_count = 0
+    end
 end
 
 local function give_up(message)
@@ -650,18 +700,9 @@ function manual_retry()
     if shutting_down or state ~= "failed" then
         return
     end
-    generation = generation + 1
-    cancel_stream_requests()
-    poll_in_flight = false
-    stop_stall_timer()
-    last_paused_for_cache = false
-    remove_retry_bindings()
+    reset_stream_state(false)
     state = "reconnecting"
     reconnect_started = mp.get_time()
-    -- Count the visible wait from this attempt, not from the earlier one that gave up.
-    waiting_since = nil
-    last_reopen_at = 0
-    saw_active_status = false
     show_status(peers_line(tr("reconnecting"), last_known_peers), false)
     schedule_polling(POLL_INTERVAL_SECS)
     trigger_reopen("manual retry", true)
@@ -699,6 +740,32 @@ local function waiting_label()
     return tr("connecting")
 end
 
+local function handle_engine_error(code, fallback_msg, reopen_reason, peers)
+    local msg = code and map_error_code(code) or fallback_msg
+    if FATAL_CODES[code] then
+        give_up(msg)
+        return
+    end
+    if state == "reconnecting" then
+        if reconnect_started and (mp.get_time() - reconnect_started) >= RECONNECT_TIMEOUT_SECS then
+            give_up(msg)
+            return
+        end
+        if peers ~= nil then
+            show_status(peers_line(string.format(tr("interrupted_retrying"), msg), peers), false)
+        else
+            show_status(string.format(tr("interrupted_retrying"), msg), false)
+        end
+        trigger_reopen(reopen_reason, false)
+        return
+    end
+    if state == "playing" then
+        enter_reconnecting(reopen_reason .. " mid-playback", true)
+        return
+    end
+    give_up(msg)
+end
+
 local function handle_native_payload(data)
     if type(data) ~= "table" then
         return
@@ -708,28 +775,8 @@ local function handle_native_payload(data)
     last_known_peers = peers
 
     if data.phase == "failed" or (data.error ~= nil) then
-        local code = nil
-        if type(data.error) == "table" then
-            code = data.error.code
-        end
-        if FATAL_CODES[code] then
-            give_up(map_error_code(code))
-            return
-        end
-        if state == "reconnecting" then
-            if reconnect_started and (mp.get_time() - reconnect_started) >= RECONNECT_TIMEOUT_SECS then
-                give_up(map_error_code(code))
-                return
-            end
-            show_status(peers_line(string.format(tr("interrupted_retrying"), map_error_code(code)), peers), false)
-            trigger_reopen("engine phase failed", false)
-            return
-        end
-        if state == "playing" then
-            enter_reconnecting("engine reported error mid-playback", true)
-            return
-        end
-        give_up(map_error_code(code))
+        local code = (type(data.error) == "table") and data.error.code or nil
+        handle_engine_error(code, map_error_code(code), "engine phase failed", peers)
         return
     end
 
@@ -756,31 +803,14 @@ local function handle_native_payload(data)
     end
 end
 
-local function handle_compat_error(err, reopen_reason)
-    local code = (type(err) == "table") and err.code or nil
-    if FATAL_CODES[code] then
-        give_up(map_error_code(code))
-        return
-    end
-    if state == "reconnecting" then
-        if reconnect_started and (mp.get_time() - reconnect_started) >= RECONNECT_TIMEOUT_SECS then
-            give_up(map_error_code(code))
-            return
-        end
-        show_status(string.format(tr("interrupted_retrying"), map_error_code(code)), false)
-        trigger_reopen(reopen_reason, false)
-        return
-    end
-    give_up(map_error_code(code))
-end
-
 local function handle_compat_payload(data)
     if type(data) ~= "table" then
         return
     end
 
     if data.error ~= nil then
-        handle_compat_error(data.error, "compat error")
+        local code = (type(data.error) == "table") and data.error.code or nil
+        handle_engine_error(code, map_error_code(code), "compat error", nil)
         return
     end
 
@@ -793,25 +823,14 @@ local function handle_compat_payload(data)
     end
 
     if resp.error ~= nil then
-        handle_compat_error(resp.error, "compat resp error")
+        local code = (type(resp.error) == "table") and resp.error.code or nil
+        handle_engine_error(code, map_error_code(code), "compat resp error", nil)
         return
     end
 
     local status = resp.status
     if status == "err" or status == "failed" then
-        if state == "reconnecting" then
-            if reconnect_started and (mp.get_time() - reconnect_started) >= RECONNECT_TIMEOUT_SECS then
-                give_up(tr("err_engine_stream"))
-                return
-            end
-            trigger_reopen("compat status failed", false)
-            return
-        end
-        if state == "playing" then
-            enter_reconnecting("compat status failed mid-playback", true)
-            return
-        end
-        give_up(tr("err_engine_stream"))
+        handle_engine_error(nil, tr("err_engine_stream"), "compat status failed", nil)
         return
     end
 
@@ -960,14 +979,7 @@ function poll_status()
             local code = (type(data) == "table" and type(data.error) == "table") and data.error.code or nil
             if http_code == 503 and not code then code = "capacity" end
             if http_code == 507 and not code then code = "no_space" end
-            if FATAL_CODES[code] then
-                give_up(map_error_code(code))
-            elseif state == "reconnecting" then
-                check_startup_or_reconnect_timeout()
-                trigger_reopen("http " .. tostring(http_code), false)
-            else
-                give_up(map_error_code(code))
-            end
+            handle_engine_error(code, map_error_code(code), "http " .. tostring(http_code), nil)
         end
     end)
 end
@@ -1016,6 +1028,9 @@ local function on_playback_restart()
     end
 end
 
+-- Observed for the whole session, never re-registered: a new `observe_property` reports the
+-- current value at once, and during a stall that is the old, still valid `time-pos`, which
+-- would end a reconnect the moment it starts. Only a change of `time-pos` means playback.
 local function on_time_pos(_name, value)
     if value ~= nil and value >= 0 and not mp.get_property_bool("eof-reached", false) then
         if state ~= "playing" then
@@ -1623,8 +1638,6 @@ local function on_switch(stream_url, status_url, reopen_url, health_url, api_mod
     if shutting_down or not stream_url or stream_url == "" then
         return
     end
-    generation = generation + 1
-    cancel_stream_requests()
     mp.msg.info("[switch] replacing stream in the existing window")
     opts.status_url = status_url or ""
     opts.reopen_url = reopen_url or ""
@@ -1633,20 +1646,12 @@ local function on_switch(stream_url, status_url, reopen_url, health_url, api_mod
     end
     opts.api_mode = (api_mode == "compat") and "compat" or "native"
 
-    stop_stall_timer()
-    remove_retry_bindings()
+    reset_stream_state(true)
     remove_paste_bindings()
-    notice_timer = kill_timer(notice_timer)
     state = "connecting"
     start_time = mp.get_time()
-    reconnect_started = nil
-    waiting_since = nil
-    last_reopen_at = 0
     engine_healthy = not has_status_url()
-    saw_active_status = false
-    poll_in_flight = false
     last_known_peers = 0
-    last_paused_for_cache = false
     initial_stream_url = stream_url
     publish_current_stream(stream_url)
 
@@ -1669,12 +1674,8 @@ local CLOSE_SESSION_REQUEST = "swarmplay-close-session-request"
 
 local function return_to_idle()
     -- Same lifecycle reset as on_switch: late replies of this stream are ignored.
-    generation = generation + 1
-    cancel_stream_requests()
     stop_polling()
-    stop_stall_timer()
-    remove_retry_bindings()
-    notice_timer = kill_timer(notice_timer)
+    reset_stream_state(true)
 
     -- Ask the launcher to close the engine session of this stream (native sessions only; the
     -- launcher validates the URL again). Without the relay (curl fallback) the engine's own
@@ -1694,14 +1695,8 @@ local function return_to_idle()
     opts.reopen_url = ""
     initial_stream_url = nil
     publish_current_stream("")
-    reconnect_started = nil
-    waiting_since = nil
-    last_reopen_at = 0
     engine_healthy = true
-    saw_active_status = false
-    poll_in_flight = false
     last_known_peers = 0
-    last_paused_for_cache = false
     ignore_end_files = 0
 
     mp.msg.info("[idle] stream stopped; window is waiting for a link")

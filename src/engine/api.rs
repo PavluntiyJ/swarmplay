@@ -122,6 +122,46 @@ impl OutpaceApi {
     pub const fn new(port: u16) -> Self {
         Self { port }
     }
+
+    /// Probes `/healthz` using an existing `ureq::Agent` (for keep-alive polling loops).
+    pub fn probe_health_with_agent(&self, agent: &ureq::Agent) -> Result<String, String> {
+        let response = agent
+            .get(&self.health_url())
+            .call()
+            .map_err(|err| format!("transport error: {err}"))?;
+        let status = response.status().as_u16();
+        let mut body = String::new();
+        if let Err(err) = response
+            .into_body()
+            .into_reader()
+            .take(MAX_HEALTH_BODY_BYTES)
+            .read_to_string(&mut body)
+        {
+            return Err(format!("HTTP {status} read error: {err}"));
+        }
+        let trimmed = body.trim();
+        if status == 200 && trimmed == "ok" {
+            Ok(format!("HTTP {status} {trimmed}"))
+        } else {
+            Err(format!("HTTP {status} unexpected body: {trimmed}"))
+        }
+    }
+
+    /// Closes a native session using an existing `ureq::Agent`.
+    pub fn close_session_with_agent(
+        &self,
+        agent: &ureq::Agent,
+        session_url: &str,
+    ) -> Result<u16, String> {
+        let resp = agent
+            .delete(session_url)
+            .call()
+            .map_err(|err| err.to_string())?;
+        match resp.status().as_u16() {
+            code @ (200..400 | 404) => Ok(code),
+            code => Err(format!("HTTP {code}")),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -134,21 +174,6 @@ struct LeaseEnvelope {
 struct LeaseResponse {
     playback_url: String,
     stat_url: Option<String>,
-}
-
-/// Parses a compat lease body. `Ok(None)` means "no lease, use the direct URL"; `Err` carries
-/// the engine's error (HTTP 200 with `{"response": null, "error": "..."}` is common).
-pub fn parse_lease_json(body: &str) -> Result<Option<(String, String)>, String> {
-    let envelope: LeaseEnvelope =
-        serde_json::from_str(body).map_err(|err| format!("invalid compat JSON: {err}"))?;
-    if let Some(err) = envelope.error
-        && !err.trim().is_empty()
-    {
-        return Err(err);
-    }
-    Ok(envelope
-        .response
-        .map(|resp| (resp.playback_url, resp.stat_url.unwrap_or_default())))
 }
 
 /// Interprets a compat lease body for the engine at `base` (`http://127.0.0.1:<port>`).
@@ -192,26 +217,7 @@ impl EngineApi for OutpaceApi {
 
     fn probe_health(&self, timeout: Duration) -> Result<String, String> {
         let agent = build_loopback_agent(HttpTimeouts::all(timeout));
-        let response = agent
-            .get(&self.health_url())
-            .call()
-            .map_err(|err| format!("transport error: {err}"))?;
-        let status = response.status().as_u16();
-        let mut body = String::new();
-        if let Err(err) = response
-            .into_body()
-            .into_reader()
-            .take(MAX_HEALTH_BODY_BYTES)
-            .read_to_string(&mut body)
-        {
-            return Err(format!("HTTP {status} read error: {err}"));
-        }
-        let trimmed = body.trim();
-        if status == 200 && trimmed == "ok" {
-            Ok(format!("HTTP {status} {trimmed}"))
-        } else {
-            Err(format!("HTTP {status} unexpected body: {trimmed}"))
-        }
+        self.probe_health_with_agent(&agent)
     }
 
     fn routes(&self, selector: &StreamSelector) -> StreamRoutes {
@@ -340,14 +346,7 @@ impl EngineApi for OutpaceApi {
 
     fn close_session(&self, session_url: &str) -> Result<u16, String> {
         let agent = build_loopback_agent(HttpTimeouts::total(CLOSE_TIMEOUT));
-        let resp = agent
-            .delete(session_url)
-            .call()
-            .map_err(|err| err.to_string())?;
-        match resp.status().as_u16() {
-            code @ (200..400 | 404) => Ok(code),
-            code => Err(format!("HTTP {code}")),
-        }
+        self.close_session_with_agent(&agent, session_url)
     }
 }
 
@@ -415,24 +414,7 @@ mod tests {
     }
 
     #[test]
-    fn lease_parser_handles_success_and_error() {
-        let ok_json = r#"{"response":{"playback_url":"http://127.0.0.1:16878/ace/r/1/2","stat_url":"http://127.0.0.1:16878/ace/stat/1/2"},"error":null}"#;
-        assert_eq!(
-            parse_lease_json(ok_json).unwrap(),
-            Some((
-                "http://127.0.0.1:16878/ace/r/1/2".to_owned(),
-                "http://127.0.0.1:16878/ace/stat/1/2".to_owned()
-            ))
-        );
-        let err_json = r#"{"response":null,"error":"stream metadata unavailable"}"#;
-        assert_eq!(
-            parse_lease_json(err_json).unwrap_err(),
-            "stream metadata unavailable"
-        );
-    }
-
-    #[test]
-    fn lease_body_falls_back_on_non_json_and_foreign_urls() {
+    fn lease_body_handles_success_error_and_fallbacks() {
         let base = "http://127.0.0.1:20000";
         // F-27: plain-text error pages (HTTP 503 "busy") mean "play the direct URL".
         assert_eq!(lease_from_body("busy", base), Ok(None));
@@ -441,6 +423,13 @@ mod tests {
         assert_eq!(
             lease_from_body(r#"{"response":null,"error":"no peers"}"#, base),
             Err("no peers".to_owned())
+        );
+        assert_eq!(
+            lease_from_body(
+                r#"{"response":null,"error":"stream metadata unavailable"}"#,
+                base
+            ),
+            Err("stream metadata unavailable".to_owned())
         );
         let lease = |playback: &str, stat: &str| {
             format!(

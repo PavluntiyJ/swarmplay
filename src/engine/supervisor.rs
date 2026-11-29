@@ -10,14 +10,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::APP_VERSION;
 use crate::config::{AppConfig, AppPaths};
 use crate::engine::EngineError;
-use crate::engine::port::{
-    HealthPollBackoff, probe_healthz, probe_healthz_detailed, select_loopback_port,
-};
+use crate::engine::api::OutpaceApi;
+use crate::engine::port::{HealthPollBackoff, probe_healthz_detailed, select_loopback_port};
 use crate::engine::process::{ManagedChild, build_outpace_command, resolve_outpace_binary};
 use crate::engine::state::{
     ENGINE_KIND_OUTPACE, EngineLock, EngineState, count_active_sessions, read_engine_state,
     remove_engine_state, remove_engine_state_if_owned, write_engine_state_atomic,
 };
+use crate::http::{HttpTimeouts, build_loopback_agent};
 use crate::logging::Logger;
 
 const DEFAULT_STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
@@ -65,9 +65,12 @@ impl Default for SupervisorOptions {
 
 /// Polls `http://127.0.0.1:<port>/healthz` until it returns `200 ok` or `timeout` elapses.
 pub fn wait_for_healthz(port: u16, timeout: Duration) -> bool {
+    let api = OutpaceApi::new(port);
+    let agent = build_loopback_agent(HttpTimeouts::all(Duration::from_millis(250)));
     let deadline = Instant::now() + timeout;
+    let mut backoff = HealthPollBackoff::new();
     loop {
-        if probe_healthz(port, Duration::from_millis(250)) {
+        if api.probe_health_with_agent(&agent).is_ok() {
             return true;
         }
         let now = Instant::now();
@@ -75,7 +78,57 @@ pub fn wait_for_healthz(port: u16, timeout: Duration) -> bool {
             return false;
         }
         let remaining = deadline.saturating_duration_since(now);
-        thread::sleep(remaining.min(Duration::from_millis(50)));
+        thread::sleep(remaining.min(backoff.next_delay()));
+    }
+}
+
+/// Polls `http://127.0.0.1:<port>/healthz` for a spawned `ManagedChild` until it becomes healthy,
+/// exits early, or `timeout` elapses (in which case the child is stopped).
+pub fn wait_for_child_healthz(
+    child: &mut ManagedChild,
+    port: u16,
+    timeout: Duration,
+) -> Result<String, EngineError> {
+    let api = OutpaceApi::new(port);
+    let agent = build_loopback_agent(HttpTimeouts::all(Duration::from_millis(250)));
+    let deadline = Instant::now() + timeout;
+    let mut backoff = HealthPollBackoff::new();
+
+    loop {
+        if let Ok(detail) = api.probe_health_with_agent(&agent) {
+            return Ok(detail);
+        }
+
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                return Err(EngineError::PrematureExit {
+                    status: status.code(),
+                });
+            }
+            Ok(None) => {}
+            Err(source) => {
+                child.stop_gracefully();
+                return Err(EngineError::Io {
+                    context: "failed to poll Outpace process",
+                    source,
+                });
+            }
+        }
+
+        let now = Instant::now();
+        if now >= deadline {
+            child.stop_gracefully();
+            return Err(EngineError::StartupTimeout {
+                port,
+                timeout_secs: timeout.as_secs(),
+            });
+        }
+
+        thread::sleep(
+            deadline
+                .saturating_duration_since(now)
+                .min(backoff.next_delay()),
+        );
     }
 }
 
@@ -146,33 +199,31 @@ where
                 "engine.json describes an unsupported engine ({}); starting Outpace instead",
                 state.engine
             ));
-        } else if state.version != APP_VERSION {
-            logger.info(&format!(
-                "Reusing an engine started by Swarmplay {} (this is {APP_VERSION})",
-                state.version
-            ));
-        }
-    }
-    if let Ok(Some(state)) = read_engine_state(&paths.engine_state_file)
-        && state.engine == ENGINE_KIND_OUTPACE
-    {
-        match probe_healthz_detailed(state.port, REUSE_PROBE_TIMEOUT) {
-            Ok(detail) => {
+        } else {
+            if state.version != APP_VERSION {
                 logger.info(&format!(
-                    "Reusing healthy Outpace engine on 127.0.0.1:{} ({detail})",
-                    state.port
+                    "Reusing an engine started by Swarmplay {} (this is {APP_VERSION})",
+                    state.version
                 ));
-                return Ok(EngineHandle {
-                    port: state.port,
-                    reused: true,
-                });
             }
-            Err(err) => {
-                logger.warn(&format!(
-                    "Removing stale engine state for unresponsive port {} ({err})",
-                    state.port
-                ));
-                remove_engine_state(&paths.engine_state_file);
+            match probe_healthz_detailed(state.port, REUSE_PROBE_TIMEOUT) {
+                Ok(detail) => {
+                    logger.info(&format!(
+                        "Reusing healthy Outpace engine on 127.0.0.1:{} ({detail})",
+                        state.port
+                    ));
+                    return Ok(EngineHandle {
+                        port: state.port,
+                        reused: true,
+                    });
+                }
+                Err(err) => {
+                    logger.warn(&format!(
+                        "Removing stale engine state for unresponsive port {} ({err})",
+                        state.port
+                    ));
+                    remove_engine_state(&paths.engine_state_file);
+                }
             }
         }
     }
@@ -222,11 +273,13 @@ where
         source,
     })?;
 
+    let api = OutpaceApi::new(port);
+    let agent = build_loopback_agent(HttpTimeouts::all(Duration::from_millis(250)));
     let started = Instant::now();
     let deadline = started + DEFAULT_STARTUP_TIMEOUT;
     let mut backoff = HealthPollBackoff::new();
     loop {
-        match probe_healthz_detailed(port, Duration::from_millis(250)) {
+        match api.probe_health_with_agent(&agent) {
             // Keep `engine.lock` until the supervisor has published `engine.json`;
             // otherwise a launcher that starts in that window finds no state file,
             // spawns a second engine, and cannot close the previous session.
@@ -341,57 +394,34 @@ pub fn run_supervisor_with_options(
     ));
 
     let started = Instant::now();
-    let startup_deadline = started + options.startup_timeout;
-    let mut backoff = HealthPollBackoff::new();
-    loop {
-        if let Ok(detail) = probe_healthz_detailed(port, Duration::from_millis(250)) {
+    match wait_for_child_healthz(&mut child, port, options.startup_timeout) {
+        Ok(detail) => {
             logger.debug(&format!(
                 "Outpace /healthz passed in {}ms ({detail})",
                 started.elapsed().as_millis()
             ));
-            break;
         }
-
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                remove_engine_state_if_owned(&paths.engine_state_file, child.id(), port);
-                logger.error(&format!(
-                    "Outpace exited before becoming healthy (status={status})"
-                ));
-                return Err(EngineError::PrematureExit {
-                    status: status.code(),
-                });
-            }
-            Ok(None) => {}
-            Err(source) => {
-                child.stop_gracefully();
-                remove_engine_state_if_owned(&paths.engine_state_file, child.id(), port);
-                return Err(EngineError::Io {
-                    context: "failed to poll Outpace process",
-                    source,
-                });
-            }
-        }
-
-        let now = Instant::now();
-        if now >= startup_deadline {
-            child.stop_gracefully();
+        Err(err) => {
             remove_engine_state_if_owned(&paths.engine_state_file, child.id(), port);
-            logger.error(&format!(
-                "Outpace did not pass /healthz on 127.0.0.1:{port} within {}s",
-                options.startup_timeout.as_secs()
-            ));
-            return Err(EngineError::StartupTimeout {
-                port,
-                timeout_secs: options.startup_timeout.as_secs(),
-            });
+            match &err {
+                EngineError::PrematureExit { status: Some(code) } => {
+                    logger.error(&format!(
+                        "Outpace exited before becoming healthy (code={code})"
+                    ));
+                }
+                EngineError::PrematureExit { status: None } => {
+                    logger.error("Outpace exited before becoming healthy (signal)");
+                }
+                EngineError::StartupTimeout { .. } => {
+                    logger.error(&format!(
+                        "Outpace did not pass /healthz on 127.0.0.1:{port} within {}s",
+                        options.startup_timeout.as_secs()
+                    ));
+                }
+                _ => {}
+            }
+            return Err(err);
         }
-
-        thread::sleep(
-            startup_deadline
-                .saturating_duration_since(now)
-                .min(backoff.next_delay()),
-        );
     }
 
     let state = EngineState {
@@ -496,4 +526,43 @@ fn unix_now() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wait_for_child_healthz_reports_premature_exit_before_timeout() {
+        let port = select_loopback_port(0).expect("select ephemeral port");
+        #[cfg(windows)]
+        let mut cmd = {
+            let mut c = Command::new("cmd");
+            c.args(["/C", "exit", "7"]);
+            c
+        };
+        #[cfg(not(windows))]
+        let mut cmd = {
+            let mut c = Command::new("sh");
+            c.args(["-c", "exit 7"]);
+            c
+        };
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let mut child = ManagedChild::spawn(&mut cmd).expect("spawn quick exit child");
+
+        let started = Instant::now();
+        let err = wait_for_child_healthz(&mut child, port, Duration::from_secs(10))
+            .expect_err("exiting child must fail healthz wait");
+        assert!(
+            matches!(err, EngineError::PrematureExit { status: Some(7) }),
+            "expected PrematureExit(Some(7)), got {err:?}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "should exit promptly instead of waiting for full timeout: {:?}",
+            started.elapsed()
+        );
+    }
 }

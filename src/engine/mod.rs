@@ -23,7 +23,7 @@ pub use state::{
 };
 pub use supervisor::{
     EngineHandle, SupervisorOptions, ensure_engine_running, ensure_engine_with_supervisor_cmd,
-    run_supervisor, run_supervisor_with_options, wait_for_healthz,
+    run_supervisor, run_supervisor_with_options, wait_for_child_healthz, wait_for_healthz,
 };
 
 /// Errors produced while resolving, launching, or supervising the local Outpace engine.

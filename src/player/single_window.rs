@@ -233,6 +233,11 @@ fn read_replies<R: io::Read>(reader: R) -> Replies {
 }
 
 #[cfg(windows)]
+type IpcStream = std::fs::File;
+#[cfg(unix)]
+type IpcStream = std::os::unix::net::UnixStream;
+
+#[cfg(windows)]
 pub(crate) fn connect(endpoint: &str) -> io::Result<std::fs::File> {
     const ERROR_PIPE_BUSY: i32 = 231;
     let mut last_err = None;
@@ -273,22 +278,46 @@ fn is_no_listener(err: &io::Error) -> bool {
     )
 }
 
-/// Returns the process id of the open single-window `mpv`, or `None` when no window is open.
-/// Used when Swarmplay is started without a link: the open window is focused instead of
-/// opening a second one.
-pub fn existing_window_pid(endpoint: &str, timeout: Duration) -> Result<Option<u32>, String> {
+/// Connects to `endpoint`, writes `payload`, and reads the parsed reply on a worker thread
+/// within `timeout`. Returns `Ok(None)` when no listener exists at `endpoint`.
+fn request_once<T, F>(
+    endpoint: &str,
+    payload: &str,
+    timeout: Duration,
+    parse: F,
+) -> Result<Option<T>, String>
+where
+    T: Send + 'static,
+    F: FnOnce(IpcStream) -> T + Send + 'static,
+{
     let mut conn = match connect(endpoint) {
         Ok(conn) => conn,
         Err(err) if is_no_listener(&err) => return Ok(None),
         Err(err) => return Err(format!("failed to connect to mpv IPC: {err}")),
     };
-    let request = json!({"command": ["get_property", "pid"], "request_id": REQ_PID});
-    conn.write_all(format!("{request}\n").as_bytes())
+    conn.write_all(payload.as_bytes())
         .and_then(|()| conn.flush())
         .map_err(|e| format!("failed to send mpv IPC request: {e}"))?;
 
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
+        let _ = tx.send(parse(conn));
+    });
+    // On timeout a synchronous pipe reader thread stays blocked until the handle closes.
+    rx.recv_timeout(timeout)
+        .map(Some)
+        .map_err(|_| "timed out waiting for mpv IPC reply".to_owned())
+}
+
+/// Returns the process id of the open single-window `mpv`, or `None` when no window is open.
+/// Used when Swarmplay is started without a link: the open window is focused instead of
+/// opening a second one.
+pub fn existing_window_pid(endpoint: &str, timeout: Duration) -> Result<Option<u32>, String> {
+    let payload = format!(
+        "{}\n",
+        json!({"command": ["get_property", "pid"], "request_id": REQ_PID})
+    );
+    let Some(reply) = request_once(endpoint, &payload, timeout, |conn| {
         // `None`: the connection closed without a reply (the window is closing).
         let mut reply = None;
         for line in BufReader::new(conn).lines() {
@@ -306,14 +335,16 @@ pub fn existing_window_pid(endpoint: &str, timeout: Duration) -> Result<Option<u
                 break;
             }
         }
-        let _ = tx.send(reply);
-    });
-    match rx.recv_timeout(timeout) {
-        Err(_) => Err("timed out waiting for mpv IPC reply".to_owned()),
+        reply
+    })?
+    else {
+        return Ok(None);
+    };
+    match reply {
         // Closed without answering: treat as no window, so a new one opens.
-        Ok(None) => Ok(None),
+        None => Ok(None),
         // A listener that answers without a pid is still an open window.
-        Ok(Some(pid)) => Ok(Some(pid.unwrap_or(0))),
+        Some(pid) => Ok(Some(pid.unwrap_or(0))),
     }
 }
 
@@ -352,25 +383,180 @@ fn read_current_stream_reply<R: io::Read>(reader: R) -> Option<String> {
 /// Returns the active stream URL of the open single-window `mpv`, `Some("")` when idle, or
 /// `None` when no listener exists or the IPC pipe closed before answering.
 pub fn current_stream_url(endpoint: &str, timeout: Duration) -> Result<Option<String>, String> {
-    let mut conn = match connect(endpoint) {
-        Ok(conn) => conn,
-        Err(err) if is_no_listener(&err) => return Ok(None),
-        Err(err) => return Err(format!("failed to connect to mpv IPC: {err}")),
-    };
     let req_stream = json!({"command": ["get_property", CURRENT_STREAM_PROPERTY], "request_id": REQ_STREAM_PROP});
     let req_path = json!({"command": ["get_property", "path"], "request_id": REQ_PATH});
     let payload = format!("{req_stream}\n{req_path}\n");
-    conn.write_all(payload.as_bytes())
-        .and_then(|()| conn.flush())
-        .map_err(|e| format!("failed to send mpv IPC request: {e}"))?;
+    Ok(request_once(endpoint, &payload, timeout, read_current_stream_reply)?.flatten())
+}
 
+/// Reason [`watch_stream_prefix`] stopped watching an existing window's stream URL.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WatchStop {
+    WindowClosed,
+    SwitchedAway,
+    Aborted,
+    ConnectFailed(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WatchEvent {
+    Matching,
+    NonMatching,
+    SwitchedAway,
+    Closed,
+}
+
+fn read_stream_watch_events<R: io::Read>(
+    reader: R,
+    expected_prefix: &str,
+    tx: &mpsc::Sender<WatchEvent>,
+) {
+    let mut stream_prop: Option<String> = None;
+    let mut path_prop: Option<String> = None;
+    let mut seen_ours = false;
+
+    for line in BufReader::new(reader).lines() {
+        let Ok(line) = line else { break };
+        let Ok(value) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        if value.get("event").and_then(Value::as_str) != Some("property-change") {
+            continue;
+        }
+        let Some(id) = value.get("id").and_then(Value::as_u64) else {
+            continue;
+        };
+        let prop_val = value
+            .get("data")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        match id {
+            1 => stream_prop = Some(prop_val),
+            2 => path_prop = Some(prop_val),
+            _ => continue,
+        }
+
+        let effective = stream_prop
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .or(path_prop.as_deref())
+            .unwrap_or("");
+        if effective.starts_with(expected_prefix) {
+            seen_ours = true;
+            if tx.send(WatchEvent::Matching).is_err() {
+                return;
+            }
+        } else if seen_ours {
+            let _ = tx.send(WatchEvent::SwitchedAway);
+            return;
+        } else if tx.send(WatchEvent::NonMatching).is_err() {
+            return;
+        }
+    }
+    let _ = tx.send(WatchEvent::Closed);
+}
+
+/// Watches the open window over a single IPC connection via `observe_property` until it closes,
+/// switches away from `expected_prefix` (after an initial `grace` period), or `should_abort`
+/// returns `true`.
+pub fn watch_stream_prefix(
+    endpoint: &str,
+    expected_prefix: &str,
+    grace: Duration,
+    mut should_abort: impl FnMut() -> bool,
+) -> WatchStop {
+    let mut conn = match connect(endpoint) {
+        Ok(conn) => conn,
+        Err(err) if is_no_listener(&err) => return WatchStop::WindowClosed,
+        Err(err) => return WatchStop::ConnectFailed(err.to_string()),
+    };
+    #[cfg(unix)]
+    let _ = conn.set_read_timeout(None);
+
+    let commands = [
+        json!({"command": ["disable_event", "all"]}),
+        json!({"command": ["enable_event", "property-change"]}),
+        json!({"command": ["observe_property", 1, CURRENT_STREAM_PROPERTY]}),
+        json!({"command": ["observe_property", 2, "path"]}),
+    ];
+    let mut payload = String::new();
+    for cmd in commands {
+        payload.push_str(&cmd.to_string());
+        payload.push('\n');
+    }
+    if let Err(err) = conn
+        .write_all(payload.as_bytes())
+        .and_then(|()| conn.flush())
+    {
+        return WatchStop::ConnectFailed(format!("failed to subscribe to mpv IPC: {err}"));
+    }
+
+    #[cfg(unix)]
+    let shutdown_handle = conn.try_clone().ok();
+    let expected = expected_prefix.to_owned();
     let (tx, rx) = mpsc::channel();
-    thread::spawn(move || {
-        let _ = tx.send(read_current_stream_reply(conn));
+    let handle = thread::spawn(move || {
+        read_stream_watch_events(conn, &expected, &tx);
     });
-    match rx.recv_timeout(timeout) {
-        Err(_) => Err("timed out waiting for mpv IPC reply".to_owned()),
-        Ok(reply) => Ok(reply),
+
+    let grace_deadline = std::time::Instant::now() + grace;
+    let mut seen_ours = false;
+    let mut saw_any_event = false;
+    let mut fallback_checked = false;
+
+    loop {
+        if should_abort() {
+            drop(rx);
+            #[cfg(unix)]
+            if let Some(stream) = shutdown_handle {
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+                let _ = handle.join();
+            }
+            #[cfg(not(unix))]
+            let _ = handle;
+            return WatchStop::Aborted;
+        }
+        match rx.recv_timeout(Duration::from_millis(250)) {
+            Ok(WatchEvent::Matching) => {
+                seen_ours = true;
+                saw_any_event = true;
+            }
+            Ok(WatchEvent::SwitchedAway) => {
+                let _ = handle.join();
+                return WatchStop::SwitchedAway;
+            }
+            Ok(WatchEvent::NonMatching) => {
+                saw_any_event = true;
+            }
+            Ok(WatchEvent::Closed) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                let _ = handle.join();
+                return WatchStop::WindowClosed;
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if !seen_ours && std::time::Instant::now() >= grace_deadline {
+                    if saw_any_event {
+                        #[cfg(unix)]
+                        if let Some(stream) = shutdown_handle {
+                            let _ = stream.shutdown(std::net::Shutdown::Both);
+                            let _ = handle.join();
+                        }
+                        return WatchStop::SwitchedAway;
+                    }
+                    if !fallback_checked {
+                        fallback_checked = true;
+                        match current_stream_url(endpoint, Duration::from_secs(2)) {
+                            Ok(None) => return WatchStop::WindowClosed,
+                            Ok(Some(url)) if !url.starts_with(expected_prefix) => {
+                                return WatchStop::SwitchedAway;
+                            }
+                            Ok(Some(_)) => seen_ours = true,
+                            Err(_) => {}
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -383,24 +569,9 @@ pub fn try_handoff(
     req: &SwitchRequest<'_>,
     timeout: Duration,
 ) -> Result<HandoffOutcome, String> {
-    let mut conn = match connect(endpoint) {
-        Ok(conn) => conn,
-        Err(err) if is_no_listener(&err) => return Ok(HandoffOutcome::NoWindow),
-        Err(err) => return Err(format!("failed to connect to mpv IPC: {err}")),
+    let Some(replies) = request_once(endpoint, &build_requests(req), timeout, read_replies)? else {
+        return Ok(HandoffOutcome::NoWindow);
     };
-
-    conn.write_all(build_requests(req).as_bytes())
-        .and_then(|()| conn.flush())
-        .map_err(|e| format!("failed to send mpv IPC request: {e}"))?;
-
-    let (tx, rx) = mpsc::channel();
-    thread::spawn(move || {
-        let _ = tx.send(read_replies(conn));
-    });
-    // On timeout the reader thread stays blocked on the pipe; the launcher exits soon after.
-    let replies = rx
-        .recv_timeout(timeout)
-        .map_err(|_| "timed out waiting for mpv IPC reply".to_owned())?;
 
     match replies.switch_ok {
         Some(Ok(())) => Ok(HandoffOutcome::HandedOff {
@@ -629,5 +800,54 @@ mod tests {
         let closed =
             "{\"data\":\"http://127.0.0.1:1234/x\",\"request_id\":1,\"error\":\"success\"}\n";
         assert_eq!(read_current_stream_reply(closed.as_bytes()), None);
+    }
+
+    #[test]
+    fn stream_watch_events_detect_switch_fallback_and_close() {
+        let prefix = "http://127.0.0.1:43210/";
+
+        // Stale URL during switch, then our prefix, then empty (Esc) -> stops immediately.
+        let input = concat!(
+            "{\"event\":\"property-change\",\"id\":1,\"data\":\"http://127.0.0.1:11111/old\"}\n",
+            "{\"event\":\"property-change\",\"id\":1,\"data\":\"http://127.0.0.1:43210/ace/r/1/2\"}\n",
+            "{\"event\":\"property-change\",\"id\":1,\"data\":\"\"}\n",
+            "{\"event\":\"property-change\",\"id\":1,\"data\":\"should-not-be-read\"}\n",
+        );
+        let (tx, rx) = mpsc::channel();
+        read_stream_watch_events(input.as_bytes(), prefix, &tx);
+        let events: Vec<_> = rx.try_iter().collect();
+        assert_eq!(
+            events,
+            vec![
+                WatchEvent::NonMatching,
+                WatchEvent::Matching,
+                WatchEvent::SwitchedAway,
+            ]
+        );
+
+        // Falls back to `path` (id=2) when `user-data/swarmplay/stream_url` (id=1) is empty.
+        let fallback_input = concat!(
+            "{\"event\":\"property-change\",\"id\":1,\"data\":\"\"}\n",
+            "{\"event\":\"property-change\",\"id\":2,\"data\":\"http://127.0.0.1:43210/ace/r/1/2\"}\n",
+            "{\"event\":\"property-change\",\"id\":2,\"data\":\"http://127.0.0.1:99999/other\"}\n",
+        );
+        let (tx, rx) = mpsc::channel();
+        read_stream_watch_events(fallback_input.as_bytes(), prefix, &tx);
+        let events: Vec<_> = rx.try_iter().collect();
+        assert_eq!(
+            events,
+            vec![
+                WatchEvent::NonMatching,
+                WatchEvent::Matching,
+                WatchEvent::SwitchedAway,
+            ]
+        );
+
+        // Clean EOF emits Closed.
+        let eof_input = "{\"event\":\"property-change\",\"id\":1,\"data\":\"http://127.0.0.1:43210/ace/r/1/2\"}\n";
+        let (tx, rx) = mpsc::channel();
+        read_stream_watch_events(eof_input.as_bytes(), prefix, &tx);
+        let events: Vec<_> = rx.try_iter().collect();
+        assert_eq!(events, vec![WatchEvent::Matching, WatchEvent::Closed]);
     }
 }

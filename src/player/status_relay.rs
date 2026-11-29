@@ -136,7 +136,7 @@ fn serve(
                         send(&mut writer, &reply(&request.id, code, &body))?;
                     }
                     Some(Incoming::CloseSession { url }) => {
-                        close_session(engine_state_file, &url, logger);
+                        close_session(engine_state_file, &url, &agent, logger);
                     }
                     None => {}
                 }
@@ -222,7 +222,7 @@ fn resolve_closable(port: u16, url: &str) -> Option<String> {
     OutpaceApi::new(port).closable_session_url(Some(url), "")
 }
 
-fn close_session(engine_state_file: &Path, url: &str, logger: &Logger) {
+fn close_session(engine_state_file: &Path, url: &str, agent: &ureq::Agent, logger: &Logger) {
     let port = match read_engine_state(engine_state_file) {
         Ok(Some(state)) => state.port,
         _ => {
@@ -234,7 +234,7 @@ fn close_session(engine_state_file: &Path, url: &str, logger: &Logger) {
         logger.debug("Close request ignored: not a native session of this engine");
         return;
     };
-    match OutpaceApi::new(port).close_session(&session) {
+    match OutpaceApi::new(port).close_session_with_agent(agent, &session) {
         Ok(code) => logger.info(&format!(
             "Closed the engine session of the stopped stream (HTTP {code})"
         )),
