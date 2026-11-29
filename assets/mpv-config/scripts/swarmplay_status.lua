@@ -32,7 +32,8 @@ options.read_options(opts, "swarmplay")
 local IDLE_MODE = (tonumber(opts.idle) or 0) == 1
 
 -- Not launched by Swarmplay (no engine URLs and not waiting for a link): stay out of the way.
-if not IDLE_MODE and (not opts.status_url or opts.status_url == "") and (not opts.reopen_url or opts.reopen_url == "") then
+if not IDLE_MODE and (not opts.status_url or opts.status_url == "")
+    and (not opts.reopen_url or opts.reopen_url == "") then
     return
 end
 
@@ -155,7 +156,10 @@ local TEXTS = {
         updates_failed = "Could not check for updates (%s).",
         open_logs = "Open logs folder",
         about = "About",
-        about_text = "Swarmplay %s\nOpen-source player for public P2P live streams (MIT license).\nEngine: Outpace. Player: mpv with uosc.\nhttps://github.com/PavluntiyJ/swarmplay",
+        about_text = "Swarmplay %s\n"
+            .. "Open-source player for public P2P live streams (MIT license).\n"
+            .. "Engine: Outpace. Player: mpv with uosc.\n"
+            .. "https://github.com/PavluntiyJ/swarmplay",
         -- Status overlay.
         connecting = "Connecting...",
         reconnecting = "Reconnecting...",
@@ -205,7 +209,10 @@ local TEXTS = {
         updates_failed = "Не удалось проверить обновления (%s).",
         open_logs = "Открыть папку с журналами",
         about = "О программе",
-        about_text = "Swarmplay %s\nПлеер с открытым исходным кодом для публичных P2P-трансляций (лицензия MIT).\nДвижок: Outpace. Плеер: mpv и uosc.\nhttps://github.com/PavluntiyJ/swarmplay",
+        about_text = "Swarmplay %s\n"
+            .. "Плеер с открытым исходным кодом для публичных P2P-трансляций (лицензия MIT).\n"
+            .. "Движок: Outpace. Плеер: mpv и uosc.\n"
+            .. "https://github.com/PavluntiyJ/swarmplay",
         connecting = "Подключение...",
         reconnecting = "Переподключение...",
         waiting_data = "Трансляция прервалась, жду данные... %d с,",
@@ -313,6 +320,8 @@ local generation = 0
 local notice_timer = nil
 local stop_stall_timer
 local cancel_bridge_requests
+local manual_retry
+local poll_status
 
 -- `kill()` is safe on a timer that already fired or was killed. Returns nil so callers can
 -- write `timer = kill_timer(timer)`.
@@ -529,7 +538,7 @@ local function send_relay_request(url, callback)
 end
 
 local function send_curl_request(url, callback)
-    run_curl_async(url, function(success, result, _err)
+    run_curl_async(url, function(success, result, _)
         if not success or not result or result.status ~= 0 then
             callback(nil, nil)
             return
@@ -691,7 +700,8 @@ local function give_up(message)
             end
             local vx = (mx / osd_w) * overlay.res_x
             local vy = (my / osd_h) * overlay.res_y
-            if vx >= RETRY_BTN.x1 and vx <= (RETRY_BTN.x2 + 24) and vy >= (RETRY_BTN.y1 - 8) and vy <= (RETRY_BTN.y2 + 12) then
+            if vx >= RETRY_BTN.x1 and vx <= (RETRY_BTN.x2 + 24)
+                and vy >= (RETRY_BTN.y1 - 8) and vy <= (RETRY_BTN.y2 + 12) then
                 manual_retry()
             end
         end)
@@ -921,7 +931,7 @@ function poll_status()
         if not http_code then
             if state == "connecting" and not engine_healthy and opts.health_url and opts.health_url ~= "" then
                 -- Keep poll_in_flight = true until the nested health probe finishes.
-                http_get_async(opts.health_url, function(h_code, _h_body)
+                http_get_async(opts.health_url, function(h_code, _)
                     if poll_generation == generation then
                         poll_in_flight = false
                     end
@@ -1034,7 +1044,7 @@ end
 -- Observed for the whole session, never re-registered: a new `observe_property` reports the
 -- current value at once, and during a stall that is the old, still valid `time-pos`, which
 -- would end a reconnect the moment it starts. Only a change of `time-pos` means playback.
-local function on_time_pos(_name, value)
+local function on_time_pos(_, value)
     if value ~= nil and value >= 0 and not mp.get_property_bool("eof-reached", false) then
         if state ~= "playing" then
             mark_playing()
@@ -1045,7 +1055,7 @@ end
 -- Number of upcoming end-file events caused by intercepted (redirected) loads to ignore.
 local ignore_end_files = 0
 
-local function on_eof_reached(_name, reached)
+local function on_eof_reached(_, reached)
     if reached and not shutting_down and state ~= "failed" and state ~= "idle" then
         enter_reconnecting("eof-reached", true)
     end
@@ -1094,7 +1104,7 @@ local function check_stall()
     end
 end
 
-local function on_paused_for_cache(_name, buffering)
+local function on_paused_for_cache(_, buffering)
     local now_buffering = buffering == true
     if now_buffering and not last_paused_for_cache and state == "playing" and not shutting_down then
         rebuffer_count = rebuffer_count + 1
@@ -1153,7 +1163,7 @@ end
 -- Expose the engine URL being served so a later launcher can close the previous engine session
 -- even while mpv idles between reconnect attempts (`path` is unset then). Requires mpv >= 0.36.
 local published_stream_url = ""
-function publish_current_stream(url)
+local function publish_current_stream(url)
     published_stream_url = url or ""
     pcall(mp.set_property_native, "user-data/swarmplay/stream_url", published_stream_url)
 end
@@ -1384,7 +1394,7 @@ local function run_launcher(args, callback)
         playback_only = false,
         capture_stdout = true,
         capture_stderr = true,
-    }, function(success, result, _err)
+    }, function(success, result, _)
         if shutting_down then
             return
         end
@@ -1481,7 +1491,7 @@ local function read_clipboard_with_tools(callback, index)
         capture_stdout = true,
         capture_stderr = true,
         capture_size = CLIPBOARD_MAX_BYTES,
-    }, function(success, result, _err)
+    }, function(success, result, _)
         if shutting_down then
             return
         end
@@ -1602,7 +1612,7 @@ local function on_menu_action(action)
         end)
     elseif action == "check-updates" then
         show_notice(tr("updates_checking"), false, 15)
-        run_launcher({ "--check-updates" }, function(_ok, out)
+        run_launcher({ "--check-updates" }, function(_, out)
             local version = out:match("^update%s+(%S+)")
             if version then
                 show_notice(string.format(tr("updates_available"), version), false, 8)
