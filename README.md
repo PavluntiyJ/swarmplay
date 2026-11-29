@@ -1,7 +1,6 @@
 # Swarmplay
 
 [![Latest release](https://img.shields.io/github/v/release/PavluntiyJ/swarmplay?label=release)](https://github.com/PavluntiyJ/swarmplay/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/PavluntiyJ/swarmplay/total)](https://github.com/PavluntiyJ/swarmplay/releases)
 [![CI](https://github.com/PavluntiyJ/swarmplay/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/PavluntiyJ/swarmplay/actions/workflows/ci.yml)
 [![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux-informational)](#download)
 [![Rust](https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2FPavluntiyJ%2Fswarmplay%2Fmain%2FCargo.toml&query=%24.package%5B%27rust-version%27%5D&label=rust&color=orange)](rust-toolchain.toml)
