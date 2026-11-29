@@ -490,19 +490,22 @@ local RELAY_PROPERTY = "user-data/swarmplay/status_relay"
 local RELAY_TIMEOUT_SECS = 3
 local RELAY_MAX_FAILURES = 3
 -- The relay connects right after mpv opens its IPC endpoint. Requests made before that wait
--- for it via `observe_property` instead of starting `curl`.
+-- for it (released early by `observe_property`, at the latest by one deadline timer) instead
+-- of starting `curl`.
 local RELAY_EXPECTED = (tonumber(opts.status_relay) or 0) == 1
 local RELAY_WAIT_SECS = 2
 local relay_wait_until = mp.get_time() + RELAY_WAIT_SECS
-local relay_connected = (mp.get_property_native(RELAY_PROPERTY) == true)
 local relay_failures = 0
 local relay_next_id = 0
 local relay_pending = {}
 local relay_wait_queue = {}
 local relay_wait_timer = nil
 
+-- Reads the property itself: older mpv builds (e.g. the distribution mpv on Linux) do not
+-- notify observers when a `user-data` sub-key is set over IPC, so a cached flag fed by
+-- `observe_property` could stay false although the relay is connected.
 local function relay_ready()
-    return relay_failures < RELAY_MAX_FAILURES and relay_connected
+    return relay_failures < RELAY_MAX_FAILURES and mp.get_property_native(RELAY_PROPERTY) == true
 end
 
 local function send_relay_request(url, callback)
@@ -558,9 +561,9 @@ local function flush_relay_wait_queue()
 end
 
 if RELAY_EXPECTED then
+    -- Only an early wake-up where mpv reports the change; the deadline timer covers the rest.
     mp.observe_property(RELAY_PROPERTY, "bool", function(_, ready)
-        relay_connected = (ready == true)
-        if relay_connected then
+        if ready == true then
             flush_relay_wait_queue()
         end
     end)

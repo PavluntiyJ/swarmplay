@@ -398,68 +398,48 @@ pub enum WatchStop {
     ConnectFailed(String),
 }
 
+const WATCH_ID_STREAM: u64 = 1;
+const WATCH_ID_PATH: u64 = 2;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum WatchEvent {
-    Matching,
-    NonMatching,
-    SwitchedAway,
+enum WatchSignal {
+    /// An observed property changed: re-read the window's stream.
+    Changed,
+    /// The IPC connection ended: the window is gone.
     Closed,
 }
 
-fn read_stream_watch_events<R: io::Read>(
-    reader: R,
-    expected_prefix: &str,
-    tx: &mpsc::Sender<WatchEvent>,
-) {
-    let mut stream_prop: Option<String> = None;
-    let mut path_prop: Option<String> = None;
-    let mut seen_ours = false;
-
+/// Forwards one [`WatchSignal::Changed`] per observed property change, then
+/// [`WatchSignal::Closed`] when the connection ends.
+///
+/// The event payload is deliberately not trusted: older mpv builds (e.g. distribution mpv on
+/// Linux) do not report changes of `user-data` sub-keys, so an observed `stream_url` value can
+/// stay stale. A change only triggers a fresh [`current_stream_url`] read.
+fn read_watch_signals<R: io::Read>(reader: R, tx: &mpsc::Sender<WatchSignal>) {
     for line in BufReader::new(reader).lines() {
         let Ok(line) = line else { break };
         let Ok(value) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
-        if value.get("event").and_then(Value::as_str) != Some("property-change") {
-            continue;
-        }
-        let Some(id) = value.get("id").and_then(Value::as_u64) else {
-            continue;
-        };
-        let prop_val = value
-            .get("data")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_owned();
-        match id {
-            1 => stream_prop = Some(prop_val),
-            2 => path_prop = Some(prop_val),
-            _ => continue,
-        }
-
-        let effective = stream_prop
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .or(path_prop.as_deref())
-            .unwrap_or("");
-        if effective.starts_with(expected_prefix) {
-            seen_ours = true;
-            if tx.send(WatchEvent::Matching).is_err() {
-                return;
-            }
-        } else if seen_ours {
-            let _ = tx.send(WatchEvent::SwitchedAway);
-            return;
-        } else if tx.send(WatchEvent::NonMatching).is_err() {
+        let is_watched_change = value.get("event").and_then(Value::as_str)
+            == Some("property-change")
+            && matches!(
+                value.get("id").and_then(Value::as_u64),
+                Some(WATCH_ID_STREAM | WATCH_ID_PATH)
+            );
+        if is_watched_change && tx.send(WatchSignal::Changed).is_err() {
             return;
         }
     }
-    let _ = tx.send(WatchEvent::Closed);
+    let _ = tx.send(WatchSignal::Closed);
 }
 
-/// Watches the open window over a single IPC connection via `observe_property` until it closes,
-/// switches away from `expected_prefix` (after an initial `grace` period), or `should_abort`
-/// returns `true`.
+/// Watches the open window until it closes, its stream no longer starts with
+/// `expected_prefix`, or `should_abort` returns `true`.
+///
+/// One IPC connection observes `user-data/swarmplay/stream_url` and `path`; each change (and
+/// the end of the initial `grace` period) leads to one [`current_stream_url`] read, which
+/// decides with the same rules as the former once-a-second poll. No timer polls the window.
 pub fn watch_stream_prefix(
     endpoint: &str,
     expected_prefix: &str,
@@ -477,8 +457,8 @@ pub fn watch_stream_prefix(
     let commands = [
         json!({"command": ["disable_event", "all"]}),
         json!({"command": ["enable_event", "property-change"]}),
-        json!({"command": ["observe_property", 1, CURRENT_STREAM_PROPERTY]}),
-        json!({"command": ["observe_property", 2, "path"]}),
+        json!({"command": ["observe_property", WATCH_ID_STREAM, CURRENT_STREAM_PROPERTY]}),
+        json!({"command": ["observe_property", WATCH_ID_PATH, "path"]}),
     ];
     let mut payload = String::new();
     for cmd in commands {
@@ -494,67 +474,51 @@ pub fn watch_stream_prefix(
 
     #[cfg(unix)]
     let shutdown_handle = conn.try_clone().ok();
-    let expected = expected_prefix.to_owned();
     let (tx, rx) = mpsc::channel();
-    let handle = thread::spawn(move || {
-        read_stream_watch_events(conn, &expected, &tx);
-    });
+    let reader = thread::spawn(move || read_watch_signals(conn, &tx));
+    // Unix: unblock and join the reader. Windows: a synchronous pipe read cannot be
+    // interrupted; the reader ends with the connection or with the launcher process.
+    let finish = |stop: WatchStop| {
+        #[cfg(unix)]
+        {
+            if let Some(stream) = &shutdown_handle {
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+            }
+            let _ = reader.join();
+        }
+        #[cfg(not(unix))]
+        drop(reader);
+        stop
+    };
 
     let grace_deadline = std::time::Instant::now() + grace;
-    let mut seen_ours = false;
-    let mut saw_any_event = false;
-    let mut fallback_checked = false;
-
+    // Check once when the grace period ends even if nothing changed meanwhile.
+    let mut check_pending = true;
     loop {
         if should_abort() {
-            drop(rx);
-            #[cfg(unix)]
-            if let Some(stream) = shutdown_handle {
-                let _ = stream.shutdown(std::net::Shutdown::Both);
-                let _ = handle.join();
-            }
-            #[cfg(not(unix))]
-            let _ = handle;
-            return WatchStop::Aborted;
+            return finish(WatchStop::Aborted);
         }
         match rx.recv_timeout(Duration::from_millis(250)) {
-            Ok(WatchEvent::Matching) => {
-                seen_ours = true;
-                saw_any_event = true;
+            Ok(WatchSignal::Changed) => {
+                // Coalesce a burst of changes into one check.
+                while let Ok(WatchSignal::Changed) = rx.try_recv() {}
+                check_pending = true;
             }
-            Ok(WatchEvent::SwitchedAway) => {
-                let _ = handle.join();
-                return WatchStop::SwitchedAway;
+            Ok(WatchSignal::Closed) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return finish(WatchStop::WindowClosed);
             }
-            Ok(WatchEvent::NonMatching) => {
-                saw_any_event = true;
-            }
-            Ok(WatchEvent::Closed) | Err(mpsc::RecvTimeoutError::Disconnected) => {
-                let _ = handle.join();
-                return WatchStop::WindowClosed;
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                if !seen_ours && std::time::Instant::now() >= grace_deadline {
-                    if saw_any_event {
-                        #[cfg(unix)]
-                        if let Some(stream) = shutdown_handle {
-                            let _ = stream.shutdown(std::net::Shutdown::Both);
-                            let _ = handle.join();
-                        }
-                        return WatchStop::SwitchedAway;
-                    }
-                    if !fallback_checked {
-                        fallback_checked = true;
-                        match current_stream_url(endpoint, Duration::from_secs(2)) {
-                            Ok(None) => return WatchStop::WindowClosed,
-                            Ok(Some(url)) if !url.starts_with(expected_prefix) => {
-                                return WatchStop::SwitchedAway;
-                            }
-                            Ok(Some(_)) => seen_ours = true,
-                            Err(_) => {}
-                        }
-                    }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        if check_pending && std::time::Instant::now() >= grace_deadline {
+            check_pending = false;
+            match current_stream_url(endpoint, Duration::from_secs(2)) {
+                Ok(None) => return finish(WatchStop::WindowClosed),
+                Ok(Some(url)) if !url.starts_with(expected_prefix) => {
+                    return finish(WatchStop::SwitchedAway);
                 }
+                Ok(Some(_)) => {}
+                // Busy or slow window: try again on the next tick.
+                Err(_) => check_pending = true,
             }
         }
     }
@@ -803,51 +767,34 @@ mod tests {
     }
 
     #[test]
-    fn stream_watch_events_detect_switch_fallback_and_close() {
-        let prefix = "http://127.0.0.1:43210/";
-
-        // Stale URL during switch, then our prefix, then empty (Esc) -> stops immediately.
+    fn watch_reader_signals_observed_changes_and_close() {
+        // Every change of an observed id is a signal (values are re-read, never trusted);
+        // replies, other events and other ids are ignored; the end of the stream is Closed.
         let input = concat!(
-            "{\"event\":\"property-change\",\"id\":1,\"data\":\"http://127.0.0.1:11111/old\"}\n",
-            "{\"event\":\"property-change\",\"id\":1,\"data\":\"http://127.0.0.1:43210/ace/r/1/2\"}\n",
-            "{\"event\":\"property-change\",\"id\":1,\"data\":\"\"}\n",
-            "{\"event\":\"property-change\",\"id\":1,\"data\":\"should-not-be-read\"}\n",
+            "{\"request_id\":0,\"error\":\"success\"}\n",
+            "{\"event\":\"property-change\",\"id\":1,\"data\":\"http://127.0.0.1:43210/s\"}\n",
+            "{\"event\":\"property-change\",\"id\":2}\n",
+            "{\"event\":\"property-change\",\"id\":7,\"data\":\"x\"}\n",
+            "{\"event\":\"end-file\"}\n",
+            "not json\n",
+            "{\"event\":\"property-change\",\"id\":2,\"data\":\"\"}\n",
         );
         let (tx, rx) = mpsc::channel();
-        read_stream_watch_events(input.as_bytes(), prefix, &tx);
-        let events: Vec<_> = rx.try_iter().collect();
+        read_watch_signals(input.as_bytes(), &tx);
+        let signals: Vec<_> = rx.try_iter().collect();
         assert_eq!(
-            events,
+            signals,
             vec![
-                WatchEvent::NonMatching,
-                WatchEvent::Matching,
-                WatchEvent::SwitchedAway,
+                WatchSignal::Changed,
+                WatchSignal::Changed,
+                WatchSignal::Changed,
+                WatchSignal::Closed,
             ]
         );
 
-        // Falls back to `path` (id=2) when `user-data/swarmplay/stream_url` (id=1) is empty.
-        let fallback_input = concat!(
-            "{\"event\":\"property-change\",\"id\":1,\"data\":\"\"}\n",
-            "{\"event\":\"property-change\",\"id\":2,\"data\":\"http://127.0.0.1:43210/ace/r/1/2\"}\n",
-            "{\"event\":\"property-change\",\"id\":2,\"data\":\"http://127.0.0.1:99999/other\"}\n",
-        );
+        // The watcher dropped its receiver: the reader stops without panicking.
         let (tx, rx) = mpsc::channel();
-        read_stream_watch_events(fallback_input.as_bytes(), prefix, &tx);
-        let events: Vec<_> = rx.try_iter().collect();
-        assert_eq!(
-            events,
-            vec![
-                WatchEvent::NonMatching,
-                WatchEvent::Matching,
-                WatchEvent::SwitchedAway,
-            ]
-        );
-
-        // Clean EOF emits Closed.
-        let eof_input = "{\"event\":\"property-change\",\"id\":1,\"data\":\"http://127.0.0.1:43210/ace/r/1/2\"}\n";
-        let (tx, rx) = mpsc::channel();
-        read_stream_watch_events(eof_input.as_bytes(), prefix, &tx);
-        let events: Vec<_> = rx.try_iter().collect();
-        assert_eq!(events, vec![WatchEvent::Matching, WatchEvent::Closed]);
+        drop(rx);
+        read_watch_signals(input.as_bytes(), &tx);
     }
 }
