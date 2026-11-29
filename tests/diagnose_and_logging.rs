@@ -421,6 +421,7 @@ fn collect_logs_exports_valid_zip_with_masked_logs_and_diagnose() {
             "[2026-11-26T00:00:02Z] [stdout] icy-title: {secret_title}\n\
              [2026-11-26T00:00:03Z] [stdout]  File tags:\n\
              [2026-11-26T00:00:03Z] [stdout]   Title: {secret_title_cyr}\n\
+             [2026-11-26T00:00:03Z] [stdout] Playing: /home/someone/My Channel.acelive\n\
              [2026-11-26T00:00:04Z] [stdout] mpv v0.40 Copyright © 2000-2026 mpv/MPlayer/mplayer2 projects\n"
         ),
     )
@@ -502,6 +503,10 @@ fn collect_logs_exports_valid_zip_with_masked_logs_and_diagnose() {
         assert!(
             !content.contains("Синтетический"),
             "{name} in zip leaked Cyrillic stream title:\n{content}"
+        );
+        assert!(
+            !content.contains("My Channel"),
+            "{name} in zip leaked a local file name:\n{content}"
         );
         assert!(
             !content.contains("sports"),

@@ -15,6 +15,9 @@ use crate::ip_mask::{IpAliases, mask_ip_addresses};
 /// Maximum accepted length of a raw playback input in bytes.
 pub const MAX_INPUT_LEN: usize = 4096;
 
+/// Stands in for a local file path or name wherever it would otherwise reach a log.
+pub const LOCAL_FILE_PLACEHOLDER: &str = "<local .acelive file>";
+
 /// Maximum accepted size of a local `.acelive` transport file (1 MiB).
 pub const MAX_LOCAL_TRANSPORT_BYTES: usize = 1024 * 1024;
 
@@ -214,7 +217,7 @@ pub fn validate_local_acelive_file(path: &Path) -> Result<PathBuf, InputError> {
 fn local_acelive_target(path: &Path) -> Result<PlaybackTarget, InputError> {
     let canonical = validate_local_acelive_file(path)?;
     Ok(PlaybackTarget {
-        raw_masked: "<local .acelive file>".to_owned(),
+        raw_masked: LOCAL_FILE_PLACEHOLDER.to_owned(),
         selector: StreamSelector::LocalTransportFile(canonical),
         display_id: "local:acelive".to_owned(),
     })
@@ -941,7 +944,8 @@ fn mask_plain_metadata(input: &str) -> String {
 }
 
 fn mask_plain_line(line: &str) -> String {
-    let mut current = line.to_owned();
+    // mpv prints `Playing: <target>`; a local file target would leak the user's file name.
+    let mut current = mask_playing_local_target(line);
 
     // Redact whole-line header/tag formats such as `icy-title: Name` or ` media-title: Name`.
     for prefix in [
@@ -1034,6 +1038,49 @@ fn mask_plain_line(line: &str) -> String {
     }
 
     result
+}
+
+/// Masks launcher arguments for logging: options and stream links go through [`mask_sensitive`],
+/// anything else (a local file path or `file://` URL) becomes [`LOCAL_FILE_PLACEHOLDER`].
+pub fn mask_launcher_args(args: &[String]) -> String {
+    args.iter()
+        .map(|arg| {
+            let is_link_or_option = arg.starts_with('-')
+                || ["acestream://", "acestream:?", "http://", "https://"]
+                    .iter()
+                    .any(|prefix| starts_with_ignore_ascii_case(arg, prefix));
+            if is_link_or_option {
+                mask_sensitive(arg)
+            } else {
+                LOCAL_FILE_PLACEHOLDER.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Replaces the target of an mpv `Playing: <target>` line with [`LOCAL_FILE_PLACEHOLDER`] unless
+/// it is an `http(s)` URL (loopback engine URLs stay readable; foreign URLs are masked earlier).
+fn mask_playing_local_target(line: &str) -> String {
+    const LABEL: &str = "Playing:";
+    let bytes = line.as_bytes();
+    let mut search_from = 0usize;
+    while let Some(rel) = find_ascii_case_insensitive(&line[search_from..], LABEL) {
+        let pos = search_from + rel;
+        let end = pos + LABEL.len();
+        if pos == 0 || bytes[pos - 1].is_ascii_whitespace() || bytes[pos - 1] == b']' {
+            let target = line[end..].trim_start();
+            if target.is_empty()
+                || starts_with_ignore_ascii_case(target, "http://")
+                || starts_with_ignore_ascii_case(target, "https://")
+            {
+                return line.to_owned();
+            }
+            return format!("{} {LOCAL_FILE_PLACEHOLDER}", &line[..end]);
+        }
+        search_from = end;
+    }
+    line.to_owned()
 }
 
 /// Replaces everything after the first boundary-qualified occurrence of the ASCII `label`
@@ -1685,5 +1732,42 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mask_sensitive_hides_local_file_targets_of_mpv_playing_lines() {
+        for line in [
+            "Playing: /home/someone/My Channel.acelive",
+            "[2026-11-26T00:00:00Z] [stdout] Playing: C:\\Users\\Public\\My Channel.acelive",
+            "Playing: file:///home/someone/My%20Channel.acelive",
+            "Playing: \\\\server\\share\\My Channel.acelive",
+        ] {
+            let masked = mask_sensitive(line);
+            assert!(!masked.contains("My"), "{masked}");
+            assert!(masked.ends_with(" <local .acelive file>"), "{masked}");
+            assert!(masked.contains("Playing:"), "{masked}");
+        }
+        // Loopback engine URLs stay readable; foreign URLs are masked by the URL rule.
+        let engine = "Playing: http://127.0.0.1:40000/ace/r/1/2";
+        assert_eq!(mask_sensitive(engine), engine);
+        assert!(!mask_sensitive("Playing: https://example.com/My.acelive").contains("My.acelive"));
+    }
+
+    #[test]
+    fn mask_launcher_args_hides_local_paths_but_keeps_options_and_links() {
+        let args = [
+            "--check-link".to_owned(),
+            "/home/someone/My Channel.acelive".to_owned(),
+        ];
+        assert_eq!(
+            mask_launcher_args(&args),
+            "--check-link <local .acelive file>"
+        );
+        let masked = mask_launcher_args(&["file:///home/someone/My Channel.acelive".to_owned()]);
+        assert_eq!(masked, "<local .acelive file>");
+        let link = format!("acestream://{SAMPLE_HEX_LOWER}");
+        let masked = mask_launcher_args(&["--check-link".to_owned(), link]);
+        assert!(masked.starts_with("--check-link acestream://"), "{masked}");
+        assert!(!masked.contains(SAMPLE_HEX_LOWER), "{masked}");
     }
 }
