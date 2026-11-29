@@ -8,7 +8,7 @@ Recommends: zenity | kdialog, xdg-utils, wl-clipboard | xclip | xsel
 Section: video
 Priority: optional
 Homepage: https://github.com/PavluntiyJ/swarmplay
-Description: plays P2P live stream links in mpv
+Description: plays public P2P live stream links in mpv
  Swarmplay is a small native launcher that opens stream links from the browser
  or the command line, starts the bundled Outpace engine on 127.0.0.1 only, and
  plays the stream in mpv with the uosc interface and a live status overlay.

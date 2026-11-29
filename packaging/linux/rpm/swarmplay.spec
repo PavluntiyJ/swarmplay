@@ -9,7 +9,7 @@
 Name:           swarmplay
 Version:        %{swarmplay_version}
 Release:        1
-Summary:        Plays P2P live stream links in mpv
+Summary:        Plays public P2P live stream links in mpv
 License:        MIT AND AGPL-3.0-or-later AND LGPL-2.1-only AND Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND ISC AND MPL-2.0 AND Unicode-3.0 AND CDLA-Permissive-2.0
 URL:            https://github.com/PavluntiyJ/swarmplay
 ExclusiveArch:  x86_64

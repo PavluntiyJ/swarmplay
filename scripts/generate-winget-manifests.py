@@ -184,8 +184,8 @@ def render_locale_manifest(version: str) -> str:
         "License: MIT",
         "LicenseUrl: https://github.com/PavluntiyJ/swarmplay/blob/main/LICENSE",
         (
-            "ShortDescription: Lightweight click-a-link player launcher for public "
-            "P2P live streams powered by Outpace and mpv."
+            "ShortDescription: Lightweight launcher for public P2P live streams, "
+            "powered by Outpace and mpv."
         ),
         "Tags:",
         "  - mpv",
