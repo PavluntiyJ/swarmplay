@@ -1175,16 +1175,17 @@ fn handle_play_local_acelive(
     let transport = Mutex::new(Some(transport));
     let session_over = AtomicBool::new(false);
     let result = thread::scope(|scope| {
-        if let Some(endpoint) = ipc_endpoint.as_deref() {
+        if ipc_endpoint.is_some() {
             let transport = &transport;
             let session_over = &session_over;
             let isolated_child = &mut isolated_child;
             scope.spawn(move || {
-                if !wait_for_cold_start_window(endpoint, session_over) {
+                let Some(endpoint) = wait_for_cold_start_window(&paths.data_dir, session_over)
+                else {
                     return;
-                }
+                };
                 guard_isolated_handoff(
-                    endpoint,
+                    &endpoint,
                     isolated_port,
                     isolated_child,
                     session_over,
@@ -1224,21 +1225,26 @@ fn handle_play_local_acelive(
 
 const COLD_START_IPC_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Waits until the cold-started window answers on its IPC endpoint. Returns `false` when the
-/// window never answers within `COLD_START_IPC_TIMEOUT` or when the
+/// Waits until the cold-started window answers on its IPC endpoint and returns that endpoint.
+/// Returns `None` when the window never answers within `COLD_START_IPC_TIMEOUT` or when the
 /// player exited first (`session_over`), so there is nothing to guard.
-fn wait_for_cold_start_window(endpoint: &str, session_over: &AtomicBool) -> bool {
+///
+/// The endpoint is read again on every probe: on Windows each window gets a random pipe name
+/// that is recorded in the data directory only when the window is prepared, so a name read
+/// before the player started points at nothing.
+fn wait_for_cold_start_window(data_dir: &Path, session_over: &AtomicBool) -> Option<String> {
     let deadline = Instant::now() + COLD_START_IPC_TIMEOUT;
     while !session_over.load(Ordering::Acquire) && Instant::now() < deadline {
+        let endpoint = single_window::ipc_endpoint(data_dir);
         if matches!(
-            single_window::existing_window_pid(endpoint, Duration::from_millis(500)),
+            single_window::existing_window_pid(&endpoint, Duration::from_millis(500)),
             Ok(Some(_))
         ) {
-            return true;
+            return Some(endpoint);
         }
         thread::sleep(Duration::from_millis(100));
     }
-    false
+    None
 }
 
 fn handle_play(
