@@ -1,4 +1,5 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+#![warn(clippy::undocumented_unsafe_blocks)]
 
 use std::env;
 use std::fs;
@@ -180,12 +181,12 @@ mod console {
     const CP_UTF8: u32 = 65001;
 
     pub fn has_valid_stdout() -> bool {
-        // Safety: querying standard output handle metadata only.
+        // SAFETY: `GetStdHandle` only queries standard output handle metadata.
         let handle: HANDLE = unsafe { GetStdHandle(STD_OUTPUT_HANDLE) };
         if handle.is_null() || handle == INVALID_HANDLE_VALUE {
             return false;
         }
-        // Safety: `handle` is non-null and not INVALID_HANDLE_VALUE.
+        // SAFETY: `handle` is non-null and not `INVALID_HANDLE_VALUE`.
         unsafe { GetFileType(handle) != FILE_TYPE_UNKNOWN }
     }
 
@@ -196,10 +197,10 @@ mod console {
             return false;
         }
         if attach_parent {
-            // Safety: `ATTACH_PARENT_PROCESS` safely binds when launched from a shell.
+            // SAFETY: `AttachConsole(ATTACH_PARENT_PROCESS)` has no pointer preconditions.
             let attached = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
             if attached != 0 {
-                // Safety: best-effort UTF-8 console output code page.
+                // SAFETY: `SetConsoleOutputCP(CP_UTF8)` has no pointer or lifetime preconditions.
                 unsafe {
                     let _ = SetConsoleOutputCP(CP_UTF8);
                 }
@@ -207,10 +208,10 @@ mod console {
             }
         }
         if alloc_if_missing {
-            // Safety: allocates a console window for browser-launched debug sessions.
+            // SAFETY: `AllocConsole` takes no arguments and allocates a console for debug output.
             let allocated = unsafe { AllocConsole() };
             if allocated != 0 {
-                // Safety: best-effort UTF-8 console output code page.
+                // SAFETY: `SetConsoleOutputCP(CP_UTF8)` has no pointer or lifetime preconditions.
                 unsafe {
                     let _ = SetConsoleOutputCP(CP_UTF8);
                 }
@@ -231,29 +232,25 @@ mod console {
 /// Named mutex checked by the Windows installer's `AppMutex` directive.
 #[cfg(windows)]
 mod app_mutex {
-    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
     use windows_sys::Win32::System::Threading::CreateMutexW;
 
     /// Must match `AppMutex` in packaging/windows/swarmplay.iss.
     pub const NAME: &str = "SwarmplayRunningMutex";
 
-    pub struct Marker(HANDLE);
-
-    impl Drop for Marker {
-        fn drop(&mut self) {
-            // Safety: `self.0` is a valid handle returned by CreateMutexW and closed only here.
-            unsafe {
-                CloseHandle(self.0);
-            }
-        }
-    }
+    pub struct Marker(#[allow(dead_code)] OwnedHandle);
 
     pub fn hold() -> Option<Marker> {
         let wide: Vec<u16> = NAME.encode_utf16().chain(std::iter::once(0)).collect();
-        // Safety: `wide` is a NUL-terminated UTF-16 string that outlives the call; no security
+        // SAFETY: `wide` is a NUL-terminated UTF-16 string that outlives the call; no security
         // attributes and no initial ownership are requested (the mutex is only a presence flag).
         let handle = unsafe { CreateMutexW(std::ptr::null(), 0, wide.as_ptr()) };
-        (!handle.is_null()).then_some(Marker(handle))
+        if handle.is_null() {
+            return None;
+        }
+        // SAFETY: `handle` is a non-null kernel mutex handle returned by `CreateMutexW` and
+        // owned exclusively by this `OwnedHandle`.
+        Some(Marker(unsafe { OwnedHandle::from_raw_handle(handle) }))
     }
 }
 
