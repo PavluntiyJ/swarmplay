@@ -1225,10 +1225,14 @@ fn handle_play_local_acelive(
     result
 }
 
+const COLD_START_IPC_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// Waits until the cold-started window answers on its IPC endpoint. Returns `false` when the
+/// window never answers within `COLD_START_IPC_TIMEOUT` or when the
 /// player exited first (`session_over`), so there is nothing to guard.
 fn wait_for_cold_start_window(endpoint: &str, session_over: &AtomicBool) -> bool {
-    while !session_over.load(Ordering::Acquire) {
+    let deadline = Instant::now() + COLD_START_IPC_TIMEOUT;
+    while !session_over.load(Ordering::Acquire) && Instant::now() < deadline {
         if matches!(
             single_window::existing_window_pid(endpoint, Duration::from_millis(500)),
             Ok(Some(_))

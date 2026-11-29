@@ -230,14 +230,17 @@ pub fn validate_local_acelive_file(path: &Path) -> Result<PathBuf, InputError> {
 
 /// Rejects network shares and device namespaces before any filesystem call: opening a UNC
 /// path would make Windows contact a remote host (leaking credentials), and `\\.\` or `\\?\`
-/// paths reach devices and named pipes. A no-op on other platforms, where such prefixes
-/// do not exist.
+/// paths reach devices and named pipes. Local drives are allowed, plain (`C:`) and verbatim
+/// (`\\?\C:`, what `fs::canonicalize` returns on Windows). A no-op on other platforms.
 fn reject_non_local_path(path: &Path) -> Result<(), InputError> {
     #[cfg(windows)]
     if matches!(
         path.components().next(),
         Some(std::path::Component::Prefix(prefix))
-            if !matches!(prefix.kind(), std::path::Prefix::Disk(_))
+            if !matches!(
+                prefix.kind(),
+                std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)
+            )
     ) {
         return Err(InputError::NonLocalPath);
     }
@@ -1861,7 +1864,8 @@ mod tests {
             r"//server/share/x.acelive",
             r"\\?\UNC\server\share\x.acelive",
             r"\\.\pipe\x.acelive",
-            r"\\?\C:\x.acelive",
+            r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\x.acelive",
+            r"\\?\GLOBALROOT\Device\x.acelive",
         ] {
             assert_eq!(
                 parse_playback_input(raw),
@@ -1880,7 +1884,12 @@ mod tests {
     #[test]
     fn windows_drive_paths_are_not_treated_as_network_paths() {
         // The file does not exist: the error must come from the file check, not the origin check.
-        let err = parse_playback_input(r"C:\Users\Public\x.acelive").expect_err("missing file");
-        assert!(matches!(err, InputError::InvalidLocalFile(_)), "{err}");
+        for raw in [r"C:\Users\Public\x.acelive", r"\\?\C:\x.acelive"] {
+            let err = parse_playback_input(raw).expect_err("missing file");
+            assert!(
+                matches!(err, InputError::InvalidLocalFile(_)),
+                "{raw}: {err}"
+            );
+        }
     }
 }
