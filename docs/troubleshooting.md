@@ -80,7 +80,7 @@ Swarmplay writes rotating UTF-8 logs (`1 MiB` max per file, up to 3 rotations: `
 
 All log files, `--collect-logs`, `--diagnose`, and `--debug` console output pass every line through `mask_sensitive`, redacting:
 - 40-character hex content IDs/infohashes (e.g. `0123...4567`);
-- `url=` / `magnet=` / `dn=` / `tr=` / `ws=` / `xt=` parameters (also when the key is percent-encoded);
+- every URL query parameter value on stream links and engine URLs, except content IDs (shortened) and the `index` / `format` flags; key names stay visible (`token=<redacted>`), also when the key is percent-encoded or in a different letter case, and link fragments are redacted too. In free-form text, `url=` / `magnet=` / `dn=` / `tr=` / `ws=` / `xt=` / `token=` / `auth=` / `key=` / `sig=` values are redacted;
 - whole `magnet:` links, and `http(s)://` URLs on any host other than the local engine and the pinned download hosts (shown as `https://<redacted>`);
 - stream/channel titles (`title`, `icy-title`, `media-title`, `categories`);
 - your home folder in paths (shown as `<HOME>`), so the account name stays out of every log file and `--diagnose` / `--collect-logs` output. This also covers `/` and `\\` separator spellings, percent-encoded paths, and on Windows other letter case and the 8.3 short name (`NAME~1`);
