@@ -83,7 +83,7 @@ All log files, `--collect-logs`, `--diagnose`, and `--debug` console output pass
 - `url=` / `magnet=` / `dn=` / `tr=` / `ws=` / `xt=` parameters (also when the key is percent-encoded);
 - whole `magnet:` links, and `http(s)://` URLs on any host other than the local engine and the pinned download hosts (shown as `https://<redacted>`);
 - stream/channel titles (`title`, `icy-title`, `media-title`, `categories`);
-- your home folder in paths (shown as `<HOME>`) in `--diagnose` and `--collect-logs` output;
+- your home folder in paths (shown as `<HOME>`), so the account name stays out of every log file and `--diagnose` / `--collect-logs` output. This also covers `/` and `\\` separator spellings, percent-encoded paths, and on Windows other letter case and the 8.3 short name (`NAME~1`);
 - IPv4 and IPv6 addresses (peers and your own external address reported by peers). Each address becomes a stable alias for as long as the process writing the log runs (a later launch appending to the same file starts again at `peer-1`) — `peer-1`, `peer-2`, … (`self-1` for an address reported as `yourip`) — so you can still follow one peer through the log; ports are kept (`peer-1:8621`). `127.0.0.1` / `::1` and `0.0.0.0` / `::` are not masked.
 
 If a live stream hits EOF or drops temporarily while peers are scarce, `mpv` stays open, displays an overlay with the elapsed wait (`Stream interrupted, waiting for data... 45 s, peers: N`), and retries the engine URL for up to 3 minutes before prompting with an on-screen `[ Retry ]` button (or press `R`). Persistent stalls with a frozen live window are upstream Outpace behavior (see `docs/engine-notes.md`, section 6).

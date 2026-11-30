@@ -108,9 +108,10 @@ impl Logger {
         &self.path
     }
 
-    /// Masks `text` with this logger's shared IP alias table (for console-only output).
+    /// Scrubs the home directory and masks `text` with this logger's shared IP alias table.
+    /// Every line written to disk or echoed to the console passes through here.
     pub fn mask(&self, text: &str) -> String {
-        mask_sensitive_with(text, &self.ip_aliases)
+        mask_sensitive_with(&crate::home_scrub::scrub_home(text), &self.ip_aliases)
     }
 
     /// Writes a masked, timestamped entry at the given severity level.
@@ -586,6 +587,33 @@ mod tests {
         assert!(logged.contains("icy-title: <redacted>"));
         assert!(!logged.contains("Synthetic Channel HD"));
 
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn logger_scrubs_home_directory_on_disk() {
+        let Some(dirs) = directories::BaseDirs::new() else {
+            return;
+        };
+        let home = dirs.home_dir().to_string_lossy().into_owned();
+        if home.len() < 3 {
+            return;
+        }
+        let dir = unique_temp_dir("home-scrub");
+        let log_path = dir.join("swarmplay.log");
+        let logger = Logger::with_limits(log_path.clone(), 1024 * 1024, 3).expect("logger");
+        logger.info(&format!("Resolved mpv: {home}/vendor/mpv.exe"));
+        logger.info(&format!("mpv args: --config-dir={home}"));
+        logger.log_child_line(
+            "stderr",
+            &format!("config {} loaded", home.replace('\\', "/")),
+        );
+
+        let logged = fs::read_to_string(&log_path).expect("read log");
+        assert!(!logged.contains(&home), "home leaked:\n{logged}");
+        assert!(logged.contains("Resolved mpv: <HOME>/vendor/mpv.exe"));
+        assert!(logged.contains("--config-dir=<HOME>"));
+        assert!(logged.contains("config <HOME> loaded"));
         let _ = fs::remove_dir_all(dir);
     }
 

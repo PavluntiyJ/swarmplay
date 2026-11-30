@@ -7,6 +7,7 @@ pub mod config;
 pub mod diagnose;
 pub mod dialogs;
 pub mod engine;
+pub mod home_scrub;
 pub mod http;
 pub mod i18n;
 pub mod input;
