@@ -794,52 +794,130 @@ fn mask_foreign_urls(input: &str) -> String {
     out
 }
 
-/// Query keys whose values are redacted: target URLs, magnets, and their name/tracker/peer
-/// fields.
-const REDACTED_QUERY_KEYS: [&str; 8] = ["url", "magnet", "dn", "tr", "ws", "xs", "as", "xt"];
+/// Keys redacted in free-form log text (`key=value` after whitespace). Inside a URL query
+/// (after `?` or `&`) the allowlist below applies instead and everything else is redacted.
+const REDACTED_QUERY_KEYS: [&str; 14] = [
+    "url", "magnet", "dn", "tr", "ws", "xs", "as", "xt", "token", "auth", "key", "sig", "password",
+    "secret",
+];
 
-/// Length of a redacted `key=` at the start of `rest` (the key compared after percent-decoding,
-/// so `%75rl=` is `url=`), or `None`.
-fn redacted_query_key_len(rest: &str) -> Option<usize> {
-    let eq = rest.bytes().take(24).position(|b| b == b'=')?;
-    let raw_key = &rest[..eq];
-    if raw_key.bytes().any(|b| is_token_end(b) || b == b'&') {
+/// Query keys whose short plain values stay readable: the engine/transport flags the launcher
+/// itself builds (`index`, `format`). Every other value in a URL query is redacted.
+const VISIBLE_QUERY_KEYS: [&str; 2] = ["index", "format"];
+
+/// Query keys that carry a content ID: visible only as a 40-hex ID (masked afterwards to
+/// `0123...4567`) or an already masked ID, never as arbitrary text.
+const ID_QUERY_KEYS: [&str; 3] = ["id", "content_id", "infohash"];
+
+/// A value that is safe to show for an allowlisted key: short, ASCII alphanumeric.
+fn is_plain_flag_value(value: &str) -> bool {
+    value.len() <= 16 && value.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+/// A 40-hex ID, or one that an earlier masking pass already shortened to `0123...4567`.
+fn is_id_value(value: &str) -> bool {
+    is_hex40(value)
+        || (value.len() == 11
+            && value.as_bytes()[4..7] == *b"..."
+            && value
+                .bytes()
+                .enumerate()
+                .all(|(i, b)| (4..7).contains(&i) || b.is_ascii_hexdigit()))
+}
+
+/// Where a `key=` sits in the text.
+#[derive(Clone, Copy, PartialEq)]
+enum ParamContext {
+    /// Directly after `?` or `&`: a URL query parameter (allowlist).
+    Query,
+    /// After whitespace or at the start: free-form text (denylist).
+    Text,
+}
+
+/// Parses `key=` at the start of `rest`; returns the length including `=` and the key compared
+/// after percent-decoding (so `%75rl=` is `url=`).
+fn query_key_at(rest: &str) -> Option<(usize, String)> {
+    let eq = rest
+        .bytes()
+        .position(|b| b == b'=' || b == b'&' || b == b'#' || is_token_end(b))?;
+    if rest.as_bytes()[eq] != b'=' || eq == 0 || rest[..eq].contains(['?', '/']) {
         return None;
     }
-    let decoded: String = url::form_urlencoded::parse(raw_key.as_bytes())
+    let decoded: String = url::form_urlencoded::parse(&rest.as_bytes()[..eq])
         .next()
         .map(|(k, _)| k.into_owned())
         .unwrap_or_default();
-    REDACTED_QUERY_KEYS
-        .iter()
-        .any(|k| decoded.eq_ignore_ascii_case(k))
-        .then_some(eq + 1)
+    Some((eq + 1, decoded))
 }
 
+/// Whether the value of `key` is redacted in this context.
+fn redact_query_value(ctx: ParamContext, key: &str, value: &str) -> bool {
+    let key = key.to_ascii_lowercase();
+    match ctx {
+        ParamContext::Text => REDACTED_QUERY_KEYS.contains(&key.as_str()),
+        ParamContext::Query => {
+            if VISIBLE_QUERY_KEYS.contains(&key.as_str()) {
+                !is_plain_flag_value(value)
+            } else if ID_QUERY_KEYS.contains(&key.as_str()) {
+                !is_id_value(value)
+            } else {
+                true
+            }
+        }
+    }
+}
+
+/// Redacts URL query values on stream links and engine URLs (allowlist: `index`, `format`,
+/// and content IDs, which the hex pass shortens), fragments on links, and sensitive
+/// `key=value` pairs in free-form text. Key names stay visible.
 fn mask_sensitive_query_params(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut idx = 0;
     let bytes = input.as_bytes();
 
     while idx < bytes.len() {
-        let prev_ok =
-            idx == 0 || matches!(bytes[idx - 1], b'?' | b'&' | b' ' | b'\t' | b'\n' | b'\r');
-
-        let matched_len = if prev_ok {
-            redacted_query_key_len(&input[idx..])
-        } else {
-            None
+        let ctx = match idx.checked_sub(1).map(|i| bytes[i]) {
+            Some(b'?' | b'&') => Some(ParamContext::Query),
+            None | Some(b' ' | b'\t' | b'\n' | b'\r') => Some(ParamContext::Text),
+            _ => None,
         };
 
-        if let Some(key_len) = matched_len {
-            out.push_str(&input[idx..idx + key_len]);
-            out.push_str("<redacted>");
-            idx += key_len;
-            while idx < bytes.len()
-                && !matches!(bytes[idx], b'&' | b'#' | b' ' | b'\t' | b'\n' | b'\r')
-            {
-                idx += 1;
+        if let Some(ctx) = ctx
+            && let Some((key_len, key)) = query_key_at(&input[idx..])
+        {
+            let value_start = idx + key_len;
+            if input[value_start..].starts_with("<redacted>") {
+                // Already masked by an earlier pass.
+                out.push_str(&input[idx..value_start]);
+                idx = value_start;
+                continue;
             }
+            let mut value_end = value_start;
+            while value_end < bytes.len()
+                && !matches!(bytes[value_end], b'&' | b'#')
+                && !is_token_end(bytes[value_end])
+            {
+                value_end += 1;
+            }
+            out.push_str(&input[idx..value_start]);
+            let value = &input[value_start..value_end];
+            if redact_query_value(ctx, &key, value) {
+                out.push_str("<redacted>");
+                idx = value_end;
+            } else {
+                // Kept values are rescanned so a nested `?key=` is still seen.
+                idx = value_start;
+            }
+        } else if bytes[idx] == b'#' && fragment_belongs_to_link(input, idx) {
+            let mut end = idx + 1;
+            while end < bytes.len() && !is_token_end(bytes[end]) {
+                end += 1;
+            }
+            out.push('#');
+            if end > idx + 1 {
+                out.push_str("<redacted>");
+            }
+            idx = end;
         } else {
             let ch = input[idx..].chars().next().expect("valid utf-8 boundary");
             out.push(ch);
@@ -848,6 +926,15 @@ fn mask_sensitive_query_params(input: &str) -> String {
     }
 
     out
+}
+
+/// Whether the `#` at `hash` ends a link or URL token (so its fragment is free-form data).
+fn fragment_belongs_to_link(input: &str, hash: usize) -> bool {
+    let token_start = input[..hash]
+        .rfind(|c: char| c.is_ascii_whitespace() || matches!(c, '"' | '\'' | '`' | '<' | '>'))
+        .map_or(0, |i| i + 1);
+    let token = &input[token_start..hash];
+    token.contains("://") || token.contains('?')
 }
 
 fn is_redacted_metadata_json_key(key: &str) -> bool {
@@ -1516,6 +1603,77 @@ mod tests {
             mask_sensitive("{\"title\":\"cut\nnext line"),
             "{\"title\":\"<redacted>\nnext line"
         );
+    }
+
+    /// Audit C-14: arbitrary query parameters must not reach logs.
+    #[test]
+    fn mask_sensitive_redacts_every_query_value_except_the_allowlist() {
+        let link = format!("acestream://{SAMPLE_HEX_LOWER}?title=SecretChannel&token=secret123");
+        assert_eq!(
+            mask_sensitive(&link),
+            "acestream://0123...4567?title=<redacted>&token=<redacted>"
+        );
+        assert_eq!(
+            mask_sensitive("acestream:?url=https%3A%2F%2Fexample.com%2Fa.acelive&token=secret123"),
+            "acestream:?url=<redacted>&token=<redacted>"
+        );
+        // Loopback engine and compat URLs: ids, index and format stay readable.
+        let compat = format!(
+            "GET http://127.0.0.1:41234/ace/getstream?id={SAMPLE_HEX_LOWER}&index=2&format=json&sig=abc&pid=77"
+        );
+        assert_eq!(
+            mask_sensitive(&compat),
+            "GET http://127.0.0.1:41234/ace/getstream?id=0123...4567&index=2&format=json&sig=<redacted>&pid=<redacted>"
+        );
+        assert_eq!(
+            mask_sensitive(&format!(
+                "/ace/getstream?content_id={SAMPLE_HEX_LOWER}&index=1&format="
+            )),
+            "/ace/getstream?content_id=0123...4567&index=1&format="
+        );
+        // Masking an already masked line changes nothing.
+        let once = mask_sensitive(&compat);
+        assert_eq!(mask_sensitive(&once), once);
+        // Allowed keys do not show free text, and id keys only show IDs.
+        assert_eq!(
+            mask_sensitive("x?index=Secret%20Name&format=a.b.c&id=SecretChannel"),
+            "x?index=<redacted>&format=<redacted>&id=<redacted>"
+        );
+        // Repeated keys, percent-encoded keys, key case variants.
+        assert_eq!(
+            mask_sensitive("x?Token=a&token=b&%74oken=c&TOKEN=d&To%6Ben=e"),
+            "x?Token=<redacted>&token=<redacted>&%74oken=<redacted>&TOKEN=<redacted>&To%6Ben=<redacted>"
+        );
+        assert_eq!(
+            mask_sensitive("x?INDEX=1&Format=json&index=0"),
+            "x?INDEX=1&Format=json&index=0"
+        );
+        // Fragments of links are redacted, including nested pairs.
+        let fragment = format!("acestream://{SAMPLE_HEX_LOWER}?index=0#secretfrag&token=x");
+        assert_eq!(
+            mask_sensitive(&fragment),
+            "acestream://0123...4567?index=0#<redacted>"
+        );
+        assert_eq!(
+            mask_sensitive(&format!("acestream://{SAMPLE_HEX_LOWER}#secretfrag")),
+            "acestream://0123...4567#<redacted>"
+        );
+        // Quoted URLs keep their closing quote; `#1`-style text is untouched.
+        assert_eq!(
+            mask_sensitive("open 'http://127.0.0.1:1/p?auth=zzz' now, stream #1 ok"),
+            "open 'http://127.0.0.1:1/p?auth=<redacted>' now, stream #1 ok"
+        );
+        // Free-form diagnostics keep harmless key=value pairs.
+        assert_eq!(
+            mask_sensitive("port=41234 peers=3 token=abc key=def"),
+            "port=41234 peers=3 token=<redacted> key=<redacted>"
+        );
+        // A parsed link never carries its raw query into `raw_masked`.
+        let target =
+            parse_playback_input(&format!("acestream://{SAMPLE_HEX_LOWER}?token=secret123"))
+                .expect("valid link");
+        assert!(!target.raw_masked.contains("secret123"), "{target:?}");
+        assert!(target.raw_masked.contains("token=<redacted>"));
     }
 
     #[test]
