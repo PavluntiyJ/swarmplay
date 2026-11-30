@@ -77,6 +77,11 @@ fn connect_ipc_waiting(endpoint: &str) -> std::io::Result<fs::File> {
 
 /// Sends one JSON IPC command to the single-window player whose data directory is `data_dir`.
 pub fn send_ipc_to(data_dir: &Path, command: &[&str]) {
+    send_ipc_json_to(data_dir, &serde_json::json!(command));
+}
+
+/// Like [`send_ipc_to`] for a command with non-string arguments (a JSON array).
+pub fn send_ipc_json_to(data_dir: &Path, command: &serde_json::Value) {
     let endpoint = swarmplay::player::single_window::ipc_endpoint(data_dir);
     let line = format!("{}\n", serde_json::json!({ "command": command }));
     let mut conn = connect_ipc_waiting(&endpoint).expect("connect to mpv IPC endpoint");

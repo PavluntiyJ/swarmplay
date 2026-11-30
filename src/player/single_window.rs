@@ -27,6 +27,19 @@ const REQ_STREAM_PROP: u64 = 1;
 const REQ_PID: u64 = 2;
 const REQ_SWITCH: u64 = 3;
 const REQ_PATH: u64 = 4;
+const REQ_READY: u64 = 5;
+/// `swarmplay_status.lua` sets `user-data/swarmplay/ready` to `true` once every script message
+/// a handoff needs (such as `swarmplay-switch`) is registered. mpv serves IPC before its
+/// scripts finish loading, and `script-message-to` reports success even when nobody handles
+/// the message yet.
+///
+/// The launcher reads the whole `user-data` map and looks the flag up in it: mpv answers a
+/// request for a sub-key that is not set yet with `property not found`, the same error an mpv
+/// without `user-data` gives, so the sub-key itself cannot tell "not yet" from "never".
+const USER_DATA_PROPERTY: &str = "user-data";
+/// How long a handoff waits for a window that answers IPC but has not published
+/// the ready flag yet, before sending anyway (a window whose script failed to load).
+pub const READY_WAIT: Duration = Duration::from_secs(3);
 
 /// New stream endpoints handed to the already-open window.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -309,6 +322,84 @@ where
         .map_err(|_| "timed out waiting for mpv IPC reply".to_owned())
 }
 
+/// Whether the player script of an open window can already receive a stream switch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Readiness {
+    /// The script set `user-data/swarmplay/ready`.
+    Ready,
+    /// The window answers, but the flag is not set yet (the script is still loading).
+    NotYet,
+    /// This mpv has no `user-data` properties at all: readiness cannot be known, so the window
+    /// is treated as usable (the behaviour before the handshake existed).
+    Unsupported,
+}
+
+impl Readiness {
+    /// Whether waiting any longer is pointless.
+    pub fn is_final(self) -> bool {
+        !matches!(self, Readiness::NotYet)
+    }
+}
+
+/// Classifies mpv's reply to `get_property user-data`: the map answers (possibly without our
+/// keys yet) on every mpv that supports `user-data`; an error means it is not supported.
+fn classify_ready_reply(error: &str, data: Option<&Value>) -> Readiness {
+    if error != "success" {
+        return Readiness::Unsupported;
+    }
+    let ready = data
+        .and_then(|d| d.get("swarmplay"))
+        .and_then(|d| d.get("ready"));
+    if ready == Some(&Value::Bool(true)) {
+        Readiness::Ready
+    } else {
+        Readiness::NotYet
+    }
+}
+
+/// Asks the open window whether its player script is ready. `Ok(None)`: no listener, or the
+/// connection closed without an answer (the window is closing).
+pub fn window_readiness(endpoint: &str, timeout: Duration) -> Result<Option<Readiness>, String> {
+    let payload = format!(
+        "{}\n",
+        json!({"command": ["get_property", USER_DATA_PROPERTY], "request_id": REQ_READY})
+    );
+    Ok(request_once(endpoint, &payload, timeout, |conn| {
+        for line in BufReader::new(conn).lines() {
+            let Ok(line) = line else { break };
+            let Ok(value) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            if value.get("request_id").and_then(Value::as_u64) == Some(REQ_READY) {
+                let error = value.get("error").and_then(Value::as_str).unwrap_or("");
+                return Some(classify_ready_reply(error, value.get("data")));
+            }
+        }
+        None
+    })?
+    .flatten())
+}
+
+/// Polls [`window_readiness`] until the window is final-ready or `max_wait` passes. Returns the
+/// last readiness seen (`None`: no answering window). Never waits longer than `max_wait` (plus
+/// one probe), so a window whose script failed to load only delays a launch by that bound.
+pub fn wait_for_ready(endpoint: &str, max_wait: Duration) -> Option<Readiness> {
+    let deadline = std::time::Instant::now() + max_wait;
+    let mut last = None;
+    loop {
+        match window_readiness(endpoint, Duration::from_millis(500)) {
+            Ok(Some(r)) if r.is_final() => return Some(r),
+            Ok(Some(r)) => last = Some(r),
+            // No listener yet / closing / busy: keep polling until the deadline.
+            Ok(None) | Err(_) => {}
+        }
+        if std::time::Instant::now() >= deadline {
+            return last;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// Returns the process id of the open single-window `mpv`, or `None` when no window is open.
 /// Used when Swarmplay is started without a link: the open window is focused instead of
 /// opening a second one.
@@ -533,6 +624,9 @@ pub fn try_handoff(
     req: &SwitchRequest<'_>,
     timeout: Duration,
 ) -> Result<HandoffOutcome, String> {
+    // A window that just started may answer IPC before its script handles the switch message;
+    // the message would be acknowledged and dropped. Bounded: after `READY_WAIT` send anyway.
+    let _ = wait_for_ready(endpoint, READY_WAIT);
     let Some(replies) = request_once(endpoint, &build_requests(req), timeout, read_replies)? else {
         return Ok(HandoffOutcome::NoWindow);
     };
@@ -717,6 +811,29 @@ mod tests {
     }
 
     #[test]
+    fn ready_reply_classification() {
+        let ready = json!({"osc": {}, "swarmplay": {"ready": true}});
+        let not_true = json!({"swarmplay": {"ready": false}});
+        let other_keys = json!({"osc": {}, "swarmplay": {"stream_url": ""}});
+        let empty = json!({});
+        assert_eq!(
+            classify_ready_reply("success", Some(&ready)),
+            Readiness::Ready
+        );
+        for data in [Some(&not_true), Some(&other_keys), Some(&empty), None] {
+            assert_eq!(classify_ready_reply("success", data), Readiness::NotYet);
+        }
+        // An mpv without `user-data` cannot answer the map request.
+        assert_eq!(
+            classify_ready_reply("property not found", None),
+            Readiness::Unsupported
+        );
+        assert!(Readiness::Ready.is_final());
+        assert!(Readiness::Unsupported.is_final());
+        assert!(!Readiness::NotYet.is_final());
+    }
+
+    #[test]
     fn missing_endpoint_means_no_window() {
         let endpoint = ipc_endpoint(Path::new("/definitely/not/a/running/swarmplay/instance"));
         let req = SwitchRequest {
@@ -732,6 +849,10 @@ mod tests {
         );
         assert_eq!(
             current_stream_url(&endpoint, Duration::from_secs(1)),
+            Ok(None)
+        );
+        assert_eq!(
+            window_readiness(&endpoint, Duration::from_secs(1)),
             Ok(None)
         );
     }

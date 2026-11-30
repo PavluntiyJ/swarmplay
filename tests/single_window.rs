@@ -100,6 +100,47 @@ fn simultaneous_cold_start_links_share_one_window() {
     );
 }
 
+/// A link handed over right after the window started must not be lost: mpv serves IPC before
+/// the player script has registered its handlers, so the window publishes
+/// `user-data/swarmplay/ready` and launchers wait for it before sending the switch.
+#[test]
+fn link_handed_to_a_just_started_window_is_not_dropped() {
+    let Some(mpv_bin) = find_mpv() else { return };
+    let mut h = Harness::new("ready-handshake", false, mpv_bin);
+
+    let first = h.launch(&format!("acestream://{ID}"));
+    let second = h.launch(&format!("acestream:?infohash={ID}"));
+
+    // Both links must reach the window, whichever launcher won the race for window.lock.
+    for request in [
+        format!("GET /streams/ace/{ID}"),
+        format!("GET /streams/ace/ih:{ID}"),
+    ] {
+        assert!(
+            h.wait_for_request(&request, Duration::from_secs(40)),
+            "no `{request}`: a link was dropped\n{}",
+            h.diagnostics()
+        );
+    }
+    assert!(
+        h.wait_for_mpv_log("[switch] replacing stream", Duration::from_secs(10)),
+        "the window never handled a switch\n{}",
+        h.diagnostics()
+    );
+    assert_eq!(
+        h.get_property("user-data/swarmplay/ready", Duration::from_secs(10)),
+        Some(serde_json::Value::Bool(true)),
+        "the player script did not publish its ready flag\n{}",
+        h.diagnostics()
+    );
+    // Exactly one launcher keeps the window; the other handed off and exited.
+    let running = [first, second]
+        .into_iter()
+        .filter(|&idx| h.is_running(idx))
+        .count();
+    assert_eq!(running, 1, "expected one window owner\n{}", h.diagnostics());
+}
+
 /// A crashed or killed launcher must not leave its mpv window running (AGENTS.md: no orphan
 /// child processes). Linux relies on `PR_SET_PDEATHSIG`, Windows on a kill-on-close Job Object.
 #[cfg(any(target_os = "linux", windows))]
