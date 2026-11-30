@@ -88,6 +88,8 @@ All log files, `--collect-logs`, `--diagnose`, and `--debug` console output pass
 
 If a live stream hits EOF or drops temporarily while peers are scarce, `mpv` stays open, displays an overlay with the elapsed wait (`Stream interrupted, waiting for data... 45 s, peers: N`), and retries the engine URL for up to 3 minutes before prompting with an on-screen `[ Retry ]` button (or press `R`). Persistent stalls with a frozen live window are upstream Outpace behavior (see `docs/engine-notes.md`, section 6).
 
+If the engine process itself stops (it crashed or was killed), the window does not wait for the 3 minutes: when neither the stream status nor the engine's health check gets any answer for about three polls in a row, the overlay shows `The engine stopped.` within a few seconds. Press `R` or click `[ Retry ]`: Swarmplay is started again with the same stream, which starts a new engine and plays the stream in the same window (with multiple windows enabled it opens a new window). A stream from a local `.acelive` file has an engine of its own that only its window's launcher can restart, so there is no retry for it: the overlay says `The engine for this local file stopped. Open the file again.`; open the file again (drag it into the window).
+
 ## 5a. Starting Without a Link, Pasting Links, and the Swarmplay Menu
 
 - Starting Swarmplay without a link (Start menu shortcut, double-clicking `swarmplay.exe`) opens the player window with *"Paste a stream link or ID"*, a short hint (*"Ctrl+V, drag it into this window, or click a stream link in your browser"*) and a **Paste** button. If a Swarmplay window is already open, it is brought to the front instead.

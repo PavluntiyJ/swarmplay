@@ -174,6 +174,9 @@ local TEXTS = {
         err_session_closed = "Stream session closed and did not recover.",
         err_engine_start = "Engine failed to start.",
         err_engine_stream = "Engine failed to start the stream.",
+        err_engine_gone = "The engine stopped.",
+        err_engine_gone_local = "The engine for this local file stopped. Open the file again.",
+        engine_restarting = "Restarting the engine...",
         err_no_peers = "No peers found for this stream.",
         err_unavailable = "Stream not found or unavailable.",
         err_protected = "Encrypted or restricted streams are not supported.",
@@ -226,6 +229,9 @@ local TEXTS = {
         err_session_closed = "Сеанс трансляции закрылся и не восстановился.",
         err_engine_start = "Движок не запустился.",
         err_engine_stream = "Движок не смог открыть трансляцию.",
+        err_engine_gone = "Движок остановился.",
+        err_engine_gone_local = "Движок для этого локального файла остановился. Откройте файл заново.",
+        engine_restarting = "Перезапускаю движок...",
         err_no_peers = "Для этой трансляции не нашлось пиров.",
         err_unavailable = "Трансляция не найдена или недоступна.",
         err_protected = "Зашифрованные трансляции и трансляции с ограниченным доступом не поддерживаются.",
@@ -276,6 +282,10 @@ local STALL_REOPEN_SECS = math.max(tonumber(opts.stall_reopen_secs) or 20.0, 1.0
 local STALL_OVERLAY_SECS = 2.0
 
 local RETRY_INTERVAL_SECS = math.max(tonumber(opts.retry_interval_secs) or 4.0, 0.2)
+-- Probe rounds without any HTTP answer from the engine before it counts as gone, and how long
+-- "Restarting the engine..." stays up before the retry prompt returns.
+local DEAD_ROUNDS_NEEDED = 3
+local RELAUNCH_WAIT_SECS = 20
 local RECONNECT_TIMEOUT_SECS = math.max(tonumber(opts.reconnect_timeout_secs) or 180.0, 0.5)
 local POLL_INTERVAL_SECS = math.max(tonumber(opts.poll_interval_secs) or 1.0, 0.1)
 local WATCHDOG_INTERVAL_SECS = (POLL_INTERVAL_SECS < 1.0) and POLL_INTERVAL_SECS or math.max(POLL_INTERVAL_SECS, 5.0)
@@ -310,6 +320,13 @@ local last_paused_for_cache = false
 local last_known_peers = 0
 local initial_stream_url = nil
 local retry_bindings_active = false
+-- Engine liveness (see `fail_engine_gone`): consecutive probe rounds in which neither the
+-- status request nor /healthz got any HTTP answer.
+local dead_rounds = 0
+local engine_gone = false
+local retry_available = true
+local failed_message = nil
+local relaunch_timer = nil
 local stall_started = nil
 local stall_timer = nil
 -- Start of the current visible wait (stall or reconnect), shown as "... 45 s" in the overlay.
@@ -321,6 +338,8 @@ local notice_timer = nil
 local stop_stall_timer
 local cancel_bridge_requests
 local manual_retry
+-- Defined with the launcher helpers further down.
+local launcher_available, start_launcher_detached
 local poll_status
 
 -- `kill()` is safe on a timer that already fired or was killed. Returns nil so callers can
@@ -349,6 +368,45 @@ local function get_reopen_url()
         return initial_stream_url
     end
     return mp.get_property("path") or ""
+end
+
+-- The link that makes the launcher open this stream again (and start an engine if none runs),
+-- derived from the engine URL the window plays; the launcher validates it like any link.
+-- Returns `nil, true` for a stream of a local file (its engine is private to that window and
+-- the file path is not known here) and `nil, false` for a URL that is not recognised.
+local LOCAL_FORWARD_MARKERS = {
+    "http%3a%2f%2f127.", "http%3a%2f%2flocalhost", "http%3a%2f%2f%5b",
+    "http://127.", "http://localhost", "http://[",
+}
+
+local function link_from_engine_url(url)
+    local path = type(url) == "string" and url:match("^http://127%.0%.0%.1:%d+(/.*)$") or nil
+    if not path then
+        return nil, false
+    end
+    local hex = path:match("^/streams/ace/(%x+)$")
+    if hex and #hex == 40 then
+        return "acestream://" .. hex, false
+    end
+    hex = path:match("^/streams/ace/ih:(%x+)$")
+    if hex and #hex == 40 then
+        return "acestream:?infohash=" .. hex, false
+    end
+    local query = path:match("^/ace/getstream%?(.+)$")
+    if not query then
+        return nil, false
+    end
+    query = query:gsub("&?format=$", "")
+    if query == "" or #query > 4000 or query:find("[^%w%%%-%._~&=+:/,;@!*'()]") then
+        return nil, false
+    end
+    local lowered = query:lower()
+    for _, marker in ipairs(LOCAL_FORWARD_MARKERS) do
+        if lowered:find(marker, 1, true) then
+            return nil, true
+        end
+    end
+    return "acestream:?" .. query, false
 end
 
 -- ASS has no escape for `\`: like mpv's own OSC, a zero-width no-break space (U+FEFF) after
@@ -384,7 +442,7 @@ local function show_status(text, is_error)
     local escaped = to_ass(text)
     if is_error then
         local button_ass = ""
-        if state == "failed" then
+        if state == "failed" and retry_available then
             button_ass = string.format(
                 "\n{\\an7\\pos(%d,%d)\\fs22\\bord2\\shad1\\c&H202020&\\3c&HFFFFFF&\\4c&HE0E0E0&} [ %s ] ",
                 RETRY_BTN.x1,
@@ -656,6 +714,11 @@ local function reset_stream_state(reset_rebuffer_count)
     reconnect_started = nil
     waiting_since = nil
     last_reopen_at = 0
+    dead_rounds = 0
+    engine_gone = false
+    retry_available = true
+    failed_message = nil
+    relaunch_timer = kill_timer(relaunch_timer)
     saw_active_status = false
     poll_in_flight = false
     last_paused_for_cache = false
@@ -664,16 +727,23 @@ local function reset_stream_state(reset_rebuffer_count)
     end
 end
 
-local function give_up(message)
+-- `no_retry`: nothing a retry could do (no retry hint, button or keys; Esc still works).
+local function give_up(message, no_retry)
     if shutting_down or state == "failed" then
         return
     end
     state = "failed"
+    failed_message = message
+    retry_available = not no_retry
     stop_polling()
     stop_stall_timer()
     cancel_stream_requests()
     poll_in_flight = false
     mp.msg.warn("[reconnect] gave up; showing retry prompt: " .. tostring(message))
+    if no_retry then
+        show_status(message, true)
+        return
+    end
     show_status(message .. "\n" .. tr("retry_hint"), true)
 
     if not retry_bindings_active then
@@ -711,6 +781,25 @@ end
 function manual_retry()
     -- The bindings only exist in the failed state; ignore a stray late key event.
     if shutting_down or state ~= "failed" then
+        return
+    end
+    if engine_gone then
+        -- The engine process is gone: reopening its URL cannot work. Starting the launcher
+        -- again starts a new engine and hands the stream to this window (`swarmplay-switch`),
+        -- which resets this state. Until then the failed screen stays, so R can be repeated.
+        local link = link_from_engine_url(get_reopen_url())
+        if link and launcher_available() then
+            mp.msg.info("[reconnect] engine is gone; asking the launcher to start it again")
+            start_launcher_detached({ link })
+            show_status(tr("engine_restarting"), false)
+            relaunch_timer = kill_timer(relaunch_timer)
+            relaunch_timer = mp.add_timeout(RELAUNCH_WAIT_SECS, function()
+                relaunch_timer = nil
+                if state == "failed" and failed_message then
+                    show_status(failed_message .. "\n" .. tr("retry_hint"), true)
+                end
+            end)
+        end
         return
     end
     reset_stream_state(false)
@@ -793,6 +882,9 @@ local function handle_native_payload(data)
         return
     end
 
+    -- Engines newer than the pinned one report `phase = "ended"` (with a reason) when the
+    -- stream is over; that is to be handled here, ending through `fail_engine_gone`'s path.
+
     if state == "playing" then
         return
     end
@@ -872,8 +964,32 @@ local function handle_compat_payload(data)
     end
 end
 
+-- The engine process stopped (it answers neither the status request nor /healthz). Reopening
+-- its URL cannot help; `manual_retry` starts the launcher again instead. A stream of a local
+-- file has a private engine that only this window's launcher can restart, so it is final.
+local function fail_engine_gone()
+    local link, is_local = link_from_engine_url(get_reopen_url())
+    mp.msg.warn(string.format("[reconnect] engine unreachable (%d probe rounds)", dead_rounds))
+    if is_local then
+        give_up(tr("err_engine_gone_local"), true)
+        return
+    end
+    if not link or not launcher_available() then
+        give_up(tr("err_engine_gone"), true)
+        return
+    end
+    engine_gone = true
+    give_up(tr("err_engine_gone"))
+end
+
 local function check_startup_or_reconnect_timeout()
     if state == "failed" or shutting_down then
+        return
+    end
+    -- Before the early returns below: an engine that dies while `connecting` (after it had
+    -- answered once) or while reconnecting must not wait for the timeouts.
+    if state ~= "playing" and dead_rounds >= DEAD_ROUNDS_NEEDED then
+        fail_engine_gone()
         return
     end
     if state == "reconnecting" and reconnect_started then
@@ -888,6 +1004,47 @@ local function check_startup_or_reconnect_timeout()
     if (mp.get_time() - start_time) >= STARTUP_TIMEOUT_SECS then
         give_up(tr("err_engine_start"))
     end
+end
+
+-- Second half of a probe round: the status request got no answer (or there is none), so ask
+-- /healthz. Any HTTP answer, however slow, proves the engine process lives and resets the
+-- count; only rounds where both stay unanswered count towards `DEAD_ROUNDS_NEEDED`. The
+-- caller has set `poll_in_flight`; it is cleared here.
+local function probe_engine_health(poll_generation)
+    local function finish()
+        if poll_generation == generation then
+            poll_in_flight = false
+        end
+        return not (shutting_down or state == "failed" or state == "playing"
+            or state == "idle" or poll_generation ~= generation)
+    end
+    if not opts.health_url or opts.health_url == "" then
+        if finish() then
+            check_startup_or_reconnect_timeout()
+        end
+        return
+    end
+    http_get_async(opts.health_url, function(h_code, _)
+        if not finish() then
+            return
+        end
+        if h_code then
+            dead_rounds = 0
+            if state == "connecting" and not engine_healthy and h_code >= 200 and h_code < 500 then
+                engine_healthy = true
+            end
+            if state == "connecting" then
+                show_status(peers_line(tr("connecting"), 0), false)
+            end
+        else
+            dead_rounds = dead_rounds + 1
+        end
+        if state == "reconnecting" then
+            -- Keep the elapsed counter running while the engine does not answer.
+            show_status(waiting_text(), false)
+        end
+        check_startup_or_reconnect_timeout()
+    end)
 end
 
 function poll_status()
@@ -912,7 +1069,13 @@ function poll_status()
         if state == "reconnecting" then
             show_status(waiting_text(), false)
             check_startup_or_reconnect_timeout()
+            if state == "failed" then
+                return
+            end
             trigger_reopen("no status url", false)
+            -- No status to answer either: /healthz alone tells whether the engine is gone.
+            poll_in_flight = true
+            probe_engine_health(generation)
         end
         return
     end
@@ -929,22 +1092,9 @@ function poll_status()
         end
 
         if not http_code then
-            if state == "connecting" and not engine_healthy and opts.health_url and opts.health_url ~= "" then
+            if state ~= "playing" then
                 -- Keep poll_in_flight = true until the nested health probe finishes.
-                http_get_async(opts.health_url, function(h_code, _)
-                    if poll_generation == generation then
-                        poll_in_flight = false
-                    end
-                    if shutting_down or state ~= "connecting" or poll_generation ~= generation then
-                        return
-                    end
-                    if h_code and h_code >= 200 and h_code < 500 then
-                        engine_healthy = true
-                        show_status(peers_line(tr("connecting"), 0), false)
-                        return
-                    end
-                    check_startup_or_reconnect_timeout()
-                end)
+                probe_engine_health(poll_generation)
                 return
             end
             poll_in_flight = false
@@ -954,6 +1104,7 @@ function poll_status()
 
         poll_in_flight = false
         engine_healthy = true
+        dead_rounds = 0
 
         if http_code == 404 then
             if state == "playing" and saw_active_status then
@@ -1002,6 +1153,7 @@ local function mark_playing()
     if shutting_down or state == "idle" then
         return
     end
+    dead_rounds = 0
     local was_reconnecting = (state == "reconnecting")
     if state == "connecting" then
         -- Used by the ADR 0002 prebuffer benchmark (grep `[startup]` in mpv.log).
@@ -1308,7 +1460,7 @@ local bridge_pending = {}
 local bridge_next_id = 0
 local BRIDGE_TIMEOUT_SECS = 20
 
-local function launcher_available()
+function launcher_available()
     return BRIDGE or LAUNCHER ~= ""
 end
 
@@ -1403,7 +1555,7 @@ local function run_launcher(args, callback)
     end)
 end
 
-local function start_launcher_detached(args)
+function start_launcher_detached(args)
     if BRIDGE then
         bridge_request("detach", args, nil)
         return
