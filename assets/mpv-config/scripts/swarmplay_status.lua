@@ -1782,6 +1782,10 @@ mp.register_event("file-loaded", on_file_loaded)
 mp.register_event("playback-restart", on_playback_restart)
 mp.register_event("end-file", on_end_file)
 mp.register_event("shutdown", cleanup)
+-- Handlers are registered: a launcher may now hand a new link to this window. mpv serves IPC
+-- before scripts finish loading, and `script-message-to` succeeds even without a handler.
+-- Failing (an mpv without `user-data`) is harmless: the launcher then treats the window as ready.
+pcall(mp.set_property_native, "user-data/swarmplay/ready", true)
 mp.observe_property("time-pos", "number", on_time_pos)
 mp.observe_property("eof-reached", "bool", on_eof_reached)
 mp.observe_property("paused-for-cache", "bool", on_paused_for_cache)

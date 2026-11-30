@@ -632,17 +632,23 @@ fn prepare_new_window_ipc(
     }))
 }
 
-/// Waits until the new player answers on IPC (or exits, or the timeout passes).
+/// Waits until the new player is ready to receive a link (or exits, or the timeout passes).
+///
+/// Answering on IPC is not enough: mpv opens its IPC server before the player script has
+/// registered its handlers, and a link handed over in that gap would be lost. The script
+/// publishes `user-data/swarmplay/ready` when it is done (see `single_window::Readiness`). An
+/// mpv without `user-data` counts as ready once it answers; a script that never becomes ready
+/// only delays the release of `window.lock` until the timeout.
 fn wait_for_window_ipc(endpoint: &str, child: &mut std::process::Child) {
     let deadline = Instant::now() + WINDOW_START_TIMEOUT;
     while Instant::now() < deadline {
         if !matches!(child.try_wait(), Ok(None)) {
             return;
         }
-        if matches!(
-            single_window::existing_window_pid(endpoint, Duration::from_millis(500)),
-            Ok(Some(_))
-        ) {
+        // Short slices, so an early exit of the player is noticed.
+        if single_window::wait_for_ready(endpoint, Duration::from_millis(500))
+            .is_some_and(single_window::Readiness::is_final)
+        {
             return;
         }
         thread::sleep(Duration::from_millis(100));
