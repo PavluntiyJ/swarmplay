@@ -28,12 +28,17 @@ const REQ_PID: u64 = 2;
 const REQ_SWITCH: u64 = 3;
 const REQ_PATH: u64 = 4;
 const REQ_READY: u64 = 5;
-/// Set to `true` by `swarmplay_status.lua` once every script message a handoff needs (such as
-/// `swarmplay-switch`) is registered. mpv serves IPC before its scripts finish loading, and
-/// `script-message-to` reports success even when nobody handles the message yet.
-const READY_PROPERTY: &str = "user-data/swarmplay/ready";
+/// `swarmplay_status.lua` sets `user-data/swarmplay/ready` to `true` once every script message
+/// a handoff needs (such as `swarmplay-switch`) is registered. mpv serves IPC before its
+/// scripts finish loading, and `script-message-to` reports success even when nobody handles
+/// the message yet.
+///
+/// The launcher reads the whole `user-data` map and looks the flag up in it: mpv answers a
+/// request for a sub-key that is not set yet with `property not found`, the same error an mpv
+/// without `user-data` gives, so the sub-key itself cannot tell "not yet" from "never".
+const USER_DATA_PROPERTY: &str = "user-data";
 /// How long a handoff waits for a window that answers IPC but has not published
-/// [`READY_PROPERTY`] yet, before sending anyway (a window whose script failed to load).
+/// the ready flag yet, before sending anyway (a window whose script failed to load).
 pub const READY_WAIT: Duration = Duration::from_secs(3);
 
 /// New stream endpoints handed to the already-open window.
@@ -320,9 +325,9 @@ where
 /// Whether the player script of an open window can already receive a stream switch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Readiness {
-    /// The script published [`READY_PROPERTY`].
+    /// The script set `user-data/swarmplay/ready`.
     Ready,
-    /// The window answers, but the property is not set yet (the script is still loading).
+    /// The window answers, but the flag is not set yet (the script is still loading).
     NotYet,
     /// This mpv has no `user-data` properties at all: readiness cannot be known, so the window
     /// is treated as usable (the behaviour before the handshake existed).
@@ -336,15 +341,19 @@ impl Readiness {
     }
 }
 
-/// Classifies mpv's reply to `get_property user-data/swarmplay/ready`.
+/// Classifies mpv's reply to `get_property user-data`: the map answers (possibly without our
+/// keys yet) on every mpv that supports `user-data`; an error means it is not supported.
 fn classify_ready_reply(error: &str, data: Option<&Value>) -> Readiness {
-    match error {
-        "success" if data == Some(&Value::Bool(true)) => Readiness::Ready,
-        "success" => Readiness::NotYet,
-        // The key is simply not set yet.
-        "property unavailable" => Readiness::NotYet,
-        // `property not found` and anything else: no `user-data` support.
-        _ => Readiness::Unsupported,
+    if error != "success" {
+        return Readiness::Unsupported;
+    }
+    let ready = data
+        .and_then(|d| d.get("swarmplay"))
+        .and_then(|d| d.get("ready"));
+    if ready == Some(&Value::Bool(true)) {
+        Readiness::Ready
+    } else {
+        Readiness::NotYet
     }
 }
 
@@ -353,7 +362,7 @@ fn classify_ready_reply(error: &str, data: Option<&Value>) -> Readiness {
 pub fn window_readiness(endpoint: &str, timeout: Duration) -> Result<Option<Readiness>, String> {
     let payload = format!(
         "{}\n",
-        json!({"command": ["get_property", READY_PROPERTY], "request_id": REQ_READY})
+        json!({"command": ["get_property", USER_DATA_PROPERTY], "request_id": REQ_READY})
     );
     Ok(request_once(endpoint, &payload, timeout, |conn| {
         for line in BufReader::new(conn).lines() {
@@ -803,21 +812,18 @@ mod tests {
 
     #[test]
     fn ready_reply_classification() {
-        let yes = Value::Bool(true);
-        let no = Value::Bool(false);
+        let ready = json!({"osc": {}, "swarmplay": {"ready": true}});
+        let not_true = json!({"swarmplay": {"ready": false}});
+        let other_keys = json!({"osc": {}, "swarmplay": {"stream_url": ""}});
+        let empty = json!({});
         assert_eq!(
-            classify_ready_reply("success", Some(&yes)),
+            classify_ready_reply("success", Some(&ready)),
             Readiness::Ready
         );
-        assert_eq!(
-            classify_ready_reply("success", Some(&no)),
-            Readiness::NotYet
-        );
-        assert_eq!(classify_ready_reply("success", None), Readiness::NotYet);
-        assert_eq!(
-            classify_ready_reply("property unavailable", None),
-            Readiness::NotYet
-        );
+        for data in [Some(&not_true), Some(&other_keys), Some(&empty), None] {
+            assert_eq!(classify_ready_reply("success", data), Readiness::NotYet);
+        }
+        // An mpv without `user-data` cannot answer the map request.
         assert_eq!(
             classify_ready_reply("property not found", None),
             Readiness::Unsupported
