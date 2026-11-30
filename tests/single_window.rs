@@ -111,14 +111,22 @@ fn link_handed_to_a_just_started_window_is_not_dropped() {
     let first = h.launch(&format!("acestream://{ID}"));
     let second = h.launch(&format!("acestream:?infohash={ID}"));
 
-    // Both links must reach the window, whichever launcher won the race for window.lock.
-    for request in [
-        format!("GET /streams/ace/{ID}"),
-        format!("GET /streams/ace/ih:{ID}"),
-    ] {
+    // Both links must reach the window, whichever launcher won the race for window.lock. A
+    // link reached it when mpv opened the stream (`GET`) or when the window was still holding
+    // it as its current session as the other link replaced it (the handoff then `DELETE`s that
+    // session before mpv got to open it).
+    for selector in [ID.to_owned(), format!("ih:{ID}")] {
+        let deadline = std::time::Instant::now() + Duration::from_secs(40);
+        let reached = || {
+            h.has_request(&format!("GET /streams/ace/{selector}"))
+                || h.has_request(&format!("DELETE /streams/ace/{selector}"))
+        };
+        while !reached() && std::time::Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(100));
+        }
         assert!(
-            h.wait_for_request(&request, Duration::from_secs(40)),
-            "no `{request}`: a link was dropped\n{}",
+            reached(),
+            "neither `GET` nor `DELETE /streams/ace/{selector}`: a link was dropped\n{}",
             h.diagnostics()
         );
     }
