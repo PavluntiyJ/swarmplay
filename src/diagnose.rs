@@ -556,7 +556,18 @@ mod tests {
 
         stop.store(true, Ordering::Relaxed);
         let _ = handle.join();
-        let free = describe_preferred_port(port, &state_file);
+        // The port came from the ephemeral range, so a connection made by a
+        // test running in parallel can hold it as its local port for a short
+        // while after our server is gone. Retry briefly instead of failing on
+        // that window.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let free = loop {
+            let report = describe_preferred_port(port, &state_file);
+            if report.ends_with("FREE") || Instant::now() >= deadline {
+                break report;
+            }
+            thread::sleep(Duration::from_millis(50));
+        };
         assert!(free.ends_with("FREE"), "{free}");
         let _ = fs::remove_dir_all(dir);
     }
