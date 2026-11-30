@@ -1366,3 +1366,229 @@ fn mpv_compat_fatal_and_timeout_behave_cleanly() {
         );
     }
 }
+
+/// A fake launcher that appends its arguments to `launcher.log` (one line per call).
+fn write_fake_launcher(dir: &std::path::Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let path = dir.join("fake-launcher.cmd");
+        fs::write(&path, "@echo off\r\necho %*>>\"%~dp0launcher.log\"\r\n")
+            .expect("write launcher");
+        path
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join("fake-launcher.sh");
+        fs::write(
+            &path,
+            "#!/bin/sh\necho \"$@\" >> \"$(dirname \"$0\")/launcher.log\"\n",
+        )
+        .expect("write launcher");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod launcher");
+        path
+    }
+}
+
+struct DeadEngineRun {
+    /// Time from the first stream request to the retry prompt.
+    prompt_after: Duration,
+    mpv_log: String,
+    launcher_log: String,
+}
+
+/// Plays a short stream from a mock engine that serves it once and then dies (its listener is
+/// dropped, so the port refuses connections like a killed `outpace`), waits for the retry
+/// prompt and presses `R`. `None` when no mpv is available.
+fn run_dead_engine_case(
+    name: &str,
+    stream_path: &str,
+    query_suffix: &str,
+) -> Option<DeadEngineRun> {
+    let mpv_bin = require_mpv_bin()?;
+    let root = unique_temp_dir(name);
+    let _cleanup = DirCleanup(root.clone());
+    fs::create_dir_all(&root).expect("mkdir temp");
+    let log_file = root.join("mpv.log");
+    let launcher = write_fake_launcher(&root);
+    let launcher_log = root.join("launcher.log");
+
+    let ts_short = Arc::new(build_playable_synthetic_ts(15, 0));
+    let first_hit_at = Arc::new(std::sync::Mutex::new(None::<Instant>));
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind dying mock");
+    listener
+        .set_nonblocking(true)
+        .expect("non-blocking listener");
+    let addr = listener.local_addr().expect("mock addr");
+
+    let path_prefix = stream_path.to_owned();
+    let hit_time = Arc::clone(&first_hit_at);
+    let server = thread::spawn(move || {
+        let mut died_at: Option<Instant> = None;
+        // Dies 300 ms after the stream was served: status and /healthz answer until then.
+        while died_at.is_none_or(|t| t.elapsed() < Duration::from_millis(300)) {
+            match listener.accept() {
+                Ok((mut socket, _)) => {
+                    let req_path = read_http_path(&mut socket).unwrap_or_default();
+                    let is_stream =
+                        req_path.starts_with(&path_prefix) && !req_path.contains("/status");
+                    let body: Vec<u8> = if is_stream {
+                        if died_at.is_none() {
+                            died_at = Some(Instant::now());
+                            *hit_time.lock().unwrap() = Some(Instant::now());
+                        }
+                        let mut out = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            ts_short.len()
+                        )
+                        .into_bytes();
+                        out.extend_from_slice(&ts_short);
+                        out
+                    } else if req_path == "/healthz" {
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                            .to_vec()
+                    } else {
+                        let json = r#"{"phase":"connecting","error":null,"peers":1,"buffer_ms":0}"#;
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json}",
+                            json.len()
+                        )
+                        .into_bytes()
+                    };
+                    let _ = socket.write_all(&body);
+                    let _ = socket.flush();
+                }
+                Err(err) if err.kind() == ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+        // `listener` is dropped here: the port is closed from now on.
+    });
+
+    let config_dir = resolve_mpv_config_dir(&PathBuf::from(".")).expect("assets/mpv-config");
+    let stream_url = format!("http://{addr}{stream_path}{query_suffix}");
+    let status_url = format!("http://{addr}{stream_path}/status");
+    let health_url = format!("http://{addr}/healthz");
+    let endpoint = swarmplay::player::single_window::private_ipc_endpoint(&root, &|_| {})
+        .expect("ipc endpoint");
+    // The default reconnect timeout (180 s) stays: the prompt must come from the dead engine
+    // detection, not from the timeout.
+    let script_opts = format!(
+        "swarmplay-status_url={status_url},swarmplay-health_url={health_url},swarmplay-reopen_url={stream_url},swarmplay-api_mode=native,swarmplay-prebuffer_ms=30000,swarmplay-poll_interval_secs=0.2,swarmplay-retry_interval_secs=0.3"
+    );
+    let mut cmd = Command::new(&mpv_bin);
+    cmd.arg(format!("--config-dir={}", config_dir.display()))
+        .arg("--vo=null")
+        .arg("--ao=null")
+        .arg("--force-window=no")
+        .arg("--stream-lavf-o=reconnect=0")
+        .arg(swarmplay::player::single_window::ipc_server_arg(&endpoint))
+        .arg(format!("--log-file={}", log_file.display()))
+        .arg("--msg-level=all=warn,swarmplay_status=info,uosc=warn")
+        .arg(format!("--script-opts={script_opts}"))
+        .arg("--")
+        .arg(&stream_url)
+        .env("SWARMPLAY_LAUNCHER", &launcher)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = ManagedChild::spawn(&mut cmd).expect("spawn mpv");
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut prompt_after = None;
+    while Instant::now() < deadline {
+        if let Ok(Some(status)) = child.try_wait() {
+            let log_text = fs::read_to_string(&log_file).unwrap_or_default();
+            panic!("mpv exited before the retry prompt (status={status}):\n{log_text}");
+        }
+        let log_text = fs::read_to_string(&log_file).unwrap_or_default();
+        if log_text.contains("[reconnect] gave up; showing retry prompt") {
+            let started = first_hit_at.lock().unwrap().expect("stream was requested");
+            prompt_after = Some(started.elapsed());
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+
+    send_ipc_keypress(&endpoint, "r");
+    thread::sleep(Duration::from_millis(1500));
+
+    child.stop_gracefully();
+    let _ = server.join();
+    let mpv_log = fs::read_to_string(&log_file).unwrap_or_default();
+    assert_no_lua_errors(&mpv_log);
+    let launcher_log = fs::read_to_string(&launcher_log).unwrap_or_default();
+    let prompt_after =
+        prompt_after.unwrap_or_else(|| panic!("no retry prompt within 30 s:\n{mpv_log}"));
+    Some(DeadEngineRun {
+        prompt_after,
+        mpv_log,
+        launcher_log,
+    })
+}
+
+#[test]
+fn mpv_offers_retry_quickly_when_the_engine_dies_and_retry_runs_the_launcher() {
+    let Some(run) =
+        run_dead_engine_case("dead-engine", &format!("/streams/ace/{SAMPLE_HEX_ID}"), "")
+    else {
+        return;
+    };
+    assert!(
+        run.prompt_after < Duration::from_secs(20),
+        "retry prompt took {:?} after the engine died:\n{}",
+        run.prompt_after,
+        run.mpv_log
+    );
+    assert!(
+        run.mpv_log.contains("[reconnect] engine unreachable"),
+        "{}",
+        run.mpv_log
+    );
+    assert!(
+        run.mpv_log
+            .contains("[reconnect] engine is gone; asking the launcher to start it again"),
+        "R must start the launcher, not reopen the dead port:\n{}",
+        run.mpv_log
+    );
+    assert_eq!(
+        run.launcher_log.trim(),
+        format!("acestream://{SAMPLE_HEX_ID}"),
+        "launcher arguments"
+    );
+}
+
+#[test]
+fn mpv_dead_local_file_engine_is_final_and_does_not_run_the_launcher() {
+    // The query of a local `.acelive` stream points at the loopback transport server.
+    let Some(run) = run_dead_engine_case(
+        "dead-local-engine",
+        "/ace/getstream",
+        "?url=http%3A%2F%2F127.0.0.1%3A1%2Ftoken%2Fstream.acelive&format=",
+    ) else {
+        return;
+    };
+    assert!(
+        run.prompt_after < Duration::from_secs(20),
+        "took {:?}:\n{}",
+        run.prompt_after,
+        run.mpv_log
+    );
+    assert!(
+        run.mpv_log.contains("[reconnect] engine unreachable"),
+        "{}",
+        run.mpv_log
+    );
+    assert!(
+        !run.mpv_log.contains("asking the launcher"),
+        "a local file's engine cannot be restarted from the window:\n{}",
+        run.mpv_log
+    );
+    assert!(
+        run.launcher_log.trim().is_empty(),
+        "launcher ran: {}",
+        run.launcher_log
+    );
+}
