@@ -25,7 +25,7 @@ body:
     id: version
     attributes:
       label: Swarmplay Version
-      placeholder: "e.g. 0.3.1 (installer / portable / AppImage / deb / rpm / tar.gz)"
+      placeholder: "e.g. 0.3.2 (installer / portable / AppImage / deb / rpm / tar.gz)"
     validations:
       required: true
   - type: textarea
