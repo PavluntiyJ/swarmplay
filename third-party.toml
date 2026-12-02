@@ -9,7 +9,7 @@
 # {repository}, {tag}, and {version}; no code change is needed.
 repository = "outpace-stream/outpace-engine"
 # renovate: datasource=github-releases depName=outpace-stream/outpace-engine
-version = "1.4.0"
+version = "1.5.1"
 tag = "v{version}"
 license = "AGPL-3.0-or-later"
 source_url = "https://github.com/{repository}/archive/refs/tags/{tag}.tar.gz"
