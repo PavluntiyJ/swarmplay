@@ -80,14 +80,14 @@ fn engine_source_is_one_section_edit() {
 #[test]
 fn templates_expand_to_the_pinned_release_assets() {
     let section = outpace_section();
-    assert_eq!(expand(&section["tag"], &section), "v1.4.0");
+    assert_eq!(expand(&section["tag"], &section), "v1.5.1");
     assert_eq!(
         expand(&section["source_url"], &section),
-        "https://github.com/outpace-stream/outpace-engine/archive/refs/tags/v1.4.0.tar.gz"
+        "https://github.com/outpace-stream/outpace-engine/archive/refs/tags/v1.5.1.tar.gz"
     );
     assert_eq!(
         expand(&section["linux_x64_url"], &section),
-        "https://github.com/outpace-stream/outpace-engine/releases/download/v1.4.0/outpace-1.4.0-x86_64-unknown-linux-musl.tar.gz"
+        "https://github.com/outpace-stream/outpace-engine/releases/download/v1.5.1/outpace-1.5.1-x86_64-unknown-linux-musl.tar.gz"
     );
 }
 

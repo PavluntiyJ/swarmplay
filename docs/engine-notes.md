@@ -1,8 +1,8 @@
-# Engine Notes (Outpace v1.4.0 & Player Dependencies)
+# Engine Notes (Outpace v1.5.1 & Player Dependencies)
 
 This document records the verified contracts, CLI behavior, environment variables, HTTP endpoints, pinned release assets, and licensing facts for the upstream components Swarmplay integrates with.
 
-Engine details below were verified directly against `outpace-stream/outpace-engine` tag `v1.3.0`; the `v1.4.0` update was reviewed against its release notes and re-checked with the contract tests (section 7). Sources for the `v1.3.0` verification (`README.md`, `docs/native-api.md`, `docs/configuration.md`, `docs/protocol/compat-matrix.md`, `docs/private-peer-mode.md`, `crates/ace-engine/src/cli.rs`, `crates/ace-engine/src/transport_url.rs`, wiki pages `Playing-Streams`, `Configuration`, `Environment-Variables`, `Command-Line`, `HLS-Output`, `Seeding-and-Peers`, and Release `v1.3.0` `SHA256SUMS`).
+Engine details below were verified directly against `outpace-stream/outpace-engine` tag `v1.3.0`; the `v1.4.0` and `v1.5.1` updates were reviewed against their release notes and re-checked with the contract tests (sections 7 and 8). Sources for the `v1.3.0` verification (`README.md`, `docs/native-api.md`, `docs/configuration.md`, `docs/protocol/compat-matrix.md`, `docs/private-peer-mode.md`, `crates/ace-engine/src/cli.rs`, `crates/ace-engine/src/transport_url.rs`, wiki pages `Playing-Streams`, `Configuration`, `Environment-Variables`, `Command-Line`, `HLS-Output`, `Seeding-and-Peers`, and Release `v1.3.0` `SHA256SUMS`).
 
 > [!NOTE]
 > Examples in this document use the synthetic placeholder identifier `0123456789abcdef0123456789abcdef01234567`.
@@ -11,18 +11,18 @@ Engine details below were verified directly against `outpace-stream/outpace-engi
 
 ### Outpace Engine (`outpace-stream/outpace-engine`, bundled)
 
-- **Version**: `v1.4.0` (published `2026-11-28`; changes since `v1.3.0` that matter to Swarmplay are in section 7)
+- **Version**: `v1.5.1` (published `2026-12-02`; changes since `v1.3.0` that matter to Swarmplay are in sections 7 and 8)
 - **License**: `AGPL-3.0-or-later`
-- **Source archive**: `https://github.com/outpace-stream/outpace-engine/archive/refs/tags/v1.4.0.tar.gz` (`SHA-256`: `6ca0de268ccc6012ae3bc3786077cfa3eb82588f27fc3d5da4e468b74e777ed1`)
-- **Windows x64 static-CRT build**: Upstream's official `outpace-1.4.0-x86_64-pc-windows-msvc.zip` binary (as `1.3.0` before it) imports `VCRUNTIME140.dll`, which causes startup failure on clean Windows 10/11 installations and Windows Sandbox without Visual C++ Redistributable. Rather than bundling proprietary Microsoft redistributables, Swarmplay compiles **unmodified** `v1.4.0` sources (`source_sha256`-verified) using upstream's release command (`cargo build --locked --profile dist -p ace-engine --bin outpace --target x86_64-pc-windows-msvc`) with `RUSTFLAGS="-C target-feature=+crt-static"` via `scripts/build-outpace-windows.ps1` (cached in `build/outpace-cache`). Linux continues using the official `x86_64-unknown-linux-musl` binary. Once upstream releases a Windows binary without `VCRUNTIME*`/`MSVCP*` imports (monitored weekly by `.github/workflows/check-latest-outpace.yml`), Swarmplay will revert to the official Windows release asset.
+- **Source archive**: `https://github.com/outpace-stream/outpace-engine/archive/refs/tags/v1.5.1.tar.gz` (`SHA-256`: `dd1f4c0f7609e1115eac858e6927b33ab4d1e19928b4801f1bcfb5f43d970bac`)
+- **Windows x64 static-CRT build**: Upstream's official Windows binaries up to `1.4.0` imported `VCRUNTIME140.dll`, which causes startup failure on clean Windows 10/11 installations and Windows Sandbox without Visual C++ Redistributable. Rather than bundling proprietary Microsoft redistributables, Swarmplay compiles **unmodified** `v1.5.1` sources (`source_sha256`-verified) using upstream's release command (`cargo build --locked --profile dist -p ace-engine --bin outpace --target x86_64-pc-windows-msvc`) with `RUSTFLAGS="-C target-feature=+crt-static"` via `scripts/build-outpace-windows.ps1` (cached in `build/outpace-cache`). Linux continues using the official `x86_64-unknown-linux-musl` binary. Since `v1.5.0` the official Windows binary links the CRT statically (no `VCRUNTIME*`/`MSVCP*` imports), so reverting to the official Windows release asset is the next step; until then the source build stays.
 
 | Platform | Asset | URL | SHA-256 |
 | --- | --- | --- | --- |
-| Windows x64 (source build) | Built from `v1.4.0.tar.gz` (`+crt-static`) | `https://github.com/outpace-stream/outpace-engine/archive/refs/tags/v1.4.0.tar.gz` | `6ca0de268ccc6012ae3bc3786077cfa3eb82588f27fc3d5da4e468b74e777ed1` |
-| Windows x64 (upstream archive, currently imports `VCRUNTIME140.dll`) | `outpace-1.4.0-x86_64-pc-windows-msvc.zip` | `https://github.com/outpace-stream/outpace-engine/releases/download/v1.4.0/outpace-1.4.0-x86_64-pc-windows-msvc.zip` | `c6533193a2b9be65f937c211498954e5ec4431be3fd134e0fd53c168f24dc9e3` |
-| Linux x86_64 (musl) | `outpace-1.4.0-x86_64-unknown-linux-musl.tar.gz` | `https://github.com/outpace-stream/outpace-engine/releases/download/v1.4.0/outpace-1.4.0-x86_64-unknown-linux-musl.tar.gz` | `1feae5417a6af6f51aa1e6777b67ff6f68054bc324c5181f92d2748d8c4613ab` |
+| Windows x64 (source build) | Built from `v1.5.1.tar.gz` (`+crt-static`) | `https://github.com/outpace-stream/outpace-engine/archive/refs/tags/v1.5.1.tar.gz` | `dd1f4c0f7609e1115eac858e6927b33ab4d1e19928b4801f1bcfb5f43d970bac` |
+| Windows x64 (upstream archive, static CRT; not used yet) | `outpace-1.5.1-x86_64-pc-windows-msvc.zip` | `https://github.com/outpace-stream/outpace-engine/releases/download/v1.5.1/outpace-1.5.1-x86_64-pc-windows-msvc.zip` | `0e1f3af7d85e51777c9acb17b4591b1706cb99504591a183255b5bc4c2d4a091` |
+| Linux x86_64 (musl) | `outpace-1.5.1-x86_64-unknown-linux-musl.tar.gz` | `https://github.com/outpace-stream/outpace-engine/releases/download/v1.5.1/outpace-1.5.1-x86_64-unknown-linux-musl.tar.gz` | `acfa86822cfc95b5c2854478c039481c1c634d5eab928bb6250d761e1402b07b` |
 
-Future compatibility note: upstream also publishes `aarch64-apple-darwin`, `x86_64-apple-darwin`, `aarch64-pc-windows-msvc`, and `aarch64-unknown-linux-musl` archives for `v1.4.0`.
+Future compatibility note: upstream also publishes `aarch64-apple-darwin`, `x86_64-apple-darwin`, `aarch64-pc-windows-msvc`, and `aarch64-unknown-linux-musl` archives for `v1.5.1`.
 
 ### mpv Windows Portable Build (`shinchiro/mpv-winbuild-cmake`, NOT bundled)
 
@@ -228,6 +228,7 @@ Note that `format=json` on `/ace/getstream` often returns HTTP `200` with `{"res
 - **`buffer_ms`**: Measures **server-side** queued media at the reassembler/prebuffer cursor, **not** mpv's client playback buffer. It can legitimately drop near `0` once bytes drain to mpv.
 - **`livepos.buffer_complete`**: Distinguishes completed zero readings (`true` with `buffer_pieces: 0`) from an unavailable scan (`false`).
 - **Origin HLS (`302` redirect)**: Descriptors pointing directly at an HTTP(S) HLS origin return `302` with `Location: <origin_url>` without opening a swarm session, so `/status` returns `404`. Swarmplay's Lua overlay treats `/status` `404` as non-fatal once mpv starts playback.
+- **`phase: "ended"`** (since `v1.5.0`): for 60 s after a session ends, `/status` answers `200` with `phase: "ended"` and a `reason` (`source_ended`, `stopped` or `idle`) instead of `404`. The Lua overlay handles it exactly like a `404` (mid-playback it reopens the session at once).
 
 ---
 
@@ -270,7 +271,7 @@ Verified in `outpace-stream/outpace-engine` (`crates/ace-engine/src/cli.rs`, `tr
    - Symptom pattern: the log line above appears, `livepos.last` (the live head) stops advancing on `/status` while `phase` stays `playing`/`buffering`, and `mpv` drains its cache into `paused-for-cache` or EOF. This looks like Outpace selecting a stale live window when it cannot corroborate freshness with enough peers; it has not been reproduced on a non-sandboxed host yet.
    - Swarmplay mitigations (launcher side only, Outpace is unmodified):
      - `mpv` runs with `keep-open=yes` / `idle=yes`; `swarmplay_status.lua` treats EOF, `end-file` errors, `/status` `404` mid-playback, and more than 20 s in `paused-for-cache` as a drop, shows `Stream interrupted, waiting for data... peers: N`, and reopens the engine playback URL every 4 s (which restarts the engine session if it was closed) for up to 3 minutes before showing a `[ Retry ]` prompt.
-     - A dead engine process is told apart from a slow stream: a probe round counts as dead when neither the status request nor `/healthz` gets any HTTP answer; three such rounds in a row (any answer, however late, resets the count) fail the window at once with `The engine stopped.` instead of waiting out the 3 minutes. The shared engine's supervisor does not restart a killed `outpace`, so `[ Retry ]` / `R` runs the launcher again with a link derived from the stream's engine URL (it starts a new engine and switches this window over IPC; multi-window mode opens a new window). The isolated `.acelive` engine (ADR 0008) cannot be restarted from the window, so that failure is final. Engines newer than the pinned `1.4.0` are expected to report `phase: "ended"` with a reason; the script does not use it yet (`fail_engine_gone` is the place to hook it).
+     - A dead engine process is told apart from a slow stream: a probe round counts as dead when neither the status request nor `/healthz` gets any HTTP answer; three such rounds in a row (any answer, however late, resets the count) fail the window at once with `The engine stopped.` instead of waiting out the 3 minutes. The shared engine's supervisor does not restart a killed `outpace`, so `[ Retry ]` / `R` runs the launcher again with a link derived from the stream's engine URL (it starts a new engine and switches this window over IPC; multi-window mode opens a new window). The isolated `.acelive` engine (ADR 0008) cannot be restarted from the window, so that failure is final. An engine that is alive but has ended the session answers `phase: "ended"` (section 4) or `404`; both reopen the session instead of failing the window.
      - `mpv.conf` sets `demuxer-lavf-o-add=fflags=+discardcorrupt` and `cache-pause-wait=3` to soften PTS jumps and stutter loops caused by missing pieces (rationale in `assets/mpv-config/mpv.conf`).
    - Before opening an upstream issue, confirm on a host system with `--debug` (correlate `outpace.log` window messages with `/status` `livepos.last` and `[stats]` lines in `mpv.log`).
 4. **Host-system confirmation: stalls are upstream Outpace behavior (`v1.3.0`)**:
@@ -291,3 +292,14 @@ Reviewed from the `v1.4.0` release notes (upstream PR numbers in parentheses); t
 - **`client_list` on `/streams` and `/streams/{network}/{id}/status` (#551)**: viewer addresses with their start time. With Swarmplay the only viewer is the local `mpv` (`127.0.0.1`), and the engine binds to loopback only (`OUTPACE_BIND`), so no other address is exposed. The status parser ignores the field.
 - **`stat_url` starts a TS session on the first read (#558)** and `preferred_audio_language` on compat routes (#555): not used by Swarmplay.
 - The official Windows archive still imports `VCRUNTIME140.dll`, so the static-CRT source build (section 1) stays.
+
+## 8. Outpace `v1.5.0`/`v1.5.1` Changes Relevant to Swarmplay
+
+Reviewed from the `v1.5.0` and `v1.5.1` release notes; checked with Swarmplay's contract tests against the real `v1.5.1` binary.
+
+- **`phase: "ended"` on `/status`**: see section 4. Handled by the Lua overlay like a `404` (`tests/mpv_contract.rs`).
+- **Host check on the HTTP API**: requests with an unknown public host name in `Host` get `403`. Swarmplay only talks to `127.0.0.1`, which needs no `OUTPACE_ALLOWED_HOSTS`.
+- **Live upload to the peers Outpace downloads from**: with `OUTPACE_ENABLE_SEEDING=1` (Swarmplay's default) live playback now actually uploads, which can reach hundreds of kB/s on a busy channel. The setting is unchanged.
+- **Non-UTF-8 `OUTPACE_*` values stop startup**: Swarmplay sets only ASCII values.
+- **Compat HLS leases end after 60 s without requests (`v1.5.1`)**: Swarmplay maps `/ace/manifest.m3u8` links to native routes (section 5), so this does not apply.
+- **Static CRT on Windows**: see section 1.

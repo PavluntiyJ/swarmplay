@@ -5,7 +5,7 @@
 
 ## Context
 
-Swarmplay plays streams through one external engine: unmodified Outpace (`outpace-stream/outpace-engine`, `AGPL-3.0-or-later`), pinned at `v1.3.0` when this ADR was written (now `v1.4.0`, see `third-party.toml`). Outpace has a single maintainer. Host-system testing also showed upstream stalls with stale live windows (see `docs/engine-notes.md`, section 6), which only upstream can fix. If Outpace stops being developed, Swarmplay must be able to keep working and to move to another engine without rewriting the launcher.
+Swarmplay plays streams through one external engine: unmodified Outpace (`outpace-stream/outpace-engine`, `AGPL-3.0-or-later`), pinned at `v1.3.0` when this ADR was written (now `v1.5.1`, see `third-party.toml`). Outpace has a single maintainer. Host-system testing also showed upstream stalls with stale live windows (see `docs/engine-notes.md`, section 6), which only upstream can fix. If Outpace stops being developed, Swarmplay must be able to keep working and to move to another engine without rewriting the launcher.
 
 This ADR prepares that move. It does not implement any new engine backend.
 
