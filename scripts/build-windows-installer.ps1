@@ -34,6 +34,10 @@ if ([string]::IsNullOrWhiteSpace($OutDir)) {
 if ([string]::IsNullOrWhiteSpace($StageDir)) {
     $StageDir = Join-Path $RepoRoot "build\windows-stage"
 }
+# ISCC resolves relative paths against the .iss file's folder, not the caller's current
+# directory, so make both paths absolute before they reach it.
+$OutDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutDir)
+$StageDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($StageDir)
 
 $RequiredIsMajor = 7
 $RequiredIsMinor = 1
