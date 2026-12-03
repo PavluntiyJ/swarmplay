@@ -29,10 +29,10 @@ All launcher-to-engine communication goes through `src/engine/api.rs`:
 
 ### 2. Engine source is one manifest edit
 
-`third-party.toml` `[outpace]` holds `repository`, `version`, `tag` (default `v{version}`), `source_url` and release asset URLs as `{repository}`/`{tag}`/`{version}` templates, the SHA-256 values, and `build_package` / `build_bin` / `build_profile`. Every consumer expands the same templates:
+`third-party.toml` `[outpace]` holds `repository`, `version`, `tag` (default `v{version}`), `source_url` and release asset URLs as `{repository}`/`{tag}`/`{version}` templates, and the SHA-256 values. Every consumer expands the same templates:
 
-- `scripts/fetch-third-party.sh` (Linux release asset);
-- `scripts/build-outpace-windows.ps1` (verified source download and `cargo build --locked --profile <build_profile> -p <build_package> --bin <build_bin>` with static CRT);
+- `scripts/fetch-third-party.sh` (Linux release asset, and with `--sources` the source archive attached to releases);
+- `scripts/fetch-third-party.ps1` (Windows release asset, checked for `VCRUNTIME*`/`MSVCP*` imports by `scripts/check-windows-pe-deps.ps1`);
 - `.github/workflows/check-latest-outpace.yml` (weekly latest-release check reads `repository`);
 - `tests/third_party_manifest.rs` (fails if a URL hard-codes the repository or tag, or if the renovate `depName` does not match `repository`).
 
@@ -63,14 +63,14 @@ The player-side contract is covered against a fake engine with real mpv: `tests/
 ### B. Move to a compatible fork
 
 - **Candidate**: `open-ott-play/outpace-acestream` (maintainer's note: same `outpace` binary and `OUTPACE_*` settings). Re-verify this against the fork's actual sources and release assets before switching, and record the results in `docs/engine-notes.md`.
-- **Swarmplay changes**: one `[outpace]` edit in `third-party.toml`: `repository`, `version`/`tag`, `source_sha256`, release asset SHA-256 values, the renovate `depName`, and `build_*` if the workspace layout differs. Update `THIRD_PARTY_NOTICES.md` and the source-archive step in `docs/releasing.md` (AGPL source offer for the new upstream). No Rust changes while routes, status JSON, and variables stay identical.
-- **Verification**: `tests/third_party_manifest.rs`, `engine_contract` (full, including `[observability]`), `mpv_contract`, the Windows PE check on the rebuilt `outpace.exe`, then a manual host and Sandbox live check.
+- **Swarmplay changes**: one `[outpace]` edit in `third-party.toml`: `repository`, `version`/`tag`, `source_sha256`, release asset SHA-256 values, and the renovate `depName`. The fork must publish Windows (`x86_64-pc-windows-msvc`, statically linked CRT) and Linux (`x86_64-unknown-linux-musl`) release assets with the same archive layout. Update `THIRD_PARTY_NOTICES.md` and the source-archive step in `docs/releasing.md` (AGPL source offer for the new upstream). No Rust changes while routes, status JSON, and variables stay identical.
+- **Verification**: `tests/third_party_manifest.rs`, `engine_contract` (full, including `[observability]`), `mpv_contract`, the Windows PE check on the fork's `outpace.exe`, then a manual host and Sandbox live check.
 - **If the fork diverges** (renamed routes or fields): adapt `OutpaceApi::routes` / `open_stream` and the overlay's status parsing behind the same trait. `engine_contract` `[core]` must still pass.
 
 ### C. Build and patch Outpace ourselves from AGPL sources
 
 - **When**: no maintained fork exists and a fix is needed (for example the stale-window stall).
-- **Swarmplay changes**: create a Swarmplay-owned fork repository with a minimal, clearly documented patch series on top of the last upstream tag. Point `[outpace]` at it (option B mechanics) and tag releases there; `build-outpace-windows.ps1` already builds from a verified source archive. Publish the complete corresponding source of the patched engine with every Swarmplay release that ships its binary (AGPL obligations for distributed binaries). Linux needs a matching musl release asset, or a new Linux build step in CI.
+- **Swarmplay changes**: create a Swarmplay-owned fork repository with a minimal, clearly documented patch series on top of the last upstream tag. Point `[outpace]` at it (option B mechanics) and tag releases there, with the fork's own CI publishing the Windows (static CRT) and Linux (musl) release assets that Swarmplay downloads. Swarmplay no longer builds the engine itself: until Outpace 1.5.0 it compiled the unmodified Windows source with `+crt-static`, and that script is in the git history if a local build step is ever needed again. Publish the complete corresponding source of the patched engine with every Swarmplay release that ships its binary (AGPL obligations for distributed binaries). Without such release assets, both platforms need a new verified build step in CI.
 - **Verification**: same as B, plus the fork's own test suite, and a regression test for each patch where possible.
 - **Cost**: ongoing maintenance of an engine codebase; keep the patch set small and upstreamable.
 

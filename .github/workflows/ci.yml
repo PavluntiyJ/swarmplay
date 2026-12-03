@@ -76,12 +76,6 @@ jobs:
       - name: Ensure pinned Rust toolchain
         run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: Cache static-CRT Outpace build (Windows)
-        if: runner.os == 'Windows'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: build/outpace-cache
-          key: outpace-win-${{ runner.os }}-${{ hashFiles('third-party.toml', 'rust-toolchain.toml') }}
       - name: Install Linux build and test dependencies
         if: runner.os == 'Linux'
         run: |
@@ -143,11 +137,6 @@ jobs:
       - name: Ensure pinned Rust toolchain
         run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: Cache static-CRT Outpace build (Windows)
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: build/outpace-cache
-          key: outpace-win-${{ runner.os }}-${{ hashFiles('third-party.toml', 'rust-toolchain.toml') }}
       - name: Install Inno Setup 7.1.1 (pinned, SHA-256 verified)
         shell: pwsh
         env:

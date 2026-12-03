@@ -21,7 +21,7 @@ swarmplay --diagnose             # Linux .rpm / .deb (AppImage: ./swarmplay-*.Ap
 - Live HTTPS/TLS check against the pinned `mpv` download URL (`HEAD` / small byte-range request; Windows only, because Linux uses the system `mpv`; set `SWARMPLAY_DIAGNOSE_SKIP_HTTPS=1` to skip it offline)
 - The engine port setting (a random free loopback port by default; with `preferred_port` set, whether that port is free)
 - A trial `outpace` launch on an ephemeral loopback port, `/healthz` response check, and clean shutdown
-- Windows PE import-table check verifying that none of `swarmplay.exe`, `outpace.exe` and `mpv.exe` depends on `VCRUNTIME*.dll` or `MSVCP*.dll`
+- Windows PE import-table check verifying that none of `swarmplay.exe`, `outpace.exe` and `mpv.exe` depends on `VCRUNTIME*.dll` or `MSVCP*.dll` (the Visual C++ Redistributable, which a clean Windows does not have). Every binary Swarmplay ships is statically linked, including the official `outpace.exe` since Outpace 1.5.0. A `PE deps (...): FAIL` line means a binary was replaced by a build that needs that runtime (for example an older `outpace.exe` copied in by hand, or an `mpv.exe` picked up from `PATH`); reinstall Swarmplay or unzip the portable archive again from an official release
 
 `--diagnose` never prints stream content IDs, infohashes, or stream URLs.
 

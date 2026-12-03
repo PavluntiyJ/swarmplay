@@ -61,7 +61,15 @@ function Find-Iscc {
 
 function Assert-IsccVersion {
     param([string]$IsccPath)
-    $raw = (& $IsccPath --version 2>&1 | Out-String).Trim()
+    # Windows PowerShell 5.1 turns native stderr into a terminating NativeCommandError under
+    # $ErrorActionPreference = "Stop", even when redirected; probe with a local "Continue".
+    $ErrorActionPreference = "Continue"
+    try {
+        $raw = (& $IsccPath --version 2>&1 | ForEach-Object { "$_" } | Out-String).Trim()
+    } catch {
+        $raw = "$($_.Exception.Message)"
+    }
+    $ErrorActionPreference = "Stop"
     if ($raw -notmatch '(\d+)\.(\d+)\.(\d+)') {
         throw "Could not determine Inno Setup version from '$IsccPath' (output: $raw)"
     }

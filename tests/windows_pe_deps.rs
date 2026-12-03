@@ -26,6 +26,9 @@ fn swarmplay_binary_has_no_msvc_runtime_dll_dependencies() {
     );
 }
 
+/// Swarmplay ships the official upstream `outpace.exe` (statically linked CRT since Outpace
+/// 1.5.0). CI points `SWARMPLAY_OUTPACE_BIN` at the staged release binary, so this fails if a
+/// pinned release brings `VCRUNTIME*`/`MSVCP*` imports back.
 #[test]
 fn staged_outpace_binary_has_no_msvc_runtime_dll_dependencies_when_present() {
     let Some(raw) = env::var_os("SWARMPLAY_OUTPACE_BIN").filter(|v| !v.is_empty()) else {

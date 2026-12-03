@@ -1,5 +1,5 @@
 //! ADR 0006: the engine source in `third-party.toml` must be switchable with one edit of the
-//! `[outpace]` section (repository, tag/version, SHA-256 values, build settings), without code
+//! `[outpace]` section (repository, tag/version, SHA-256 values), without code
 //! changes. These checks keep repository and tag out of hard-coded URLs and verify that the
 //! templates expand to the pinned release assets the CI already verifies by SHA-256.
 
@@ -18,7 +18,7 @@ fn outpace_section() -> BTreeMap<String, String> {
         .collect()
 }
 
-/// Same expansion rules as scripts/fetch-third-party.sh and scripts/build-outpace-windows.ps1.
+/// Same expansion rules as scripts/fetch-third-party.sh and scripts/fetch-third-party.ps1.
 fn expand(value: &str, section: &BTreeMap<String, String>) -> String {
     let mut resolved: Vec<(&str, String)> = Vec::new();
     for name in ["version", "tag", "repository"] {
@@ -44,11 +44,10 @@ fn engine_source_is_one_section_edit() {
         "tag",
         "source_url",
         "source_sha256",
-        "build_package",
-        "build_bin",
-        "build_profile",
         "linux_x64_url",
         "windows_x64_url",
+        "windows_x64_sha256",
+        "linux_x64_sha256",
     ] {
         assert!(
             section.get(key).is_some_and(|v| !v.trim().is_empty()),
@@ -88,6 +87,10 @@ fn templates_expand_to_the_pinned_release_assets() {
     assert_eq!(
         expand(&section["linux_x64_url"], &section),
         "https://github.com/outpace-stream/outpace-engine/releases/download/v1.5.1/outpace-1.5.1-x86_64-unknown-linux-musl.tar.gz"
+    );
+    assert_eq!(
+        expand(&section["windows_x64_url"], &section),
+        "https://github.com/outpace-stream/outpace-engine/releases/download/v1.5.1/outpace-1.5.1-x86_64-pc-windows-msvc.zip"
     );
 }
 

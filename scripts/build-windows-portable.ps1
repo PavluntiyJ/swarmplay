@@ -81,12 +81,25 @@ if ($LASTEXITCODE -ne 0) {
     throw "cargo fetch --locked failed with exit code $LASTEXITCODE"
 }
 # Probe each candidate: the Microsoft Store "App execution alias" stubs in WindowsApps
-# resolve on PATH but exit with 9009 instead of running Python.
+# resolve on PATH but write to stderr and exit with 9009 instead of running Python. Under
+# Windows PowerShell 5.1 with $ErrorActionPreference = "Stop", stderr output from a native
+# command raises a terminating NativeCommandError even with 2>$null, so each probe runs with
+# a local "Continue" preference inside try/catch and a failure moves on to the next candidate.
+function Test-PythonCandidate {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    $ErrorActionPreference = "Continue"
+    try {
+        & $Path -c "import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)" 2>$null | Out-Null
+        return ($LASTEXITCODE -eq 0)
+    } catch {
+        return $false
+    }
+}
+
 $python = $null
 foreach ($name in @("python", "python3", "py")) {
     foreach ($cmd in @(Get-Command $name -CommandType Application -All -ErrorAction SilentlyContinue)) {
-        & $cmd.Source -c "import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)" 2>$null | Out-Null
-        if ($LASTEXITCODE -eq 0) { $python = $cmd.Source; break }
+        if (Test-PythonCandidate -Path $cmd.Source) { $python = $cmd.Source; break }
     }
     if ($python) { break }
 }

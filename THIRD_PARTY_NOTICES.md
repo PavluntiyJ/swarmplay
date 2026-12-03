@@ -13,7 +13,7 @@ Every Swarmplay release artifact bundles the following unmodified third-party co
 - **License**: GNU Affero General Public License v3.0 or later (`AGPL-3.0-or-later`)
 - **License text**: [licenses/AGPL-3.0.txt](licenses/AGPL-3.0.txt)
 - **Corresponding source archive**: https://github.com/outpace-stream/outpace-engine/archive/refs/tags/v1.5.1.tar.gz (also attached to each Swarmplay GitHub Release)
-- **Windows x64 build note**: Official upstream Windows binaries up to `v1.4.0` dynamically linked `VCRUNTIME140.dll`, which is absent on clean Windows 10/11 installations without Microsoft Visual C++ Redistributable. To preserve out-of-the-box portable execution without bundling proprietary Microsoft DLLs, Swarmplay compiles Windows `outpace.exe` from the **exact unmodified** pinned upstream `v1.5.1` source archive (`source_sha256` in `third-party.toml`) using upstream's release command (`cargo build --locked --profile dist -p ace-engine --bin outpace --target x86_64-pc-windows-msvc`) with `RUSTFLAGS="-C target-feature=+crt-static"`. Linux continues bundling the official unmodified upstream `x86_64-unknown-linux-musl` binary.
+- **Binaries**: Swarmplay ships the **unmodified official** upstream `v1.5.1` release binaries: `x86_64-pc-windows-msvc` on Windows (statically linked C runtime, so no Microsoft Visual C++ Redistributable is needed or bundled) and `x86_64-unknown-linux-musl` on Linux. Both are SHA-256-verified against `third-party.toml` when packaging. The source archive above is the corresponding source of both binaries.
 
 ### uosc
 

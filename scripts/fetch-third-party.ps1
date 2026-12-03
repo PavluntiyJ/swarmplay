@@ -4,7 +4,7 @@ Downloads and SHA-256 verifies pinned third-party binaries/assets from third-par
 
 .DESCRIPTION
 Stages:
-- outpace.exe -> <OutDir>\outpace.exe
+- outpace.exe (unmodified official [outpace].windows_x64_url release asset, PE-checked) -> <OutDir>\outpace.exe
 - uosc (scripts/uosc/, fonts/, keeping only ziggy-windows.exe in scripts/uosc/bin/) -> <OutDir>\mpv-config\
   (keeping Swarmplay's assets/mpv-config/script-opts/uosc.conf authoritative)
 - Optional -IncludeMpv: downloads [mpv_windows] and extracts to <OutDir>\mpv\
@@ -148,6 +148,27 @@ function Invoke-VerifiedDownload {
     }
 }
 
+# Expands {version}, {tag}, {repository} templates in [outpace] (ADR 0006: one manifest edit
+# switches the engine source). Same rules as scripts/fetch-third-party.sh.
+function Expand-EngineTemplate {
+    param([string]$Value, [hashtable]$Cfg)
+    $resolved = [ordered]@{}
+    foreach ($name in @("version", "tag", "repository")) {
+        $raw = [string]$Cfg[$name]
+        foreach ($done in $resolved.Keys) {
+            $raw = $raw.Replace("{$done}", $resolved[$done])
+        }
+        $resolved[$name] = $raw
+    }
+    foreach ($name in $resolved.Keys) {
+        $Value = $Value.Replace("{$name}", $resolved[$name])
+    }
+    if ($Value -match '\{[a-z_]+\}') {
+        throw "Unresolved template in third-party.toml [outpace]: $Value"
+    }
+    return $Value
+}
+
 function Find-SevenZipCommand {
     $cmd = Get-Command -Name "7z", "7za" -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($cmd) {
@@ -189,9 +210,37 @@ $workDir = Join-Path ([System.IO.Path]::GetTempPath()) ("swarmplay-fetch-" + [Sy
 New-Item -ItemType Directory -Path $workDir -Force | Out-Null
 
 try {
-    # 1. Stage unmodified pinned Outpace built with static CRT (+crt-static) via local cache
+    # 1. Stage the unmodified official Outpace Windows release binary ([outpace].windows_x64_url).
+    # Since v1.5.0 upstream links the CRT statically; check-windows-pe-deps.ps1 fails the build
+    # if VCRUNTIME*/MSVCP* imports ever come back.
+    $outpaceCfg = $manifest["outpace"]
+    $outpaceUrl = Expand-EngineTemplate -Value ([string]$outpaceCfg["windows_x64_url"]) -Cfg $outpaceCfg
+    $outpaceSha256 = [string]$outpaceCfg["windows_x64_sha256"]
+    if ($outpaceUrl -notmatch '^https://') {
+        throw "third-party.toml [outpace].windows_x64_url must be https://"
+    }
+    if ($outpaceSha256 -notmatch '^[0-9a-fA-F]{64}$') {
+        throw "third-party.toml [outpace].windows_x64_sha256 is not a SHA-256 hex digest"
+    }
+    $outpaceZip = Join-Path $workDir "outpace-windows-x64.zip"
+    $outpaceExtract = Join-Path $workDir "outpace-extract"
+    Invoke-VerifiedDownload -Url $outpaceUrl -ExpectedSha256 $outpaceSha256 -DestPath $outpaceZip
+    Expand-Archive -LiteralPath $outpaceZip -DestinationPath $outpaceExtract -Force
+    $outpaceExes = @(Get-ChildItem -LiteralPath $outpaceExtract -Recurse -File -Filter "outpace.exe")
+    if ($outpaceExes.Count -ne 1) {
+        throw "Expected exactly one outpace.exe in $outpaceUrl, found $($outpaceExes.Count)"
+    }
+    & (Join-Path $ScriptDir "check-windows-pe-deps.ps1") -Paths @($outpaceExes[0].FullName)
     $outpaceDest = Join-Path $OutDir "outpace.exe"
-    & (Join-Path $ScriptDir "build-outpace-windows.ps1") -OutPath $outpaceDest -ManifestPath $ManifestPath
+    $outpaceTmp = "$outpaceDest.tmp.$([System.Guid]::NewGuid().ToString('N'))"
+    try {
+        Copy-Item -LiteralPath $outpaceExes[0].FullName -Destination $outpaceTmp -Force
+        Move-Item -LiteralPath $outpaceTmp -Destination $outpaceDest -Force
+    } finally {
+        if (Test-Path -LiteralPath $outpaceTmp) {
+            Remove-Item -LiteralPath $outpaceTmp -Force -ErrorAction SilentlyContinue
+        }
+    }
     Write-Host "Staged outpace.exe -> $outpaceDest"
 
     # 2. Stage uosc into <OutDir>\mpv-config\

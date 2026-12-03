@@ -3,8 +3,8 @@
 
 [outpace]
 # Engine source (ADR 0006). Switching to another tag or to a compatible fork is ONE edit of
-# this section: `repository` (and the renovate depName), `version`/`tag`, the SHA-256 values,
-# and, if the fork's workspace differs, the `build_*` settings. URLs below are templates that
+# this section: `repository` (and the renovate depName), `version`/`tag`, and the SHA-256
+# values. URLs below are templates that
 # every consumer (scripts/*, .github/workflows/*, tests/third_party_manifest.rs) expands with
 # {repository}, {tag}, and {version}; no code change is needed.
 repository = "outpace-stream/outpace-engine"
@@ -14,17 +14,14 @@ tag = "v{version}"
 license = "AGPL-3.0-or-later"
 source_url = "https://github.com/{repository}/archive/refs/tags/{tag}.tar.gz"
 source_sha256 = "dd1f4c0f7609e1115eac858e6927b33ab4d1e19928b4801f1bcfb5f43d970bac"
-# Release build of the engine from source (scripts/build-outpace-windows.ps1 runs
-# `cargo build --locked --profile <build_profile> -p <build_package> --bin <build_bin>`).
-build_package = "ace-engine"
-build_bin = "outpace"
-build_profile = "dist"
-# NOTE (Windows x64): Official upstream outpace.exe up to v1.4.0 imported VCRUNTIME140.dll,
-# which is missing on clean Windows 10/11 / Windows Sandbox without VC++ Redistributable, so
-# scripts/build-outpace-windows.ps1 compiles unmodified source_url above with
-# RUSTFLAGS="-C target-feature=+crt-static". Since v1.5.0 the official binary links the CRT
-# statically; the next step is to revert to windows_x64_url below and remove
-# scripts/build-outpace-windows.ps1 (monitored by .github/workflows/check-latest-outpace.yml).
+# The source archive is not built: it is attached to every release as the corresponding
+# source of the shipped engine binaries (AGPL). Both platforms ship the unmodified official
+# release assets below.
+# NOTE (Windows x64): official outpace.exe up to v1.4.0 imported VCRUNTIME140.dll (missing on
+# clean Windows without the VC++ Redistributable), so Swarmplay used to build it from source
+# with a static CRT. Since v1.5.0 upstream links the CRT statically. scripts/fetch-third-party.ps1
+# runs scripts/check-windows-pe-deps.ps1 on the downloaded binary, and the weekly
+# .github/workflows/check-latest-outpace.yml opens an issue if the imports come back.
 windows_x64_url = "https://github.com/{repository}/releases/download/{tag}/outpace-{version}-x86_64-pc-windows-msvc.zip"
 windows_x64_sha256 = "0e1f3af7d85e51777c9acb17b4591b1706cb99504591a183255b5bc4c2d4a091"
 linux_x64_url = "https://github.com/{repository}/releases/download/{tag}/outpace-{version}-x86_64-unknown-linux-musl.tar.gz"
