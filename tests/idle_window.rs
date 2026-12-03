@@ -301,3 +301,62 @@ fn menu_paste_link_uses_the_clipboard() {
     );
     assert!(h.is_running(first), "window closed after paste");
 }
+
+/// Regression: a link pasted into the waiting window starts the engine supervisor from a
+/// launcher that mpv itself ran. Once the window is closed, the window's launcher must exit
+/// (no inherited copy of mpv's output pipes may keep it waiting) and the shared engine must
+/// stop after its grace period.
+#[test]
+fn closing_window_after_paste_ends_launcher_and_engine() {
+    let Some((mut h, first)) = open_idle_window("idle-paste-close") else {
+        return;
+    };
+    let link = format!("acestream://{ID}");
+    h.send_ipc(&[
+        "script-message-to",
+        "swarmplay_status",
+        "swarmplay-submit-link",
+        &link,
+    ]);
+    assert!(
+        h.wait_for_mpv_log("[switch] replacing stream", Duration::from_secs(30)),
+        "pasted link did not reach the waiting window\n{}",
+        h.diagnostics()
+    );
+    let logs = h.root.join("data").join("logs");
+    assert!(
+        fs::read_to_string(logs.join("supervisor.log")).is_ok_and(|l| !l.is_empty()),
+        "the pasted link must start the engine supervisor\n{}",
+        h.diagnostics()
+    );
+
+    h.send_ipc(&["quit"]);
+    let status = h.wait_exit(first, Duration::from_secs(20));
+    assert!(
+        matches!(status, Some(s) if s.success()),
+        "the window's launcher must exit after mpv quits, got {status:?}\n{}",
+        h.diagnostics()
+    );
+    assert!(
+        h.swarmplay_log().contains("mpv exited with status"),
+        "launcher did not finish the window\n{}",
+        h.diagnostics()
+    );
+
+    // SWARMPLAY_GRACE_SECS=0: the supervisor stops the engine once no session is left.
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let mut stopped = false;
+    while std::time::Instant::now() < deadline {
+        let supervisor = fs::read_to_string(logs.join("supervisor.log")).unwrap_or_default();
+        if supervisor.contains("stopping Outpace") {
+            stopped = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert!(
+        stopped,
+        "the engine must stop once the window is closed\n{}",
+        h.diagnostics()
+    );
+}

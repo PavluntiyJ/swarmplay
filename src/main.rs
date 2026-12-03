@@ -841,14 +841,36 @@ fn run_player_window(
     #[cfg(all(unix, not(target_os = "macos")))]
     drop(launcher_bridge);
     drop(ipc);
-    for reader in mpv_readers {
-        let _ = reader.join();
-    }
+    join_mpv_readers(mpv_readers, logger);
     logger.info(&format!(
         "mpv exited with status {status} (code={:?})",
         status.code()
     ));
     Ok(())
+}
+
+/// How long the mpv log readers may still drain mpv's output after mpv exited.
+const MPV_READER_DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Waits for the mpv stdout/stderr readers to reach EOF, but not forever: a process mpv
+/// started that is still running may hold a copy of the pipes. Such a process must never
+/// keep this launcher (and its session lock, and so the shared engine) alive; the readers
+/// left behind end with the process.
+fn join_mpv_readers(readers: Vec<thread::JoinHandle<()>>, logger: &Logger) {
+    let deadline = Instant::now() + MPV_READER_DRAIN_TIMEOUT;
+    while readers.iter().any(|r| !r.is_finished()) && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+    }
+    let open = readers.iter().filter(|r| !r.is_finished()).count();
+    if open > 0 {
+        logger.warn(&format!(
+            "{open} mpv output pipe(s) still open after mpv exited (held by another \
+             process); not waiting for them"
+        ));
+    }
+    for reader in readers.into_iter().filter(|r| r.is_finished()) {
+        let _ = reader.join();
+    }
 }
 
 fn start_isolated_local_engine(

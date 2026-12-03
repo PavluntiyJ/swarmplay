@@ -1,6 +1,7 @@
 //! Outpace engine lifecycle, port selection, process supervision, and locking.
 
 pub mod api;
+mod detached;
 pub mod isolated_data;
 pub mod local_transport;
 pub mod port;
