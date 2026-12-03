@@ -22,7 +22,7 @@ jobs:
       tag: ${{ steps.fetch.outputs.tag }}
       fetch_outcome: ${{ steps.fetch.outcome }}
       contract_outcome: ${{ steps.contract.outcome }}
-      win_vcruntime_free: ${{ steps.win_pe.outputs.win_vcruntime_free }}
+      win_static_crt: ${{ steps.win_pe.outputs.win_static_crt }}
       win_imports: ${{ steps.win_pe.outputs.win_imports }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -64,7 +64,10 @@ jobs:
           chmod +x "$OUTPACE_BIN"
           echo "outpace_bin=$OUTPACE_BIN" >> "$GITHUB_OUTPUT"
 
-      - name: Inspect Windows Outpace PE imports for VCRUNTIME removal
+      # Swarmplay ships the official Windows binary (statically linked CRT since v1.5.0).
+      # This step is the regression alarm: it reports when the asset disappears or imports
+      # VCRUNTIME*/MSVCP* again, which would break startup on clean Windows.
+      - name: Inspect Windows Outpace PE imports (static CRT regression alarm)
         id: win_pe
         if: steps.fetch.outcome == 'success'
         continue-on-error: true
@@ -78,7 +81,7 @@ jobs:
           WIN_ASSET="outpace-${VER}-x86_64-pc-windows-msvc.zip"
 
           if ! grep -q " ${WIN_ASSET}$" "$WORKDIR/SHA256SUMS"; then
-            echo "win_vcruntime_free=false" >> "$GITHUB_OUTPUT"
+            echo "win_static_crt=false" >> "$GITHUB_OUTPUT"
             echo "win_imports=asset-not-present" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -157,7 +160,7 @@ jobs:
               if re.match(r"^(vcruntime|msvcp|msvcr|concrt|vcomp|mfc)", d, re.I)
           ]
           free = not bad and not unexpected
-          print(f"win_vcruntime_free={'true' if free else 'false'}")
+          print(f"win_static_crt={'true' if free else 'false'}")
           print("win_imports=" + ", ".join(sorted_dlls))
           PY
 
@@ -216,8 +219,11 @@ jobs:
     permissions:
       issues: write
     steps:
-      - name: Notify if upstream Windows binary drops VCRUNTIME
-        if: needs.check.outputs.win_vcruntime_free == 'true'
+      - name: Open issue if the Windows binary needs the VC++ runtime again
+        # Empty output (step errored before writing it) counts as a regression too.
+        if: >-
+          needs.check.outputs.fetch_outcome == 'success' &&
+          needs.check.outputs.win_static_crt != 'true'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           TAG: ${{ needs.check.outputs.tag }}
@@ -226,19 +232,20 @@ jobs:
         with:
           script: |
             const tag = process.env.TAG || "unknown";
-            const imports = process.env.IMPORTS || "";
-            const title = `Upstream Outpace Windows binary no longer depends on VCRUNTIME (${tag})`;
+            const imports = process.env.IMPORTS || "unknown (inspection failed)";
+            const title = `Latest Outpace Windows binary is not statically linked (${tag})`;
             const existing = await github.rest.issues.listForRepo({
               owner: context.repo.owner,
               repo: context.repo.repo,
-              state: "open"
+              state: "open",
+              labels: "upstream-breakage"
             });
             const match = existing.data.find(i => i.title === title);
             const body = [
-              `The official Windows \`outpace.exe\` archive in \`${process.env.REPO}\` \`${tag}\` no longer imports \`VCRUNTIME*\` or \`MSVCP*\` DLLs.`,
+              `The official Windows \`outpace.exe\` archive in \`${process.env.REPO}\` \`${tag}\` is missing or imports \`VCRUNTIME*\`/\`MSVCP*\` DLLs, which are absent on clean Windows without the VC++ Redistributable.`,
               ``,
-              `- **Verified imports:** \`${imports}\``,
-              `- **Action:** Consider reverting Windows Outpace staging back to the official release asset in \`third-party.toml\` / \`scripts/fetch-third-party.ps1\` and removing \`scripts/build-outpace-windows.ps1\`.`,
+              `- **Imports:** \`${imports}\``,
+              `- **Action:** Do not bump the \`third-party.toml\` pin to this release (\`scripts/check-windows-pe-deps.ps1\` would fail the Windows build). Report it upstream; see \`docs/engine-notes.md\` section 1.`,
               `- **Workflow run:** ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`
             ].join("\n");
             if (match) {
@@ -253,15 +260,19 @@ jobs:
                 owner: context.repo.owner,
                 repo: context.repo.repo,
                 title,
-                body
+                body,
+                labels: ["upstream-breakage"]
               });
             }
+            core.setFailed("Latest Outpace Windows binary is missing or depends on the VC++ runtime.");
 
       - name: Open issue on failure
+        # !cancelled(): still runs when the Windows alarm step above has failed this job.
         if: >-
+          !cancelled() && (
           needs.check.result != 'success' ||
           needs.check.outputs.fetch_outcome == 'failure' ||
-          needs.check.outputs.contract_outcome == 'failure'
+          needs.check.outputs.contract_outcome == 'failure')
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           TAG: ${{ needs.check.outputs.tag }}

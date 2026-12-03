@@ -363,7 +363,9 @@ fn check_pe_entry(label: &str, path: &Path, lines: &mut Vec<String>, issues: &mu
                     "  PE deps ({label}): FAIL (forbidden VC++ runtime imports: {forbidden})"
                 ));
                 issues.push(format!(
-                    "{label} depends on forbidden MSVC runtime DLL(s): {forbidden}"
+                    "{label} depends on forbidden MSVC runtime DLL(s): {forbidden}; it may fail \
+                     to start without the Visual C++ Redistributable (reinstall Swarmplay from \
+                     an official release, see docs/troubleshooting.md)"
                 ));
             }
         }

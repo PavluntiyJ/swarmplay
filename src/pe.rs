@@ -1,4 +1,9 @@
 //! Minimal Windows PE import-table parser for verifying static CRT linkage.
+//!
+//! Every shipped Windows binary (`swarmplay.exe`, the official upstream `outpace.exe`, which
+//! links the CRT statically since Outpace 1.5.0, and `mpv.exe`) must run on a clean Windows
+//! without the Visual C++ Redistributable. `--diagnose`, `tests/windows_pe_deps.rs` and
+//! `scripts/check-windows-pe-deps.ps1` use this check as a regression guard.
 
 use std::collections::BTreeSet;
 use std::path::Path;
