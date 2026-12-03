@@ -128,6 +128,10 @@ Name: "{autodesktop}\Swarmplay"; Filename: "{app}\swarmplay.exe"; WorkingDir: "{
 ; uninstall in [Code], and only when the handler points at THIS install, so a portable copy's
 ; registration is never touched.
 Filename: "{app}\swarmplay.exe"; Parameters: "--register"; Flags: runhidden waituntilterminated; Tasks: registerlinks
+; "Launch Swarmplay" checkbox on the Finish page (checked by default), so a first-time user
+; sees the empty player window instead of having to find the Start menu entry. Skipped for
+; silent installs (CI smoke test, scripted deployments).
+Filename: "{app}\swarmplay.exe"; WorkingDir: "{app}"; Description: "{cm:LaunchProgram,Swarmplay}"; Flags: postinstall nowait skipifsilent
 
 [InstallDelete]
 ; Upgrades replace the player scripts completely, so files a newer uosc dropped never linger.
