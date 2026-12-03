@@ -9,26 +9,26 @@
 # {repository}, {tag}, and {version}; no code change is needed.
 repository = "outpace-stream/outpace-engine"
 # renovate: datasource=github-releases depName=outpace-stream/outpace-engine
-version = "1.4.0"
+version = "1.5.1"
 tag = "v{version}"
 license = "AGPL-3.0-or-later"
 source_url = "https://github.com/{repository}/archive/refs/tags/{tag}.tar.gz"
-source_sha256 = "6ca0de268ccc6012ae3bc3786077cfa3eb82588f27fc3d5da4e468b74e777ed1"
+source_sha256 = "dd1f4c0f7609e1115eac858e6927b33ab4d1e19928b4801f1bcfb5f43d970bac"
 # Release build of the engine from source (scripts/build-outpace-windows.ps1 runs
 # `cargo build --locked --profile <build_profile> -p <build_package> --bin <build_bin>`).
 build_package = "ace-engine"
 build_bin = "outpace"
 build_profile = "dist"
-# NOTE (Windows x64): Official upstream outpace.exe (still in v1.4.0) imports VCRUNTIME140.dll,
-# which is missing on clean Windows 10/11 / Windows Sandbox without VC++ Redistributable.
-# Until upstream builds Windows binaries with static CRT (+crt-static), scripts/build-outpace-windows.ps1
-# compiles unmodified source_url above with RUSTFLAGS="-C target-feature=+crt-static".
-# Once upstream ships a Windows binary without VCRUNTIME, revert to windows_x64_url below
-# and remove scripts/build-outpace-windows.ps1 (monitored by .github/workflows/check-latest-outpace.yml).
+# NOTE (Windows x64): Official upstream outpace.exe up to v1.4.0 imported VCRUNTIME140.dll,
+# which is missing on clean Windows 10/11 / Windows Sandbox without VC++ Redistributable, so
+# scripts/build-outpace-windows.ps1 compiles unmodified source_url above with
+# RUSTFLAGS="-C target-feature=+crt-static". Since v1.5.0 the official binary links the CRT
+# statically; the next step is to revert to windows_x64_url below and remove
+# scripts/build-outpace-windows.ps1 (monitored by .github/workflows/check-latest-outpace.yml).
 windows_x64_url = "https://github.com/{repository}/releases/download/{tag}/outpace-{version}-x86_64-pc-windows-msvc.zip"
-windows_x64_sha256 = "c6533193a2b9be65f937c211498954e5ec4431be3fd134e0fd53c168f24dc9e3"
+windows_x64_sha256 = "0e1f3af7d85e51777c9acb17b4591b1706cb99504591a183255b5bc4c2d4a091"
 linux_x64_url = "https://github.com/{repository}/releases/download/{tag}/outpace-{version}-x86_64-unknown-linux-musl.tar.gz"
-linux_x64_sha256 = "1feae5417a6af6f51aa1e6777b67ff6f68054bc324c5181f92d2748d8c4613ab"
+linux_x64_sha256 = "acfa86822cfc95b5c2854478c039481c1c634d5eab928bb6250d761e1402b07b"
 
 [uosc]
 # URLs are templates expanded with {version}, so a Renovate bump of `version` changes them too.

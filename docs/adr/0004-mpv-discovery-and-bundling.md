@@ -11,7 +11,7 @@ Swarmplay uses `mpv` as the entire player and UI (with `uosc` OSC and Swarmplay'
 
 ### 1. Windows: Download Pinned `mpv` with SHA-256 Verification (Not Bundled)
 
-- Swarmplay's Windows installer and portable `.zip` bundle **only** `swarmplay.exe`, `outpace.exe` (the version pinned in `third-party.toml`, currently `v1.4.0`; AGPL-3.0-or-later), `uosc` (`5.13.0`, LGPL-2.1-only), Swarmplay's `mpv-config/` files (`mpv.conf`, `input.conf`, `scripts/swarmplay_status.lua`), `THIRD_PARTY_NOTICES.md`, and license texts. Matching source archives for `outpace` and `uosc` are attached to every GitHub Release.
+- Swarmplay's Windows installer and portable `.zip` bundle **only** `swarmplay.exe`, `outpace.exe` (the version pinned in `third-party.toml`, currently `v1.5.1`; AGPL-3.0-or-later), `uosc` (`5.13.0`, LGPL-2.1-only), Swarmplay's `mpv-config/` files (`mpv.conf`, `input.conf`, `scripts/swarmplay_status.lua`), `THIRD_PARTY_NOTICES.md`, and license texts. Matching source archives for `outpace` and `uosc` are attached to every GitHub Release.
 - `mpv` is **not bundled** in Swarmplay archives. Instead, `third-party.toml` pins the exact `shinchiro` Windows x64 `.7z` archive hosted on **SourceForge** (long-term retention) together with its exact **SHA-256** checksum:
   - Installer (Inno Setup): downloads and SHA-256-verifies `mpv` into a temporary file with progress UI, then extracts to `{app}\mpv\` (removed on uninstall).
   - Portable `.zip`: on first run (when `mpv\mpv.exe` is not yet present next to `swarmplay.exe`), the launcher shows a native progress UI, downloads the pinned archive into a temporary file, verifies SHA-256, and extracts to `mpv\` atomically only after verification passes.

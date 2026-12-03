@@ -594,11 +594,40 @@ fn mpv_shows_retry_prompt_after_reconnect_timeout() {
 
 #[test]
 fn mpv_reopens_session_on_mid_playback_status_404() {
+    run_mid_playback_session_end_case(
+        "status-404",
+        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+        "[reconnect] status 404 mid-playback",
+    );
+}
+
+/// Outpace 1.5+ answers `phase: "ended"` for 60 s after a session ends before it answers 404;
+/// the window must reopen on that answer, not wait for the 404.
+#[test]
+fn mpv_reopens_session_on_mid_playback_status_ended() {
+    let body = format!(
+        r#"{{"network":"ace","id":"cid:{SAMPLE_HEX_ID}","phase":"ended","reason":"source_ended","error":null,"clients":0,"peers":0}}"#
+    );
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        body.len(),
+        body
+    );
+    run_mid_playback_session_end_case(
+        "status-ended",
+        response.into_bytes(),
+        "[reconnect] status ended mid-playback",
+    );
+}
+
+/// Plays a mock native stream whose `/status` answers `playing` once and then `later_status`,
+/// and expects the script to log `expected_log` and open the stream URL again.
+fn run_mid_playback_session_end_case(name: &str, later_status: Vec<u8>, expected_log: &str) {
     let Some(mpv_bin) = require_mpv_bin() else {
         return;
     };
 
-    let root = unique_temp_dir("status-404");
+    let root = unique_temp_dir(name);
     let _cleanup = DirCleanup(root.clone());
     fs::create_dir_all(&root).expect("mkdir temp");
     let log_file = root.join("mpv.log");
@@ -609,7 +638,9 @@ fn mpv_reopens_session_on_mid_playback_status_404() {
     let status_hits = Arc::new(AtomicUsize::new(0));
     let stop = Arc::new(AtomicBool::new(false));
 
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind 404 mock");
+    let later_status = Arc::new(later_status);
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind session-end mock");
     listener
         .set_nonblocking(true)
         .expect("non-blocking listener");
@@ -630,6 +661,7 @@ fn mpv_reopens_session_on_mid_playback_status_404() {
                     let stop_conn = Arc::clone(&stop_flag);
                     let head_buf = Arc::clone(&ts_head);
                     let drip_buf = Arc::clone(&ts_drip);
+                    let later = Arc::clone(&later_status);
                     let s_path = stream_path.clone();
                     let st_path = status_path.clone();
                     thread::spawn(move || {
@@ -645,7 +677,7 @@ fn mpv_reopens_session_on_mid_playback_status_404() {
                                 {
                                     let _ = socket.flush();
                                     // Keep the first connection playing (~10 s) until the mid-playback
-                                    // 404 is seen.
+                                    // session end is seen.
                                     for _ in 0..80 {
                                         if stop_conn.load(Ordering::Relaxed) {
                                             break;
@@ -683,9 +715,7 @@ fn mpv_reopens_session_on_mid_playback_status_404() {
                                 );
                                 let _ = socket.write_all(hdr.as_bytes());
                             } else {
-                                let _ = socket.write_all(
-                                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                                );
+                                let _ = socket.write_all(&later);
                             }
                         } else if req_path == "/healthz" {
                             let _ = socket.write_all(
@@ -732,9 +762,7 @@ fn mpv_reopens_session_on_mid_playback_status_404() {
     let mut reopened = false;
     while Instant::now() < deadline {
         let log_text = fs::read_to_string(&log_file).unwrap_or_default();
-        if stream_hits.load(Ordering::SeqCst) >= 2
-            && log_text.contains("[reconnect] status returned 404 mid-playback")
-        {
+        if stream_hits.load(Ordering::SeqCst) >= 2 && log_text.contains(expected_log) {
             reopened = true;
             break;
         }
@@ -748,7 +776,7 @@ fn mpv_reopens_session_on_mid_playback_status_404() {
     let log_text = fs::read_to_string(&log_file).unwrap_or_default();
     assert!(
         reopened,
-        "expected mid-playback 404 to trigger session reopen (stream_hits={}, status_hits={}):\n{log_text}",
+        "expected `{expected_log}` and a session reopen (stream_hits={}, status_hits={}):\n{log_text}",
         stream_hits.load(Ordering::SeqCst),
         status_hits.load(Ordering::SeqCst)
     );

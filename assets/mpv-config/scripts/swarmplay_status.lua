@@ -842,6 +842,26 @@ local function waiting_label()
     return tr("connecting")
 end
 
+-- The engine answered, but the session this window plays is over: `/status` returned 404, or
+-- `phase = "ended"`, which the engine reports for 60 s after a session ends before it answers 404.
+-- `what` names the answer for the log ("status 404" or "status ended").
+local function on_session_gone(what)
+    if state == "playing" and saw_active_status then
+        mp.msg.info("[reconnect] " .. what .. " mid-playback; reopening engine session")
+        enter_reconnecting(what .. " mid-playback", true)
+    elseif state == "reconnecting" then
+        if reconnect_started and (mp.get_time() - reconnect_started) >= RECONNECT_TIMEOUT_SECS then
+            give_up(tr("err_session_closed"))
+        else
+            show_status(waiting_text(), false)
+            trigger_reopen(what, false)
+        end
+    else
+        -- Before initial playback starts, /status can briefly return 404 (or always 404 for 302 Origin HLS).
+        show_status(peers_line(tr("connecting"), 0), false)
+    end
+end
+
 local function handle_engine_error(code, fallback_msg, reopen_reason, peers)
     local msg = code and map_error_code(code) or fallback_msg
     if FATAL_CODES[code] then
@@ -882,8 +902,14 @@ local function handle_native_payload(data)
         return
     end
 
-    -- Engines newer than the pinned one report `phase = "ended"` (with a reason) when the
-    -- stream is over; that is to be handled here, ending through `fail_engine_gone`'s path.
+    -- The session ended (`reason` is `source_ended`, `stopped` or `idle`). The engine is alive,
+    -- so this is handled like a 404, not like `fail_engine_gone`.
+    if data.phase == "ended" then
+        local reason = type(data.reason) == "string" and data.reason:match("^[%w_]+$") or "unknown"
+        mp.msg.info("[reconnect] session ended (reason=" .. reason .. ")")
+        on_session_gone("status ended")
+        return
+    end
 
     if state == "playing" then
         return
@@ -1107,20 +1133,7 @@ function poll_status()
         dead_rounds = 0
 
         if http_code == 404 then
-            if state == "playing" and saw_active_status then
-                mp.msg.info("[reconnect] status returned 404 mid-playback; reopening engine session")
-                enter_reconnecting("status 404 mid-playback", true)
-            elseif state == "reconnecting" then
-                if reconnect_started and (mp.get_time() - reconnect_started) >= RECONNECT_TIMEOUT_SECS then
-                    give_up(tr("err_session_closed"))
-                else
-                    show_status(waiting_text(), false)
-                    trigger_reopen("status 404", false)
-                end
-            else
-                -- Before initial playback starts, /status can briefly return 404 (or always 404 for 302 Origin HLS).
-                show_status(peers_line(tr("connecting"), 0), false)
-            end
+            on_session_gone("status 404")
             return
         end
 
