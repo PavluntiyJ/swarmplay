@@ -16,6 +16,8 @@ local opts = {
     api_mode = "native",
     debug = 0,
     reconnect_timeout_secs = 180,
+    -- How long to wait while the engine reports `stalled` (no new media at all) before giving up.
+    source_stall_timeout_secs = 600,
     stall_reopen_secs = 20,
     retry_interval_secs = 4.0,
     poll_interval_secs = 1.0,
@@ -164,6 +166,7 @@ local TEXTS = {
         connecting = "Connecting...",
         reconnecting = "Reconnecting...",
         waiting_data = "Stream interrupted, waiting for data... %d s,",
+        waiting_source = "The stream stopped sending data, waiting for it to resume... %d s,",
         peers = "peers: %d",
         buffer = "buffer: %d%%",
         interrupted_retrying = "Stream interrupted (%s) Retrying...",
@@ -171,6 +174,7 @@ local TEXTS = {
         retry_button = "Retry",
         err_timeout = "Stream timed out while waiting for data.",
         err_reconnect_timeout = "Stream interrupted (reconnect timeout).",
+        err_source_stalled = "The stream stopped sending data and did not resume.",
         err_session_closed = "Stream session closed and did not recover.",
         err_engine_start = "Engine failed to start.",
         err_engine_stream = "Engine failed to start the stream.",
@@ -219,6 +223,7 @@ local TEXTS = {
         connecting = "Подключение...",
         reconnecting = "Переподключение...",
         waiting_data = "Трансляция прервалась, жду данные... %d с,",
+        waiting_source = "Трансляция стоит, жду, когда снова пойдут данные... %d с,",
         peers = "пиров: %d",
         buffer = "буфер: %d%%",
         interrupted_retrying = "Трансляция прервалась (%s) Пробую снова...",
@@ -226,6 +231,7 @@ local TEXTS = {
         retry_button = "Повторить",
         err_timeout = "Данные трансляции так и не пришли.",
         err_reconnect_timeout = "Трансляция прервалась и не восстановилась.",
+        err_source_stalled = "Трансляция остановилась и так и не возобновилась.",
         err_session_closed = "Сеанс трансляции закрылся и не восстановился.",
         err_engine_start = "Движок не запустился.",
         err_engine_stream = "Движок не смог открыть трансляцию.",
@@ -287,6 +293,7 @@ local RETRY_INTERVAL_SECS = math.max(tonumber(opts.retry_interval_secs) or 4.0, 
 local DEAD_ROUNDS_NEEDED = 3
 local RELAUNCH_WAIT_SECS = 20
 local RECONNECT_TIMEOUT_SECS = math.max(tonumber(opts.reconnect_timeout_secs) or 180.0, 0.5)
+local SOURCE_STALL_TIMEOUT_SECS = math.max(tonumber(opts.source_stall_timeout_secs) or 600.0, 0.5)
 local POLL_INTERVAL_SECS = math.max(tonumber(opts.poll_interval_secs) or 1.0, 0.1)
 local WATCHDOG_INTERVAL_SECS = (POLL_INTERVAL_SECS < 1.0) and POLL_INTERVAL_SECS or math.max(POLL_INTERVAL_SECS, 5.0)
 local DEBUG_ENABLED = (tonumber(opts.debug) or 0) == 1
@@ -318,6 +325,12 @@ local stats_timer = nil
 local rebuffer_count = 0
 local last_paused_for_cache = false
 local last_known_peers = 0
+-- The engine's own view (native `/status` `stalled`, Outpace 1.5+): the session has produced no
+-- new media for a while. Reopening the stream cannot help then (the session is shared and finds
+-- peers on its own), so the window waits instead. Cleared by any status without `stalled`.
+local source_stalled = false
+-- When the engine last switched from stalled back to delivering (mp time), or nil.
+local source_resumed_at = nil
 local initial_stream_url = nil
 local retry_bindings_active = false
 -- Engine liveness (see `fail_engine_gone`): consecutive probe rounds in which neither the
@@ -357,7 +370,21 @@ local function waiting_seconds()
 end
 
 local function waiting_text()
-    return peers_line(string.format(tr("waiting_data"), waiting_seconds()), last_known_peers)
+    local key = source_stalled and "waiting_source" or "waiting_data"
+    return peers_line(string.format(tr(key), waiting_seconds()), last_known_peers)
+end
+
+-- A stalled source gets the longer timeout: the engine is alive and still looking for data.
+local function reconnect_timed_out()
+    if not reconnect_started then
+        return false
+    end
+    local limit = source_stalled and SOURCE_STALL_TIMEOUT_SECS or RECONNECT_TIMEOUT_SECS
+    return (mp.get_time() - reconnect_started) >= limit
+end
+
+local function reconnect_timeout_message(default_key)
+    return tr(source_stalled and "err_source_stalled" or default_key)
 end
 
 local function get_reopen_url()
@@ -692,6 +719,9 @@ local function trigger_reopen(reason, force_now)
     if shutting_down then
         return
     end
+    if source_stalled and not force_now then
+        return
+    end
     local now = mp.get_time()
     if not force_now and (now - last_reopen_at) < RETRY_INTERVAL_SECS then
         return
@@ -720,6 +750,8 @@ local function reset_stream_state(reset_rebuffer_count)
     failed_message = nil
     relaunch_timer = kill_timer(relaunch_timer)
     saw_active_status = false
+    source_stalled = false
+    source_resumed_at = nil
     poll_in_flight = false
     last_paused_for_cache = false
     if reset_rebuffer_count then
@@ -828,8 +860,8 @@ local function enter_reconnecting(reason, reopen_immediately)
     -- reconnecting (e.g. the engine refusing the URL instantly) honor RETRY_INTERVAL_SECS.
     reopen_immediately = reopen_immediately and first_transition
     show_status(waiting_text(), false)
-    if reconnect_started and (mp.get_time() - reconnect_started) >= RECONNECT_TIMEOUT_SECS then
-        give_up(tr("err_timeout"))
+    if reconnect_timed_out() then
+        give_up(reconnect_timeout_message("err_timeout"))
         return
     end
     trigger_reopen(reason, reopen_immediately)
@@ -837,7 +869,7 @@ end
 
 local function waiting_label()
     if state == "reconnecting" then
-        return string.format(tr("waiting_data"), waiting_seconds())
+        return string.format(tr(source_stalled and "waiting_source" or "waiting_data"), waiting_seconds())
     end
     return tr("connecting")
 end
@@ -845,7 +877,27 @@ end
 -- The engine answered, but the session this window plays is over: `/status` returned 404, or
 -- `phase = "ended"`, which the engine reports for 60 s after a session ends before it answers 404.
 -- `what` names the answer for the log ("status 404" or "status ended").
+-- Updates `source_stalled` from a native status; logs only the transitions.
+local function set_source_stalled(stalled, idle_ms)
+    if stalled == source_stalled then
+        return
+    end
+    source_stalled = stalled
+    if stalled then
+        mp.msg.info(string.format(
+            "[stall] engine reports no new media for %.0fs; waiting instead of reopening",
+            (tonumber(idle_ms) or 0) / 1000
+        ))
+    else
+        mp.msg.info("[stall] engine is delivering media again")
+        -- Give a connection that is still open a moment to resume on its own before a reopen.
+        source_resumed_at = mp.get_time()
+        last_reopen_at = source_resumed_at
+    end
+end
+
 local function on_session_gone(what)
+    set_source_stalled(false)
     if state == "playing" and saw_active_status then
         mp.msg.info("[reconnect] " .. what .. " mid-playback; reopening engine session")
         enter_reconnecting(what .. " mid-playback", true)
@@ -864,6 +916,7 @@ end
 
 local function handle_engine_error(code, fallback_msg, reopen_reason, peers)
     local msg = code and map_error_code(code) or fallback_msg
+    set_source_stalled(false)
     if FATAL_CODES[code] then
         give_up(msg)
         return
@@ -911,6 +964,8 @@ local function handle_native_payload(data)
         return
     end
 
+    set_source_stalled(data.stalled == true, data.idle_ms)
+
     if state == "playing" then
         return
     end
@@ -926,8 +981,8 @@ local function handle_native_payload(data)
     end
 
     if state == "reconnecting" and (phase == "connecting" or phase == "buffering" or phase == "playing") then
-        if reconnect_started and (mp.get_time() - reconnect_started) >= RECONNECT_TIMEOUT_SECS then
-            give_up(tr("err_timeout"))
+        if reconnect_timed_out() then
+            give_up(reconnect_timeout_message("err_timeout"))
             return
         end
         trigger_reopen("status phase=" .. tostring(phase), false)
@@ -1019,8 +1074,8 @@ local function check_startup_or_reconnect_timeout()
         return
     end
     if state == "reconnecting" and reconnect_started then
-        if (mp.get_time() - reconnect_started) >= RECONNECT_TIMEOUT_SECS then
-            give_up(tr("err_reconnect_timeout"))
+        if reconnect_timed_out() then
+            give_up(reconnect_timeout_message("err_reconnect_timeout"))
         end
         return
     end
@@ -1250,7 +1305,16 @@ local function check_stall()
         return
     end
     local stalled_for = mp.get_time() - stall_started
-    if stalled_for >= STALL_REOPEN_SECS then
+    if source_stalled then
+        -- The engine itself has no new media: keep the open connection and wait for it
+        -- (data resumes on the same connection); a reopen would only drop mpv's state.
+        if stalled_for >= SOURCE_STALL_TIMEOUT_SECS then
+            give_up(tr("err_source_stalled"))
+            return
+        end
+    elseif (mp.get_time() - math.max(stall_started, source_resumed_at or 0)) >= STALL_REOPEN_SECS then
+        -- Counted from the later of the stall start and the engine's recovery: after a recovery
+        -- mpv needs a few seconds to refill its cache on the same connection.
         -- Carry the stall start over so the overlay keeps counting instead of resetting.
         local stalled_since = stall_started
         stop_stall_timer()

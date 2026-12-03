@@ -782,6 +782,207 @@ fn run_mid_playback_session_end_case(name: &str, later_status: Vec<u8>, expected
     );
 }
 
+/// While the engine reports `stalled: true`, the window keeps the open connection and waits
+/// instead of reopening the stream; it continues on the same connection when data comes back.
+#[test]
+fn mpv_waits_on_engine_stall_and_resumes_on_the_same_connection() {
+    run_source_stall_case(true);
+}
+
+/// A stall the engine never recovers from ends with its own message after
+/// `source_stall_timeout_secs`, still without reopening the stream.
+#[test]
+fn mpv_gives_up_after_source_stall_timeout_without_reopening() {
+    run_source_stall_case(false);
+}
+
+/// Mock engine: the first stream connection plays briefly, then sends nothing for a while
+/// (keeping the connection open) while `/status` says `stalled: true`. With `resume`, data
+/// continues on that connection afterwards and `stalled` clears.
+fn run_source_stall_case(resume: bool) {
+    let Some(mpv_bin) = require_mpv_bin() else {
+        return;
+    };
+
+    let root = unique_temp_dir(if resume {
+        "source-stall-resume"
+    } else {
+        "source-stall-give-up"
+    });
+    let _cleanup = DirCleanup(root.clone());
+    fs::create_dir_all(&root).expect("mkdir temp");
+    let log_file = root.join("mpv.log");
+
+    let ts_head = Arc::new(build_playable_synthetic_ts(25, 0));
+    let stream_hits = Arc::new(AtomicUsize::new(0));
+    let stalled = Arc::new(AtomicBool::new(false));
+    let stop = Arc::new(AtomicBool::new(false));
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind source-stall mock");
+    listener
+        .set_nonblocking(true)
+        .expect("non-blocking listener");
+    let addr = listener.local_addr().expect("mock addr");
+
+    let stream_path = format!("/streams/ace/{SAMPLE_HEX_ID}");
+    let status_path = format!("/streams/ace/{SAMPLE_HEX_ID}/status");
+    let stop_flag = Arc::clone(&stop);
+    let hits_srv = Arc::clone(&stream_hits);
+    let stalled_srv = Arc::clone(&stalled);
+
+    let server = thread::spawn(move || {
+        while !stop_flag.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut socket, _)) => {
+                    let hits = Arc::clone(&hits_srv);
+                    let stalled = Arc::clone(&stalled_srv);
+                    let stop_conn = Arc::clone(&stop_flag);
+                    let head_buf = Arc::clone(&ts_head);
+                    let s_path = stream_path.clone();
+                    let st_path = status_path.clone();
+                    thread::spawn(move || {
+                        let Some(req_path) = read_http_path(&mut socket) else {
+                            return;
+                        };
+                        if req_path == s_path {
+                            let hit = hits.fetch_add(1, Ordering::SeqCst) + 1;
+                            let hdr = "HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nConnection: close\r\n\r\n";
+                            if hit > 1 || socket.write_all(hdr.as_bytes()).is_err() {
+                                return;
+                            }
+                            let _ = socket.write_all(&head_buf);
+                            let _ = socket.flush();
+                            // Play about 2 s, stall about 6 s, then (with `resume`) continue.
+                            let mut frame = 25;
+                            let started = Instant::now();
+                            while !stop_conn.load(Ordering::Relaxed) {
+                                let elapsed = started.elapsed();
+                                let stall = elapsed >= Duration::from_millis(1500)
+                                    && (!resume || elapsed < Duration::from_millis(7500));
+                                stalled.store(stall, Ordering::SeqCst);
+                                if !stall {
+                                    let chunk = build_playable_synthetic_ts(5, frame);
+                                    frame += 5;
+                                    if socket.write_all(&chunk).is_err() {
+                                        break;
+                                    }
+                                    let _ = socket.flush();
+                                }
+                                thread::sleep(Duration::from_millis(100));
+                            }
+                        } else if req_path == st_path {
+                            let body = if stalled.load(Ordering::SeqCst) {
+                                format!(
+                                    r#"{{"network":"ace","id":"cid:{SAMPLE_HEX_ID}","phase":"playing","stalled":true,"idle_ms":30000,"error":null,"clients":1,"peers":2,"buffer_ms":0}}"#
+                                )
+                            } else {
+                                format!(
+                                    r#"{{"network":"ace","id":"cid:{SAMPLE_HEX_ID}","phase":"playing","stalled":false,"idle_ms":0,"error":null,"clients":1,"peers":2,"buffer_ms":5000}}"#
+                                )
+                            };
+                            let hdr = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                body.len(),
+                                body
+                            );
+                            let _ = socket.write_all(hdr.as_bytes());
+                        } else if req_path == "/healthz" {
+                            let _ = socket.write_all(
+                                b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                            );
+                        }
+                        let _ = socket.flush();
+                    });
+                }
+                Err(err) if err.kind() == ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let config_dir = resolve_mpv_config_dir(&PathBuf::from(".")).expect("assets/mpv-config");
+    let stream_url = format!("http://{addr}/streams/ace/{SAMPLE_HEX_ID}");
+    let status_url = format!("http://{addr}/streams/ace/{SAMPLE_HEX_ID}/status");
+    let health_url = format!("http://{addr}/healthz");
+    // Short stall/reconnect timeouts: without the stall handling the window would reopen 4 s
+    // into the ~6 s stall and give up with the reconnect timeout 2 s later.
+    let source_timeout = if resume { 30 } else { 4 };
+    let script_opts = format!(
+        "swarmplay-status_url={status_url},swarmplay-health_url={health_url},swarmplay-reopen_url={stream_url},swarmplay-api_mode=native,swarmplay-prebuffer_ms=30000,swarmplay-poll_interval_secs=0.25,swarmplay-retry_interval_secs=0.25,swarmplay-stall_reopen_secs=4,swarmplay-reconnect_timeout_secs=2,swarmplay-source_stall_timeout_secs={source_timeout}"
+    );
+
+    let mut cmd = Command::new(&mpv_bin);
+    cmd.arg(format!("--config-dir={}", config_dir.display()))
+        .arg("--vo=null")
+        .arg("--ao=null")
+        .arg("--force-window=no")
+        .arg("--stream-lavf-o=reconnect=0")
+        .arg(format!("--log-file={}", log_file.display()))
+        .arg("--msg-level=all=warn,swarmplay_status=info,uosc=warn")
+        .arg(format!("--script-opts={script_opts}"))
+        .arg("--")
+        .arg(&stream_url)
+        .env_remove("SWARMPLAY_UI_LANG")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+    let mut child = ManagedChild::spawn(&mut cmd).expect("spawn mpv");
+
+    let expected = if resume {
+        "[stall] engine is delivering media again"
+    } else {
+        "[reconnect] gave up; showing retry prompt: The stream stopped sending data and did not resume."
+    };
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut done = false;
+    while Instant::now() < deadline {
+        let log_text = fs::read_to_string(&log_file).unwrap_or_default();
+        if log_text.contains(expected) {
+            done = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    // With `resume`, playback must carry on: no reopen and no give-up shortly after.
+    if resume {
+        thread::sleep(Duration::from_secs(2));
+    }
+
+    child.stop_gracefully();
+    stop.store(true, Ordering::Relaxed);
+    let _ = server.join();
+
+    let log_text = fs::read_to_string(&log_file).unwrap_or_default();
+    assert_no_lua_errors(&log_text);
+    assert!(
+        done,
+        "expected `{expected}` (stream_hits={}):\n{log_text}",
+        stream_hits.load(Ordering::SeqCst)
+    );
+    assert!(
+        log_text.contains("[stall] engine reports no new media"),
+        "expected the engine stall to be noticed:\n{log_text}"
+    );
+    assert_eq!(
+        stream_hits.load(Ordering::SeqCst),
+        1,
+        "the stream must not be reopened during an engine stall:\n{log_text}"
+    );
+    assert!(
+        !log_text.contains("[reconnect] reopening stream"),
+        "the stream must not be reopened during an engine stall:\n{log_text}"
+    );
+    if resume {
+        assert!(
+            !log_text.contains("gave up"),
+            "playback must continue after the stall:\n{log_text}"
+        );
+    }
+}
+
 /// Reads one request head; returns the path and the `User-Agent` header (lowercased).
 fn read_http_head(socket: &mut TcpStream) -> Option<(String, String)> {
     let _ = socket.set_nonblocking(false);
