@@ -207,9 +207,9 @@ mod job {
     use std::process::Child;
 
     use windows_sys::Win32::System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-        SetInformationJobObject,
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JobObjectExtendedLimitInformation, SetInformationJobObject,
     };
 
     #[derive(Debug)]
@@ -228,7 +228,12 @@ mod job {
         // SAFETY: `JOBOBJECT_EXTENDED_LIMIT_INFORMATION` is a plain C struct of integer and
         // size fields where all-zeros is a valid representation.
         let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
-        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        // BREAKAWAY_OK: only a child created with `CREATE_BREAKAWAY_FROM_JOB` leaves the job,
+        // and only the shared engine supervisor is (`engine::detached`). A launcher that mpv
+        // ran (a link pasted into the window) starts it, and it must outlive that window.
+        // Every other descendant still dies with the job.
+        info.BasicLimitInformation.LimitFlags =
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
 
         // SAFETY: `job.0` is a valid job object handle, and `info` points to an initialized
         // `JOBOBJECT_EXTENDED_LIMIT_INFORMATION` of the exact byte size passed.

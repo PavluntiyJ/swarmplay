@@ -11,6 +11,7 @@ use crate::APP_VERSION;
 use crate::config::{AppConfig, AppPaths};
 use crate::engine::EngineError;
 use crate::engine::api::OutpaceApi;
+use crate::engine::detached::spawn_detached;
 use crate::engine::port::{HealthPollBackoff, probe_healthz_detailed, select_loopback_port};
 use crate::engine::process::{ManagedChild, build_outpace_command, resolve_outpace_binary};
 use crate::engine::state::{
@@ -26,11 +27,6 @@ const REUSE_PROBE_TIMEOUT: Duration = Duration::from_millis(300);
 /// A supervisor that exits during startup most likely lost its port to another process between
 /// the probe and `outpace serve` binding it; the launcher retries with a new port.
 const MAX_SUPERVISOR_ATTEMPTS: u32 = 3;
-
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-#[cfg(windows)]
-const DETACHED_PROCESS: u32 = 0x0000_0008;
 
 /// Connection details for a running or newly launched local Outpace instance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -156,11 +152,8 @@ pub fn ensure_engine_running(
             .stdout(Stdio::null())
             .stderr(Stdio::null());
 
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS);
-        }
+        // Windows: hidden, detached and without the launcher's other handles; see
+        // `engine::detached`, which spawns it.
         // Own process group: Ctrl+C in the terminal that started a launcher must not kill
         // the shared engine other windows are using (it stops after its grace period).
         #[cfg(unix)]
@@ -268,7 +261,7 @@ where
     logger.info(&format!("Starting Outpace supervisor on 127.0.0.1:{port}"));
 
     let mut cmd = build_supervisor_cmd(port);
-    let mut supervisor_child = cmd.spawn().map_err(|source| EngineError::Io {
+    let mut supervisor_child = spawn_detached(&mut cmd).map_err(|source| EngineError::Io {
         context: "failed to spawn Outpace supervisor process",
         source,
     })?;
@@ -323,8 +316,7 @@ where
 
         let now = Instant::now();
         if now >= deadline {
-            let _ = supervisor_child.kill();
-            let _ = supervisor_child.wait();
+            supervisor_child.kill();
             logger.error(&format!(
                 "Outpace startup timed out waiting for 127.0.0.1:{port}/healthz"
             ));
