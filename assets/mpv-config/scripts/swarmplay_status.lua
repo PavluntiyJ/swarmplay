@@ -2014,6 +2014,12 @@ mp.register_event("shutdown", cleanup)
 -- Handlers are registered: a launcher may now hand a new link to this window. mpv serves IPC
 -- before scripts finish loading, and `script-message-to` succeeds even without a handler.
 -- Failing (an mpv without `user-data`) is harmless: the launcher then treats the window as ready.
+-- Publish the stream this window opens first: IPC reads run while this chunk is still running,
+-- so a launcher that sees `ready` must also see the session it replaces (`path` is unset until
+-- mpv opens the file), or it skips the `DELETE` and the engine session is left open.
+if not IDLE_MODE then
+    publish_current_stream(opts.reopen_url)
+end
 pcall(mp.set_property_native, "user-data/swarmplay/ready", true)
 mp.observe_property("time-pos", "number", on_time_pos)
 mp.observe_property("eof-reached", "bool", on_eof_reached)
@@ -2040,7 +2046,6 @@ if IDLE_MODE then
     mp.msg.info("[idle] window is waiting for a link")
     show_idle_hint()
 else
-    publish_current_stream(opts.reopen_url)
     show_status(peers_line(tr("connecting"), 0), false)
     schedule_polling(POLL_INTERVAL_SECS)
     poll_status()
