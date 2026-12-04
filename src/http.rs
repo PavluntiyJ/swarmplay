@@ -58,6 +58,9 @@ fn platform_tls_config() -> TlsConfig {
     tls_config_with_roots(RootCerts::PlatformVerifier)
 }
 
+// `rustls` 0.23.48 deprecates the `ring` provider (no post-quantum key exchange). ADR 0005 keeps
+// `ring` on purpose: no C toolchain dependencies and a clean static-CRT build.
+#[allow(deprecated)]
 fn tls_config_with_roots(roots: RootCerts) -> TlsConfig {
     TlsConfig::builder()
         .provider(TlsProvider::Rustls)
