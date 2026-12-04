@@ -139,6 +139,8 @@ impl MockHttpsServer {
             certified.signing_key.serialize_der(),
         ));
 
+        // The `ring` provider is deprecated since `rustls` 0.23.48; kept per ADR 0005.
+        #[allow(deprecated)]
         let server_config = Arc::new(
             rustls::ServerConfig::builder_with_provider(Arc::new(
                 rustls::crypto::ring::default_provider(),
