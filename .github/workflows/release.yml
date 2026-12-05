@@ -4,6 +4,8 @@ name: Release
 # - push of a `vX.Y.Z` tag: full CI (ci.yml) on the tagged commit, then a DRAFT GitHub Release
 #   with exactly the artifacts that CI built and smoke-tested, the copyleft source archives,
 #   THIRD_PARTY_NOTICES.md and SHA256SUMS. Publishing stays a manual maintainer step.
+#   The release text is docs/release-notes/vX.Y.Z.md ("What's new") followed by the downloads
+#   section; the run fails up front if that file is missing or empty.
 # - manual run (workflow_dispatch): the same pipeline as a dry run; the assembled release is
 #   uploaded as a workflow artifact and no GitHub Release is created.
 
@@ -47,6 +49,10 @@ jobs:
           status="$(gh api "repos/${GITHUB_REPOSITORY}/compare/main...${GITHUB_SHA}" --jq .status)"
           [[ "$status" == behind || "$status" == identical ]] \
             || { echo "Tagged commit ${GITHUB_SHA} is not on main (${status})" >&2; exit 1; }
+      - name: Release notes ("What's new") are filled in
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: bash scripts/check-release-notes.sh "$VERSION"
 
   ci:
     name: Full CI
@@ -123,8 +129,12 @@ jobs:
           subject-path: release/*
       - name: Write release notes
         run: |
+          set -euo pipefail
+          # "What's new" (checked in preflight) on top, then the generated downloads section.
+          notes="$(bash scripts/check-release-notes.sh "$VERSION")"
           dl="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/v${VERSION}"
-          cat > build/release-notes.md <<EOF
+          { cat "$notes"; printf '\n## Downloads\n\n'; } > build/release-notes.md
+          cat >> build/release-notes.md <<EOF
           Swarmplay ${VERSION} for Windows x64 and Linux x86_64. Download **one** file for your
           system; the other assets are checksums and source archives you do not need to run it.
 
