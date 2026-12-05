@@ -141,12 +141,35 @@ fn link_handed_to_a_just_started_window_is_not_dropped() {
         "the player script did not publish its ready flag\n{}",
         h.diagnostics()
     );
-    // Exactly one launcher keeps the window; the other handed off and exited.
-    let running = [first, second]
-        .into_iter()
-        .filter(|&idx| h.is_running(idx))
-        .count();
-    assert_eq!(running, 1, "expected one window owner\n{}", h.diagnostics());
+    // Exactly one launcher keeps the window; the other handed off and exits. The handoff can
+    // still be finishing when the checks above pass (it logs the switch and then returns), so
+    // wait for that exit instead of counting processes right away.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let mut exited = None;
+    while exited.is_none() && std::time::Instant::now() < deadline {
+        exited = [first, second].into_iter().find(|&idx| !h.is_running(idx));
+        if exited.is_none() {
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+    let exited = exited.unwrap_or_else(|| {
+        panic!(
+            "expected one window owner, but neither launcher handed off and exited\n{}",
+            h.diagnostics()
+        )
+    });
+    let status = h.wait_exit(exited, Duration::from_secs(1));
+    assert!(
+        matches!(status, Some(s) if s.success()),
+        "the launcher that handed off should exit successfully, got {status:?}\n{}",
+        h.diagnostics()
+    );
+    let owner = if exited == first { second } else { first };
+    assert!(
+        h.is_running(owner),
+        "expected one window owner, but both launchers exited\n{}",
+        h.diagnostics()
+    );
 }
 
 /// A crashed or killed launcher must not leave its mpv window running (AGENTS.md: no orphan
