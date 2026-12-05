@@ -32,6 +32,10 @@ jobs:
         run: bash scripts/check-hygiene.sh
       - name: Check agent MCP config parity
         run: python3 scripts/check-mcp-configs.py
+      # The PR that bumps Cargo.toml's version must add docs/release-notes/v<version>.md,
+      # so a release can never go out without a "What's new" section.
+      - name: Check release notes for the Cargo.toml version
+        run: bash scripts/check-release-notes.sh
 
   deny:
     name: Cargo deny

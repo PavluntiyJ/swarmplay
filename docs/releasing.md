@@ -21,14 +21,16 @@ Swarmplay ships **no silent self-updates**. Users always run the exact, tested c
    - Windows PE import check: `swarmplay.exe`, `outpace.exe` and `ziggy-windows.exe` must not import the Visual C++ runtime.
    - Installer & package smoke tests.
 4. **Manual live verification**: Before merging a dependency bump or cutting a release, the maintainer manually tests playback on one real public live stream end-to-end.
-5. **Merge & Tag**: Merge to `main`, then create and push a `vX.Y.Z` tag on a commit of `main` (the version in `Cargo.toml` must match).
-6. **Draft GitHub Release** (`.github/workflows/release.yml`): the tag push checks the tag against `Cargo.toml` and that the commit is on `main`, runs the **full CI** (`ci.yml` as a reusable workflow: tests, Windows installer smoke test, Linux package install/play/uninstall smoke tests), and fetches the pinned source archives (`scripts/fetch-third-party.sh --sources`). It then creates a **draft** GitHub Release with exactly the artifacts CI built and tested:
+5. **Release notes**: the PR that bumps the version in `Cargo.toml` also adds `docs/release-notes/vX.Y.Z.md`, the "What's new" section of the release. It starts with `## What's new in X.Y.Z` and lists, in plain user terms, what changed since the previous release; even a release without visible features says what got more stable, faster or safer. Do not add a downloads section: the release workflow generates it. `scripts/check-release-notes.sh` checks the file on every CI run (for the version in `Cargo.toml`) and again before a release is built, so a version bump without notes cannot be merged or released.
+6. **Merge & Tag**: Merge to `main`, then create and push a `vX.Y.Z` tag on a commit of `main` (the version in `Cargo.toml` must match).
+7. **Draft GitHub Release** (`.github/workflows/release.yml`): the tag push checks the tag against `Cargo.toml`, that the commit is on `main` and that the release notes are filled in, runs the **full CI** (`ci.yml` as a reusable workflow: tests, Windows installer smoke test, Linux package install/play/uninstall smoke tests), and fetches the pinned source archives (`scripts/fetch-third-party.sh --sources`). It then creates a **draft** GitHub Release with exactly the artifacts CI built and tested:
    - Windows: `swarmplay-<ver>-windows-x64-setup.exe`, `swarmplay-<ver>-windows-x64-portable.zip`;
    - Linux: `swarmplay-<ver>-x86_64.AppImage`, `swarmplay-<ver>-linux-x86_64.tar.gz`, `swarmplay_<ver>_amd64.deb`, `swarmplay-<ver>-1.x86_64.rpm`;
    - `outpace-v<ver>-src.tar.gz`, `uosc-<ver>-src.tar.gz`, `type2-runtime-<ver>-src.tar.gz`, `fuse-<ver>.tar.xz`;
    - `THIRD_PARTY_NOTICES.md` and `SHA256SUMS` (GNU `sha256sum` format over every asset).
    Build provenance attestations are added automatically once the repository is public (GitHub supports them on private repositories only with Enterprise Cloud). A manual run of the workflow (`workflow_dispatch`) is a dry run: same pipeline, the assembled release is uploaded as a workflow artifact, and no GitHub Release is created.
-7. **Publish**: Only publish the draft release after explicit maintainer review and approval.
+   The release text is `docs/release-notes/vX.Y.Z.md` followed by a generated `## Downloads` section (per-system download table, checksum and source-archive notes).
+8. **Publish**: Only publish the draft release after explicit maintainer review and approval.
 
 ## 3. Manual Procedure for Updating the Windows `mpv` Pin
 
@@ -53,6 +55,7 @@ SourceForge does not have a built-in Renovate datasource. Rather than maintainin
 ## 5. Pre-Tag Release Checklist
 
 - [ ] `Cargo.toml` version matches the `vX.Y.Z` tag.
+- [ ] `docs/release-notes/vX.Y.Z.md` describes what users get from this release (`bash scripts/check-release-notes.sh` passes).
 - [ ] `third-party.toml` pins and SHA-256 digests are up to date and verified.
 - [ ] `THIRD_PARTY_NOTICES.md` and `licenses/` match the bundled components (`outpace`, `uosc`, and the AppImage runtime with libfuse).
 - [ ] `README.md` download links/table and `docs/engine-notes.md` reflect the current release.
