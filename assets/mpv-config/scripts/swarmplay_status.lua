@@ -2037,10 +2037,13 @@ local live_ticks = 0
 
 -- Where playback is relative to the demuxer cache: `ahead` = seconds of media between the playback
 -- position and the cache end, `seek_end` = the last position inside the seekable cache range
--- that holds the playback position. Returns nil when there is no usable seekable cache (nothing
--- loaded, or the demuxer reports no cache range). The seekable range can end well before the
--- cache end (seeking needs a keyframe), and a seek past it is not served from the cache but
--- stalls the live stream, so jumps are clamped to `seek_end`.
+-- that holds the playback position, or nil while no such range exists yet. Returns nil when
+-- nothing is loaded or the demuxer reports no cache. The seekable range can end well before the
+-- cache end (it ends at the last keyframe mpv can seek to), and the live HTTP stream itself is
+-- not seekable (`seekable=no`): a seek inside the range is served from the cache, a seek past
+-- it fails ("Cannot seek in this stream"). So jumps are clamped to `seek_end`, and there is no
+-- jump at all while `seek_end` is nil. The button stays visible meanwhile; it does not blink
+-- out right after a jump just because the new position is past the last seekable keyframe.
 local function live_cache_info()
     local pos = mp.get_property_number("time-pos")
     local cache = mp.get_property_native("demuxer-cache-state")
@@ -2048,21 +2051,25 @@ local function live_cache_info()
         return nil
     end
     local cache_end = tonumber(cache["cache-end"])
-    local ranges = cache["seekable-ranges"]
-    if cache_end == nil or type(ranges) ~= "table" then
+    if cache_end == nil then
         return nil
     end
-    for _, range in ipairs(ranges) do
-        local first, last = tonumber(range.start), tonumber(range["end"])
-        if first and last and first <= pos and pos <= last then
-            return { pos = pos, ahead = math.max(cache_end - pos, 0), seek_end = last }
+    local seek_end = nil
+    local ranges = cache["seekable-ranges"]
+    if type(ranges) == "table" then
+        for _, range in ipairs(ranges) do
+            local first, last = tonumber(range.start), tonumber(range["end"])
+            if first and last and first <= pos and pos <= last then
+                seek_end = last
+                break
+            end
         end
     end
-    return nil
+    return { pos = pos, ahead = math.max(cache_end - pos, 0), seek_end = seek_end }
 end
 
 -- The button only exists while a stream plays (not while waiting, connecting, reconnecting or
--- failed) and the cache can be sought in.
+-- failed). Whether a jump is possible right now is decided by `go_to_live`.
 local function live_button_available()
     return not shutting_down and state == "playing" and mp.get_property("path") ~= nil
 end
@@ -2108,18 +2115,21 @@ local function go_to_live()
     if info == nil then
         return
     end
-    local target = math.min(info.pos + info.ahead - LIVE_JUMP_MARGIN_SECS, info.seek_end)
-    -- Nothing worth skipping (already within the margin): only make sure playback is running.
+    local target = info.pos
+    if info.seek_end ~= nil then
+        target = math.min(info.pos + info.ahead - LIVE_JUMP_MARGIN_SECS, info.seek_end)
+    end
+    -- Nothing worth skipping (already within the margin, or no seekable range yet): only make
+    -- sure playback is running.
     if target - info.pos >= LIVE_MIN_JUMP_SECS then
         mp.msg.info(string.format(
             "[live] jumping %.1fs forward (cache ahead %.1fs)", target - info.pos, info.ahead
         ))
-        -- mpv refuses to seek in a live HTTP stream ("Cannot seek in this stream") unless told
-        -- otherwise, even inside the cache. Allowed for this one seek only: any other seek
-        -- (outside the cache) would stall the stream instead of failing cleanly.
-        mp.set_property("force-seekable", "yes")
+        -- The live HTTP stream reports `seekable=no`, but mpv serves a seek from the demuxer
+        -- cache when the target lies inside a `seekable-ranges` entry; `target` is clamped to
+        -- the range holding the playback position, so `force-seekable` is not needed (and it
+        -- would turn a miss into a low-level seek on a stream the engine cannot rewind).
         mp.commandv("seek", string.format("%.3f", target), "absolute+exact")
-        mp.set_property("force-seekable", "no")
     end
     if mp.get_property_bool("pause", false) then
         mp.set_property_bool("pause", false)
