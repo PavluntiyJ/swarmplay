@@ -88,15 +88,33 @@ jobs:
 
           curl -fsSL --proto '=https' "https://github.com/${REPO}/releases/download/${TAG}/${WIN_ASSET}" -o "$WORKDIR/${WIN_ASSET}"
           (cd "$WORKDIR" && grep " ${WIN_ASSET}$" SHA256SUMS | sha256sum -c -)
-          WIN_DIR="$WORKDIR/win-extract"
-          mkdir -p "$WIN_DIR"
-          unzip -q "$WORKDIR/${WIN_ASSET}" -d "$WIN_DIR"
-          WIN_EXE=$(find "$WIN_DIR" -type f -name outpace.exe | head -n 1)
 
-          python3 - "$WIN_EXE" >> "$GITHUB_OUTPUT" << 'PY'
-          import struct, sys, re
+          # Read outpace.exe directly from the zip with Python: Windows-built archives often use
+          # backslashes as path separators, which makes Info-ZIP `unzip` on Linux exit 1 with a
+          # warning (aborting `set -e`) and causes `extractall()` on POSIX to keep `\` in names.
+          python3 - "$WORKDIR/${WIN_ASSET}" >> "$GITHUB_OUTPUT" << 'PY'
+          import re, struct, sys, zipfile
 
-          data = open(sys.argv[1], "rb").read()
+          MAX_EXE_BYTES = 256 * 1024 * 1024
+          with zipfile.ZipFile(sys.argv[1], "r") as zf:
+              matches = [
+                  info
+                  for info in zf.infolist()
+                  if info.filename.replace("\\", "/").rsplit("/", 1)[-1].lower() == "outpace.exe"
+              ]
+              if not matches:
+                  print("win_static_crt=false")
+                  print("win_imports=exe-not-present")
+                  sys.exit(0)
+              if len(matches) != 1:
+                  print("win_static_crt=false")
+                  print("win_imports=multiple-exe-entries")
+                  sys.exit(0)
+              with zf.open(matches[0], "r") as fh:
+                  data = fh.read(MAX_EXE_BYTES + 1)
+          if len(data) > MAX_EXE_BYTES:
+              raise ValueError("outpace.exe exceeds 256 MiB limit")
+
           assert data[:2] == b"MZ"
           pe_off = struct.unpack_from("<I", data, 0x3C)[0]
           assert data[pe_off:pe_off+4] == b"PE\x00\x00"
@@ -155,11 +173,21 @@ jobs:
           plain = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
           unexpected = any(not plain.match(d) for d in dlls)
           sorted_dlls = sorted((d for d in dlls if plain.match(d)), key=str.lower)
-          bad = [
-              d for d in sorted_dlls
-              if re.match(r"^(vcruntime|msvcp|msvcr|concrt|vcomp|mfc)", d, re.I)
-          ]
-          free = not bad and not unexpected
+
+          def is_forbidden(dll):
+              low = dll.lower()
+              if re.match(r"^(vcruntime|msvcp|msvcr|concrt|vcomp|mfc)", low) or low == "ucrtbased.dll":
+                  return True
+              if low.startswith("api-ms-win-crt-") and not low.endswith("-l1-1-0.dll"):
+                  return True
+              return False
+
+          bad = [d for d in sorted_dlls if is_forbidden(d)]
+          free = bool(sorted_dlls) and not bad and not unexpected
+          print(
+              f"win_static_crt={'true' if free else 'false'} ({len(sorted_dlls)} imports: {', '.join(sorted_dlls)})",
+              file=sys.stderr,
+          )
           print(f"win_static_crt={'true' if free else 'false'}")
           print("win_imports=" + ", ".join(sorted_dlls))
           PY
