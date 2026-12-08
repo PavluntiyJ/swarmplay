@@ -2031,6 +2031,17 @@ local LIVE_REFRESH_SECS = 1.0
 -- `script-message-to` sent before its handler exists is lost: the first refreshes re-send the
 -- button every time so it never stays as uosc's "Uninitialized button" placeholder.
 local LIVE_RESEND_TICKS = 10
+-- uosc draws a managed button's `icon` as ASS text and copies the string into the event as is, so
+-- override tags inside it style the label while the layout, click, tooltip, hover, fade with the
+-- controls and DPI scaling all stay uosc's (`set-button` itself cannot set colors): a red dot and
+-- white bold "LIVE" at the edge, all grey when behind. uosc adds the dark outline (`text_border`).
+-- `\fscx`/`\fscy` shrink uosc's icon-sized font and follow its scale. Colors are ASS BGR. This
+-- relies on the pinned uosc not escaping `icon`; a uosc that does would show the tags as text.
+local LIVE_TEXT_SCALE = 70
+local LIVE_DOT_SCALE = 100
+local LIVE_COLOR_DOT = "&H3C3CE6&"
+local LIVE_COLOR_TEXT = "&HFFFFFF&"
+local LIVE_COLOR_BEHIND = "&H9A9A9A&"
 local live_at_edge = false
 local live_sent = nil
 local live_ticks = 0
@@ -2074,6 +2085,22 @@ local function live_button_available()
     return not shutting_down and state == "playing" and mp.get_property("path") ~= nil
 end
 
+-- The text font is the one uosc uses for its own text (mpv's `osd-font`); characters that could
+-- end an ASS tag or block are dropped so the option cannot break the label.
+-- The dot is U+25CF written as UTF-8 decimal escapes (valid in every Lua version mpv embeds).
+local function live_label(at_edge)
+    local font = (mp.get_property("osd-font") or ""):gsub("[{}\\]", "")
+    if font == "" then
+        font = "sans-serif"
+    end
+    local dot = at_edge and LIVE_COLOR_DOT or LIVE_COLOR_BEHIND
+    local text = at_edge and LIVE_COLOR_TEXT or LIVE_COLOR_BEHIND
+    return string.format(
+        "{\\fn%s\\b1\\fscx%d\\fscy%d\\1c%s}\226\151\143{\\fscx%d\\fscy%d\\1c%s} LIVE",
+        font, LIVE_DOT_SCALE, LIVE_DOT_SCALE, dot, LIVE_TEXT_SCALE, LIVE_TEXT_SCALE, text
+    )
+end
+
 local function send_live_button(json)
     -- Every argument is its own list element; nothing is concatenated into a command string.
     mp.commandv("script-message-to", "uosc", "set-button", "live", json)
@@ -2092,9 +2119,8 @@ local function refresh_live_button()
         end
         live_at_edge = not mp.get_property_bool("pause", false) and info.ahead <= limit
         data = {
-            icon = "sensors",
-            -- uosc draws an active button filled (colors inverted) and an inactive one outlined.
-            active = live_at_edge,
+            icon = live_label(live_at_edge),
+            -- Never `active`: uosc would fill the button white and invert the label colors.
             tooltip = live_at_edge and "Live" or "Go to live",
             command = { "script-message-to", "swarmplay_status", "swarmplay-go-live" },
         }
