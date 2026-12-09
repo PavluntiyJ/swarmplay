@@ -322,6 +322,7 @@ local shutting_down = false
 local poll_in_flight = false
 local poll_timer = nil
 local stats_timer = nil
+local live_timer = nil
 local rebuffer_count = 0
 local last_paused_for_cache = false
 local last_known_peers = 0
@@ -1381,6 +1382,7 @@ local function cleanup()
     stop_polling()
     stop_stall_timer()
     stats_timer = kill_timer(stats_timer)
+    live_timer = kill_timer(live_timer)
     notice_timer = kill_timer(notice_timer)
     cancel_stream_requests()
     cancel_bridge_requests()
@@ -2005,6 +2007,166 @@ local function on_escape()
     end
     return_to_idle()
 end
+
+-- ---------------------------------------------------------------------------------------------
+-- "Go to live" button (uosc managed button "live", declared in uosc.conf `controls=`).
+-- "Live edge" = the end of mpv's demuxer cache, i.e. what the engine has delivered so far. After
+-- an engine stall recovers it bursts the backlog, so the cache can sit 12-32 s ahead of the
+-- playback position: the viewer is that far behind, and this button is the way back.
+-- ---------------------------------------------------------------------------------------------
+-- Live P2P delivery has jitter, so "at live" is a tolerance, not an exact match: playback counts
+-- as live while the cache is at most LIVE_AHEAD_MAX_SECS ahead. Re-entering "live" needs
+-- LIVE_AHEAD_HYSTERESIS_SECS less, so the button does not flicker around the threshold.
+local LIVE_AHEAD_MAX_SECS = 10.0
+local LIVE_AHEAD_HYSTERESIS_SECS = 2.0
+-- A jump lands this far before the cache end. Landing on the very end would underrun at once
+-- (mpv.conf `cache-pause-wait=3` then rebuffers for 3 s); 4.5 s keeps more than that in hand.
+local LIVE_JUMP_MARGIN_SECS = 4.5
+-- A jump shorter than this is not worth a seek (and a seek that short could land behind us).
+local LIVE_MIN_JUMP_SECS = 1.0
+-- Button refresh period. The state comes from properties that change many times a second, so it
+-- is sampled once per period (and sent to uosc only when it changed) instead of observed.
+local LIVE_REFRESH_SECS = 1.0
+-- uosc may finish loading after this script (scripts load in directory order), and a
+-- `script-message-to` sent before its handler exists is lost: the first refreshes re-send the
+-- button every time so it never stays as uosc's "Uninitialized button" placeholder.
+local LIVE_RESEND_TICKS = 10
+-- uosc draws a managed button's `icon` as ASS text and copies the string into the event as is, so
+-- override tags inside it style the label while the layout, click, tooltip, hover, fade with the
+-- controls and DPI scaling all stay uosc's (`set-button` itself cannot set colors): a red dot and
+-- white bold "LIVE" at the edge, all grey when behind. uosc adds the dark outline (`text_border`).
+-- `\fscx`/`\fscy` shrink uosc's icon-sized font and follow its scale. Colors are ASS BGR. This
+-- relies on the pinned uosc not escaping `icon`; a uosc that does would show the tags as text.
+local LIVE_TEXT_SCALE = 70
+local LIVE_DOT_SCALE = 100
+local LIVE_COLOR_DOT = "&H3C3CE6&"
+local LIVE_COLOR_TEXT = "&HFFFFFF&"
+local LIVE_COLOR_BEHIND = "&H9A9A9A&"
+local live_at_edge = false
+local live_sent = nil
+local live_ticks = 0
+
+-- Where playback is relative to the demuxer cache: `ahead` = seconds of media between the playback
+-- position and the cache end, `seek_end` = the last position inside the seekable cache range
+-- that holds the playback position, or nil while no such range exists yet. Returns nil when
+-- nothing is loaded or the demuxer reports no cache. The seekable range can end well before the
+-- cache end (it ends at the last keyframe mpv can seek to), and the live HTTP stream itself is
+-- not seekable (`seekable=no`): a seek inside the range is served from the cache, a seek past
+-- it fails ("Cannot seek in this stream"). So jumps are clamped to `seek_end`, and there is no
+-- jump at all while `seek_end` is nil. The button stays visible meanwhile; it does not blink
+-- out right after a jump just because the new position is past the last seekable keyframe.
+local function live_cache_info()
+    local pos = mp.get_property_number("time-pos")
+    local cache = mp.get_property_native("demuxer-cache-state")
+    if pos == nil or type(cache) ~= "table" then
+        return nil
+    end
+    local cache_end = tonumber(cache["cache-end"])
+    if cache_end == nil then
+        return nil
+    end
+    local seek_end = nil
+    local ranges = cache["seekable-ranges"]
+    if type(ranges) == "table" then
+        for _, range in ipairs(ranges) do
+            local first, last = tonumber(range.start), tonumber(range["end"])
+            if first and last and first <= pos and pos <= last then
+                seek_end = last
+                break
+            end
+        end
+    end
+    return { pos = pos, ahead = math.max(cache_end - pos, 0), seek_end = seek_end }
+end
+
+-- The button only exists while a stream plays (not while waiting, connecting, reconnecting or
+-- failed). Whether a jump is possible right now is decided by `go_to_live`.
+local function live_button_available()
+    return not shutting_down and state == "playing" and mp.get_property("path") ~= nil
+end
+
+-- The text font is the one uosc uses for its own text (mpv's `osd-font`); characters that could
+-- end an ASS tag or block are dropped so the option cannot break the label.
+-- The dot is U+25CF written as UTF-8 decimal escapes (valid in every Lua version mpv embeds).
+local function live_label(at_edge)
+    local font = (mp.get_property("osd-font") or ""):gsub("[{}\\]", "")
+    if font == "" then
+        font = "sans-serif"
+    end
+    local dot = at_edge and LIVE_COLOR_DOT or LIVE_COLOR_BEHIND
+    local text = at_edge and LIVE_COLOR_TEXT or LIVE_COLOR_BEHIND
+    return string.format(
+        "{\\fn%s\\b1\\fscx%d\\fscy%d\\1c%s}\226\151\143{\\fscx%d\\fscy%d\\1c%s} LIVE",
+        font, LIVE_DOT_SCALE, LIVE_DOT_SCALE, dot, LIVE_TEXT_SCALE, LIVE_TEXT_SCALE, text
+    )
+end
+
+local function send_live_button(json)
+    -- Every argument is its own list element; nothing is concatenated into a command string.
+    mp.commandv("script-message-to", "uosc", "set-button", "live", json)
+end
+
+local function refresh_live_button()
+    local info = live_button_available() and live_cache_info() or nil
+    local data
+    if info == nil then
+        live_at_edge = false
+        data = { icon = "sensors", hide = true }
+    else
+        local limit = LIVE_AHEAD_MAX_SECS
+        if not live_at_edge then
+            limit = limit - LIVE_AHEAD_HYSTERESIS_SECS
+        end
+        live_at_edge = not mp.get_property_bool("pause", false) and info.ahead <= limit
+        data = {
+            icon = live_label(live_at_edge),
+            -- Never `active`: uosc would fill the button white and invert the label colors.
+            tooltip = live_at_edge and "Live" or "Go to live",
+            command = { "script-message-to", "swarmplay_status", "swarmplay-go-live" },
+        }
+    end
+    local json = utils.format_json(data)
+    live_ticks = live_ticks + 1
+    if json and (json ~= live_sent or live_ticks <= LIVE_RESEND_TICKS) then
+        live_sent = json
+        send_live_button(json)
+    end
+end
+
+local function go_to_live()
+    if not live_button_available() then
+        return
+    end
+    local info = live_cache_info()
+    if info == nil then
+        return
+    end
+    local target = info.pos
+    if info.seek_end ~= nil then
+        target = math.min(info.pos + info.ahead - LIVE_JUMP_MARGIN_SECS, info.seek_end)
+    end
+    -- Nothing worth skipping (already within the margin, or no seekable range yet): only make
+    -- sure playback is running.
+    if target - info.pos >= LIVE_MIN_JUMP_SECS then
+        mp.msg.info(string.format(
+            "[live] jumping %.1fs forward (cache ahead %.1fs)", target - info.pos, info.ahead
+        ))
+        -- The live HTTP stream reports `seekable=no`, but mpv serves a seek from the demuxer
+        -- cache when the target lies inside a `seekable-ranges` entry; `target` is clamped to
+        -- the range holding the playback position, so `force-seekable` is not needed (and it
+        -- would turn a miss into a low-level seek on a stream the engine cannot rewind).
+        mp.commandv("seek", string.format("%.3f", target), "absolute+exact")
+    end
+    if mp.get_property_bool("pause", false) then
+        mp.set_property_bool("pause", false)
+    end
+    refresh_live_button()
+end
+
+mp.register_script_message("swarmplay-go-live", go_to_live)
+mp.observe_property("pause", "bool", refresh_live_button)
+live_timer = mp.add_periodic_timer(LIVE_REFRESH_SECS, refresh_live_button)
+refresh_live_button()
 
 mp.register_script_message("swarmplay-escape", on_escape)
 mp.register_event("file-loaded", on_file_loaded)

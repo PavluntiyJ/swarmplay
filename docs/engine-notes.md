@@ -46,6 +46,7 @@ Future compatibility note: upstream also publishes `aarch64-apple-darwin`, `x86_
 | `uosc.zip` | `https://github.com/tomasklaen/uosc/releases/download/5.13.0/uosc.zip` | `4be9da3289285300fa374496c3f1bfd7bb20ac08e890d25bd5a06b28eebe4882` |
 | `uosc.conf` | `https://github.com/tomasklaen/uosc/releases/download/5.13.0/uosc.conf` | `d956aea5d2e90f7690ede41c6a23f855d045f3aa9b05932df27d8045fa3b3396` |
 
+- **Before bumping uosc**: the go-to-live label (`button:live` in `uosc.conf`, `live_label()` in `swarmplay_status.lua`) puts ASS override tags in the managed button's `icon`, which uosc 5.13.0 copies into the ASS event unescaped (`ass_mt:txt` in `lib/ass.lua`). After a bump, check with a screenshot that the label still shows a red dot and "LIVE" rather than raw tags.
 - **Note on `ziggy` binaries**: `uosc.zip` bundles Go helper binaries (`scripts/uosc/bin/ziggy-*`, source in `src/ziggy`). Swarmplay strips non-target-OS binaries when packaging.
 
 ---
