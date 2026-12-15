@@ -41,8 +41,14 @@ jobs:
           REPO=$(python3 -c 'import tomllib; print(tomllib.load(open("third-party.toml", "rb"))["outpace"]["repository"])')
           [[ "$REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "unexpected repository: $REPO" >&2; exit 1; }
           echo "repo=$REPO" >> "$GITHUB_OUTPUT"
-          TAG=$(curl -fsSL --proto '=https' "https://api.github.com/repos/${REPO}/releases/latest" \
-            | python3 -c 'import json, sys; print(json.load(sys.stdin)["tag_name"])')
+          # Resolve the latest tag from the web redirect (/releases/latest -> /releases/tag/<tag>)
+          # instead of the REST API: unauthenticated API calls from shared runner IPs hit the
+          # rate limit (HTTP 403), and this job must not hold a token while it runs upstream code.
+          LATEST_URL=$(curl -fsSL --proto '=https' --proto-redir '=https' --max-redirs 5 \
+            -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest")
+          [[ "$LATEST_URL" == "https://github.com/${REPO}/releases/tag/"* ]] \
+            || { echo "unexpected latest-release redirect" >&2; exit 1; }
+          TAG="${LATEST_URL##*/}"
           # The tag is upstream-controlled: only a plain version tag is used anywhere.
           if [[ ! "$TAG" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z]+)*$ ]]; then
             echo "unexpected release tag (not a version)" >&2
