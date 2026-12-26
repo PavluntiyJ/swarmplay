@@ -88,6 +88,17 @@ pub fn build_outpace_command(
     cmd.env("OUTPACE_BIND", format!("127.0.0.1:{port}"));
     cmd.env("OUTPACE_RTMP_BIND", "127.0.0.1:0");
     cmd.env("OUTPACE_DATA_DIR", &paths.outpace_data_dir);
+    // Since 1.6.0 Outpace reads the user's own `outpace.toml` by default, and an invalid one stops
+    // startup. A missing file is an empty layer, so name one that never exists. The name is unique
+    // per launch: settings saved over the HTTP API are never read back. The variable is used
+    // instead of `--no-config` because older engines ignore it but reject unknown flags.
+    cmd.env(
+        "OUTPACE_CONFIG",
+        paths
+            .outpace_data_dir
+            .join(format!("no-config-{}-{port}.toml", std::process::id())),
+    );
+    cmd.env_remove("OUTPACE_DEFAULTS_FILE");
     cmd.env(
         "OUTPACE_ENABLE_INBOUND",
         if config.enable_inbound { "1" } else { "0" },
@@ -480,6 +491,13 @@ mod tests {
             envs.get("OUTPACE_DATA_DIR").and_then(|v| v.as_deref()),
             Some(paths.outpace_data_dir.to_string_lossy().as_ref())
         );
+        let engine_config = envs
+            .get("OUTPACE_CONFIG")
+            .and_then(|v| v.as_deref())
+            .expect("the user's own outpace.toml must not be read");
+        assert!(Path::new(engine_config).starts_with(&paths.outpace_data_dir));
+        assert!(!Path::new(engine_config).exists());
+        assert_eq!(envs.get("OUTPACE_DEFAULTS_FILE"), Some(&None));
         assert_eq!(
             envs.get("OUTPACE_ENABLE_INBOUND")
                 .and_then(|v| v.as_deref()),

@@ -8,12 +8,12 @@ Every Swarmplay release artifact bundles the following unmodified third-party co
 
 ### Outpace Engine (`outpace` / `outpace.exe`)
 
-- **Version**: `v1.5.1`
+- **Version**: `v1.6.0`
 - **Upstream project**: https://github.com/outpace-stream/outpace-engine
 - **License**: GNU Affero General Public License v3.0 or later (`AGPL-3.0-or-later`)
 - **License text**: [licenses/AGPL-3.0.txt](licenses/AGPL-3.0.txt)
-- **Corresponding source archive**: https://github.com/outpace-stream/outpace-engine/archive/refs/tags/v1.5.1.tar.gz (also attached to each Swarmplay GitHub Release)
-- **Binaries**: Swarmplay ships the **unmodified official** upstream `v1.5.1` release binaries: `x86_64-pc-windows-msvc` on Windows (statically linked C runtime, so no Microsoft Visual C++ Redistributable is needed or bundled) and `x86_64-unknown-linux-musl` on Linux. Both are SHA-256-verified against `third-party.toml` when packaging. The source archive above is the corresponding source of both binaries.
+- **Corresponding source archive**: https://github.com/outpace-stream/outpace-engine/archive/refs/tags/v1.6.0.tar.gz (also attached to each Swarmplay GitHub Release)
+- **Binaries**: Swarmplay ships the **unmodified official** upstream `v1.6.0` release binaries: `x86_64-pc-windows-msvc` on Windows (statically linked C runtime, so no Microsoft Visual C++ Redistributable is needed or bundled) and `x86_64-unknown-linux-musl` on Linux. Both are SHA-256-verified against `third-party.toml` when packaging. The source archive above is the corresponding source of both binaries.
 
 ### uosc
 

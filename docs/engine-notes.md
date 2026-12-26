@@ -1,8 +1,8 @@
-# Engine Notes (Outpace v1.5.1 & Player Dependencies)
+# Engine Notes (Outpace v1.6.0 & Player Dependencies)
 
 This document records the verified contracts, CLI behavior, environment variables, HTTP endpoints, pinned release assets, and licensing facts for the upstream components Swarmplay integrates with.
 
-Engine details below were verified directly against `outpace-stream/outpace-engine` tag `v1.3.0`; the `v1.4.0` and `v1.5.1` updates were reviewed against their release notes and re-checked with the contract tests (sections 7 and 8). Sources for the `v1.3.0` verification (`README.md`, `docs/native-api.md`, `docs/configuration.md`, `docs/protocol/compat-matrix.md`, `docs/private-peer-mode.md`, `crates/ace-engine/src/cli.rs`, `crates/ace-engine/src/transport_url.rs`, wiki pages `Playing-Streams`, `Configuration`, `Environment-Variables`, `Command-Line`, `HLS-Output`, `Seeding-and-Peers`, and Release `v1.3.0` `SHA256SUMS`).
+Engine details below were verified directly against `outpace-stream/outpace-engine` tag `v1.3.0`; the `v1.4.0`, `v1.5.1` and `v1.6.0` updates were reviewed against their release notes and re-checked with the contract tests (sections 7 to 9). Sources for the `v1.3.0` verification (`README.md`, `docs/native-api.md`, `docs/configuration.md`, `docs/protocol/compat-matrix.md`, `docs/private-peer-mode.md`, `crates/ace-engine/src/cli.rs`, `crates/ace-engine/src/transport_url.rs`, wiki pages `Playing-Streams`, `Configuration`, `Environment-Variables`, `Command-Line`, `HLS-Output`, `Seeding-and-Peers`, and Release `v1.3.0` `SHA256SUMS`).
 
 > [!NOTE]
 > Examples in this document use the synthetic placeholder identifier `0123456789abcdef0123456789abcdef01234567`.
@@ -11,18 +11,18 @@ Engine details below were verified directly against `outpace-stream/outpace-engi
 
 ### Outpace Engine (`outpace-stream/outpace-engine`, bundled)
 
-- **Version**: `v1.5.1` (published `2026-12-02`; changes since `v1.3.0` that matter to Swarmplay are in sections 7 and 8)
+- **Version**: `v1.6.0` (published `2026-12-24`; changes since `v1.3.0` that matter to Swarmplay are in sections 7 to 9)
 - **License**: `AGPL-3.0-or-later`
-- **Source archive**: `https://github.com/outpace-stream/outpace-engine/archive/refs/tags/v1.5.1.tar.gz` (`SHA-256`: `dd1f4c0f7609e1115eac858e6927b33ab4d1e19928b4801f1bcfb5f43d970bac`)
+- **Source archive**: `https://github.com/outpace-stream/outpace-engine/archive/refs/tags/v1.6.0.tar.gz` (`SHA-256`: `714c33dcd5bbb453888c1bb8ebdfae322328b255704999b55a56829d515d7bb4`)
 - **Shipped binaries**: both platforms ship the **unmodified official** release assets below, downloaded and SHA-256-verified against `third-party.toml` (temporary file, atomic move after verification). The source archive is not built; it is attached to every Swarmplay release as the corresponding source (AGPL).
 - **Windows x64 static CRT**: upstream's official Windows binaries up to `1.4.0` imported `VCRUNTIME140.dll`, which is missing on clean Windows 10/11 and Windows Sandbox without the Visual C++ Redistributable. Swarmplay therefore compiled the unmodified source with `+crt-static` until `v1.5.0`, when upstream started linking the CRT statically (verified in Windows Sandbox without the VC++ runtime). `scripts/fetch-third-party.ps1` runs `scripts/check-windows-pe-deps.ps1` on the downloaded `outpace.exe` and fails the build if `VCRUNTIME*`/`MSVCP*` imports return; `tests/windows_pe_deps.rs` and `--diagnose` repeat the check, and the weekly `check-latest-outpace.yml` opens an `upstream-breakage` issue if the latest upstream Windows asset regresses. In that case keep the current pin and report it upstream rather than bundling the Microsoft runtime.
 
 | Platform | Asset | URL | SHA-256 |
 | --- | --- | --- | --- |
-| Windows x64 (static CRT) | `outpace-1.5.1-x86_64-pc-windows-msvc.zip` | `https://github.com/outpace-stream/outpace-engine/releases/download/v1.5.1/outpace-1.5.1-x86_64-pc-windows-msvc.zip` | `0e1f3af7d85e51777c9acb17b4591b1706cb99504591a183255b5bc4c2d4a091` |
-| Linux x86_64 (musl) | `outpace-1.5.1-x86_64-unknown-linux-musl.tar.gz` | `https://github.com/outpace-stream/outpace-engine/releases/download/v1.5.1/outpace-1.5.1-x86_64-unknown-linux-musl.tar.gz` | `acfa86822cfc95b5c2854478c039481c1c634d5eab928bb6250d761e1402b07b` |
+| Windows x64 (static CRT) | `outpace-1.6.0-x86_64-pc-windows-msvc.zip` | `https://github.com/outpace-stream/outpace-engine/releases/download/v1.6.0/outpace-1.6.0-x86_64-pc-windows-msvc.zip` | `c410628db52df4c07852c0806fcab09fa882eac913721961c9c96f59cae9c8a9` |
+| Linux x86_64 (musl) | `outpace-1.6.0-x86_64-unknown-linux-musl.tar.gz` | `https://github.com/outpace-stream/outpace-engine/releases/download/v1.6.0/outpace-1.6.0-x86_64-unknown-linux-musl.tar.gz` | `3eae083f7da30478af1e7974783bdf7b66e3345b218e3712d178ca2940bbf5c1` |
 
-Future compatibility note: upstream also publishes `aarch64-apple-darwin`, `x86_64-apple-darwin`, `aarch64-pc-windows-msvc`, and `aarch64-unknown-linux-musl` archives for `v1.5.1`.
+Future compatibility note: upstream also publishes `aarch64-apple-darwin`, `x86_64-apple-darwin`, `aarch64-pc-windows-msvc`, and `aarch64-unknown-linux-musl` archives for `v1.6.0`.
 
 ### mpv Windows Portable Build (`shinchiro/mpv-winbuild-cmake`, NOT bundled)
 
@@ -56,7 +56,7 @@ Future compatibility note: upstream also publishes `aarch64-apple-darwin`, `x86_
 `outpace` is a single executable configured via `OUTPACE_*` environment variables rather than daemon CLI flags.
 
 - `outpace serve` (default when invoked with no subcommand):
-  - Takes no flags.
+  - Swarmplay passes no flags. Since `v1.6.0` the engine accepts `--config`, `--no-config` and `--set`; Swarmplay uses `OUTPACE_CONFIG` instead (section 9).
   - Starts the HTTP API on `OUTPACE_BIND`, RTMP ingest on `OUTPACE_RTMP_BIND`, and peer services if enabled.
   - Validates all environment variables strictly at startup before opening any listener; invalid combinations or malformed values exit non-zero naming the offending variable.
   - Stops cleanly on `SIGTERM` or `Ctrl+C`.
@@ -81,6 +81,7 @@ All Outpace daemon settings are read once at startup:
 | `OUTPACE_BIND` | `127.0.0.1:6878` | `127.0.0.1:<random free port>` (`preferred_port` in `config.toml` to pin one) | Loopback-only; avoids colliding with other local P2P engines on the common default port `6878`. |
 | `OUTPACE_RTMP_BIND` | `127.0.0.1:1935` | `127.0.0.1:0` | Ephemeral loopback port avoids conflicts on `1935`. |
 | `OUTPACE_DATA_DIR` | platform data dir + `outpace` | `<swarmplay_data_dir>/outpace` | Stores node identity and warm peer cache cleanly under Swarmplay's directory. The isolated local `.acelive` engine uses its own throwaway `<swarmplay_data_dir>/outpace-local/<launcher pid>` instead ([ADR 0008](adr/0008-local-acelive-files.md)). |
+| `OUTPACE_CONFIG` | platform config dir + `outpace/outpace.toml` (new in v1.6.0) | a file under `<swarmplay_data_dir>/outpace` that never exists | Keeps the user's own Outpace config file out of Swarmplay (section 9). |
 | `OUTPACE_ENABLE_INBOUND` | `true` | `0` | Outbound-only by default (no listening peer port, no Windows Firewall prompt). Configurable to `1` for full-participant mode. |
 | `OUTPACE_ENABLE_SEEDING` | `true` | `1` | Uploads to connected outbound peers (reciprocal seeding). |
 | `OUTPACE_PEER_LISTEN` | `0.0.0.0:8621` | `0.0.0.0:8621` (used only when inbound is enabled) | TCP-only listener when `OUTPACE_ENABLE_INBOUND=1` (no UDP listener; DHT/trackers use outbound ephemeral UDP). |
@@ -307,3 +308,13 @@ Reviewed from the `v1.5.0` and `v1.5.1` release notes; checked with Swarmplay's 
 - **Non-UTF-8 `OUTPACE_*` values stop startup**: Swarmplay sets only ASCII values.
 - **Compat HLS leases end after 60 s without requests (`v1.5.1`)**: Swarmplay maps `/ace/manifest.m3u8` links to native routes (section 5), so this does not apply.
 - **Static CRT on Windows**: see section 1.
+
+## 9. Outpace `v1.6.0` Changes Relevant to Swarmplay
+
+Reviewed from the `v1.6.0` release notes and source; checked with Swarmplay's contract tests against the real `v1.6.0` binary.
+
+- **Config file (`outpace.toml`)**: the engine now reads `OUTPACE_CONFIG`, else `%APPDATA%\outpace\outpace.toml` or `~/.config/outpace/outpace.toml`, and an invalid file stops startup. A file the user keeps for a separate Outpace install must not affect Swarmplay, so `build_outpace_command` points `OUTPACE_CONFIG` at a file that does not exist (a missing file sets nothing) and clears `OUTPACE_DEFAULTS_FILE`. The name is unique per launch, so nothing written by `POST /properties/save` is read on a later start. `--no-config` is not used: engines before `v1.6.0` reject the flag, but ignore the variable.
+- **Settings over HTTP**: `PATCH /properties` changes settings on the running engine without authentication, and upstream has no switch to turn it off. Swarmplay binds to `127.0.0.1` only, and the engine refuses requests from web pages on other sites while its `Host` check is on (the default), but any local program can change the settings of the running engine.
+- **Repeated scenes are skipped** (`OUTPACE_SKIP_REPEATS`, on by default): exact copies that a broadcaster sends again after a stall are left out. Swarmplay keeps the default.
+- **Live playback**: slow pieces are no longer requested again from the same peer, a stream that is receiving data no longer drops all its peers, and peers that never deliver are replaced. No Swarmplay change is needed.
+- **`OUTPACE_SESSION_BUFFER` above `1048576` stops startup**: Swarmplay does not set it.
