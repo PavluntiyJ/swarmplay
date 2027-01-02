@@ -28,7 +28,7 @@ use swarmplay::protocol::{self, RegistrationStatus};
 use swarmplay::update_check;
 use swarmplay::{APP_NAME, APP_VERSION, RELEASES_URL};
 
-const DEFAULT_PREBUFFER_MS: u64 = 30_000;
+const DEFAULT_PREBUFFER_MS: u64 = 20_000;
 const STATUS_POLL_TIMEOUT: Duration = Duration::from_millis(600);
 const IPC_HANDOFF_TIMEOUT: Duration = Duration::from_secs(3);
 const ISOLATED_ENGINE_STARTUP_TIMEOUT: Duration = Duration::from_secs(15);

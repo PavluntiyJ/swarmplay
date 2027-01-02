@@ -143,7 +143,7 @@ Every key is optional; unknown keys are ignored. Restart playback (close all Swa
 | `enable_inbound` | `false` | `true` lets peers connect to you (full participant; Windows Firewall will ask once). |
 | `peer_listen` | `"0.0.0.0:8621"` | Address and port for incoming peer connections when `enable_inbound = true`. |
 | `enable_seeding` | `true` | Upload pieces to peers over connections Swarmplay opened itself. |
-| `prebuffer_ms` | engine default (`30000`) | How much the engine buffers before playback starts, in milliseconds. |
+| `prebuffer_ms` | engine default (`20000`) | How much the engine buffers before playback starts, in milliseconds. The engine waits at most 5 seconds for it after the first data arrives, so a large value is only reached when peers deliver fast enough. |
 | `grace_period_secs` | `15` | How long the engine keeps running after the last window closes, so the next link starts faster. |
 
 Example:

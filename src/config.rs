@@ -27,7 +27,7 @@ pub struct AppConfig {
     /// TCP listen address when `enable_inbound` is enabled (`OUTPACE_PEER_LISTEN`).
     pub peer_listen: String,
     /// Optional server-side startup prebuffer target in milliseconds (`OUTPACE_PREBUFFER_MS`).
-    /// `None` delegates to Outpace's upstream default (`30000`).
+    /// `None` delegates to Outpace's upstream default (`20000`).
     pub prebuffer_ms: Option<u64>,
     /// Preferred loopback port for the local Outpace HTTP API.
     pub preferred_port: u16,
