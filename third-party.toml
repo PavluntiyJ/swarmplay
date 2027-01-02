@@ -13,7 +13,7 @@ version = "1.9.0"
 tag = "v{version}"
 license = "AGPL-3.0-or-later"
 source_url = "https://github.com/{repository}/archive/refs/tags/{tag}.tar.gz"
-source_sha256 = "eb8765642eaf93b8070ddf09f4081fbbb1eb540b07893061f73b1eb9ceb87bc3"
+source_sha256 = "8197df10c08151e93456c62fa9026eac0c7fd30aaa9407af688c223188ad8858"
 # The source archive is not built: it is attached to every release as the corresponding
 # source of the shipped engine binaries (AGPL). Both platforms ship the unmodified official
 # release assets below.
@@ -23,9 +23,9 @@ source_sha256 = "eb8765642eaf93b8070ddf09f4081fbbb1eb540b07893061f73b1eb9ceb87bc
 # runs scripts/check-windows-pe-deps.ps1 on the downloaded binary, and the weekly
 # .github/workflows/check-latest-outpace.yml opens an issue if the imports come back.
 windows_x64_url = "https://github.com/{repository}/releases/download/{tag}/outpace-{version}-x86_64-pc-windows-msvc.zip"
-windows_x64_sha256 = "f0df05488c438b61cbcd35004bf3000856ae07019305c1e049bbf99e90ac2cbe"
+windows_x64_sha256 = "00cd6108065486574981743cdbb1492bea503ae2ced08de94a7dbd7e3a418e61"
 linux_x64_url = "https://github.com/{repository}/releases/download/{tag}/outpace-{version}-x86_64-unknown-linux-musl.tar.gz"
-linux_x64_sha256 = "a3ba55969a6814855a6890298642f74ebcf59a5f28eacc10bd3dc5846a4ed471"
+linux_x64_sha256 = "954efef439814d2fe4ffc4ad4d7dc189b563e3de97d6781ef0a3e99041b4fae8"
 
 [uosc]
 # URLs are templates expanded with {version}, so a Renovate bump of `version` changes them too.

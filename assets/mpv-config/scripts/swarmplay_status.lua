@@ -12,7 +12,7 @@ local opts = {
     status_url = "",
     health_url = "",
     reopen_url = "",
-    prebuffer_ms = 30000,
+    prebuffer_ms = 20000,
     api_mode = "native",
     debug = 0,
     reconnect_timeout_secs = 180,
@@ -973,7 +973,7 @@ local function handle_native_payload(data)
 
     local phase = data.phase
     if phase == "buffering" then
-        local prebuffer_ms = math.max(tonumber(opts.prebuffer_ms) or 30000, 1)
+        local prebuffer_ms = math.max(tonumber(opts.prebuffer_ms) or 20000, 1)
         local buffer_ms = tonumber(data.buffer_ms) or 0
         local pct = math.min(100, math.max(0, math.floor((buffer_ms / prebuffer_ms) * 100)))
         show_status(peers_line(waiting_label(), peers, string.format(tr("buffer"), pct)), false)

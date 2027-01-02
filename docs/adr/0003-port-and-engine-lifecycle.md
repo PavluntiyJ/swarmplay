@@ -21,7 +21,7 @@ Swarmplay launches `outpace serve` on demand when a user clicks an `acestream://
 - **Seeding mode defaults**:
   - Default to **`OUTPACE_ENABLE_INBOUND=0`** and **`OUTPACE_ENABLE_SEEDING=1`** (outbound-only reciprocal seeding: Swarmplay uploads pieces over outbound peer connections it opens without listening on TCP `8621`, avoiding Windows Firewall prompts and UPnP/port-forwarding requirements).
   - Expose an opt-in setting in Swarmplay's configuration file (documented for advanced users) to enable full-participant mode (`OUTPACE_ENABLE_INBOUND=1`, `OUTPACE_ENABLE_SEEDING=1`, `OUTPACE_PEER_LISTEN=0.0.0.0:8621`).
-- **Prebuffer (`OUTPACE_PREBUFFER_MS`)**: Leave at Outpace's upstream default (`30000`) by default and expose it in Swarmplay's configuration file (see [ADR 0002](0002-stream-format-ts-vs-hls.md)).
+- **Prebuffer (`OUTPACE_PREBUFFER_MS`)**: Leave at Outpace's upstream default (`20000` since `v1.9.0`, before `30000`) by default and expose it in Swarmplay's configuration file (see [ADR 0002](0002-stream-format-ts-vs-hls.md)).
 - **Data directory (`OUTPACE_DATA_DIR`)**: Store Outpace identity/cache data under `<swarmplay_data_dir>/outpace` (resolved via the `directories` crate per-user data directory).
 
 ### 2. Multi-Window Engine Reuse & Grace-Period Shutdown

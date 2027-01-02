@@ -1,8 +1,8 @@
-# Engine Notes (Outpace v1.7.0 & Player Dependencies)
+# Engine Notes (Outpace v1.9.0 & Player Dependencies)
 
 This document records the verified contracts, CLI behavior, environment variables, HTTP endpoints, pinned release assets, and licensing facts for the upstream components Swarmplay integrates with.
 
-Engine details below were verified directly against `outpace-stream/outpace-engine` tag `v1.3.0`; the `v1.4.0`, `v1.5.1`, `v1.6.0` and `v1.7.0` updates were reviewed against their release notes and re-checked with the contract tests (sections 7 to 10). Sources for the `v1.3.0` verification (`README.md`, `docs/native-api.md`, `docs/configuration.md`, `docs/protocol/compat-matrix.md`, `docs/private-peer-mode.md`, `crates/ace-engine/src/cli.rs`, `crates/ace-engine/src/transport_url.rs`, wiki pages `Playing-Streams`, `Configuration`, `Environment-Variables`, `Command-Line`, `HLS-Output`, `Seeding-and-Peers`, and Release `v1.3.0` `SHA256SUMS`).
+Engine details below were verified directly against `outpace-stream/outpace-engine` tag `v1.3.0`; the `v1.4.0`, `v1.5.1`, `v1.6.0`, `v1.7.0` and `v1.9.0` updates were reviewed against their release notes and re-checked with the contract tests (sections 7 to 11). Sources for the `v1.3.0` verification (`README.md`, `docs/native-api.md`, `docs/configuration.md`, `docs/protocol/compat-matrix.md`, `docs/private-peer-mode.md`, `crates/ace-engine/src/cli.rs`, `crates/ace-engine/src/transport_url.rs`, wiki pages `Playing-Streams`, `Configuration`, `Environment-Variables`, `Command-Line`, `HLS-Output`, `Seeding-and-Peers`, and Release `v1.3.0` `SHA256SUMS`).
 
 > [!NOTE]
 > Examples in this document use the synthetic placeholder identifier `0123456789abcdef0123456789abcdef01234567`.
@@ -11,18 +11,18 @@ Engine details below were verified directly against `outpace-stream/outpace-engi
 
 ### Outpace Engine (`outpace-stream/outpace-engine`, bundled)
 
-- **Version**: `v1.7.0` (published `2026-12-28`; changes since `v1.3.0` that matter to Swarmplay are in sections 7 to 10)
+- **Version**: `v1.9.0` (published `2027-01-02`; changes since `v1.3.0` that matter to Swarmplay are in sections 7 to 11)
 - **License**: `AGPL-3.0-or-later`
-- **Source archive**: `https://github.com/outpace-stream/outpace-engine/archive/refs/tags/v1.7.0.tar.gz` (`SHA-256`: `eb8765642eaf93b8070ddf09f4081fbbb1eb540b07893061f73b1eb9ceb87bc3`)
+- **Source archive**: `https://github.com/outpace-stream/outpace-engine/archive/refs/tags/v1.9.0.tar.gz` (`SHA-256`: `8197df10c08151e93456c62fa9026eac0c7fd30aaa9407af688c223188ad8858`)
 - **Shipped binaries**: both platforms ship the **unmodified official** release assets below, downloaded and SHA-256-verified against `third-party.toml` (temporary file, atomic move after verification). The source archive is not built; it is attached to every Swarmplay release as the corresponding source (AGPL).
 - **Windows x64 static CRT**: upstream's official Windows binaries up to `1.4.0` imported `VCRUNTIME140.dll`, which is missing on clean Windows 10/11 and Windows Sandbox without the Visual C++ Redistributable. Swarmplay therefore compiled the unmodified source with `+crt-static` until `v1.5.0`, when upstream started linking the CRT statically (verified in Windows Sandbox without the VC++ runtime). `scripts/fetch-third-party.ps1` runs `scripts/check-windows-pe-deps.ps1` on the downloaded `outpace.exe` and fails the build if `VCRUNTIME*`/`MSVCP*` imports return; `tests/windows_pe_deps.rs` and `--diagnose` repeat the check, and the weekly `check-latest-outpace.yml` opens an `upstream-breakage` issue if the latest upstream Windows asset regresses. In that case keep the current pin and report it upstream rather than bundling the Microsoft runtime.
 
 | Platform | Asset | URL | SHA-256 |
 | --- | --- | --- | --- |
-| Windows x64 (static CRT) | `outpace-1.7.0-x86_64-pc-windows-msvc.zip` | `https://github.com/outpace-stream/outpace-engine/releases/download/v1.7.0/outpace-1.7.0-x86_64-pc-windows-msvc.zip` | `f0df05488c438b61cbcd35004bf3000856ae07019305c1e049bbf99e90ac2cbe` |
-| Linux x86_64 (musl) | `outpace-1.7.0-x86_64-unknown-linux-musl.tar.gz` | `https://github.com/outpace-stream/outpace-engine/releases/download/v1.7.0/outpace-1.7.0-x86_64-unknown-linux-musl.tar.gz` | `a3ba55969a6814855a6890298642f74ebcf59a5f28eacc10bd3dc5846a4ed471` |
+| Windows x64 (static CRT) | `outpace-1.9.0-x86_64-pc-windows-msvc.zip` | `https://github.com/outpace-stream/outpace-engine/releases/download/v1.9.0/outpace-1.9.0-x86_64-pc-windows-msvc.zip` | `00cd6108065486574981743cdbb1492bea503ae2ced08de94a7dbd7e3a418e61` |
+| Linux x86_64 (musl) | `outpace-1.9.0-x86_64-unknown-linux-musl.tar.gz` | `https://github.com/outpace-stream/outpace-engine/releases/download/v1.9.0/outpace-1.9.0-x86_64-unknown-linux-musl.tar.gz` | `954efef439814d2fe4ffc4ad4d7dc189b563e3de97d6781ef0a3e99041b4fae8` |
 
-Future compatibility note: upstream also publishes `aarch64-apple-darwin`, `x86_64-apple-darwin`, `aarch64-pc-windows-msvc`, and `aarch64-unknown-linux-musl` archives for `v1.7.0`.
+Future compatibility note: upstream also publishes `aarch64-apple-darwin`, `x86_64-apple-darwin`, `aarch64-pc-windows-msvc`, and `aarch64-unknown-linux-musl` archives for `v1.9.0`.
 
 ### mpv Windows Portable Build (`shinchiro/mpv-winbuild-cmake`, NOT bundled)
 
@@ -94,9 +94,9 @@ All Outpace daemon settings are read once at startup:
 | `OUTPACE_CACHE_TYPE` | `memory` | `memory` | Keeps piece cache in RAM. |
 | `OUTPACE_SEED_RETENTION_SECS` | `45` | default (`45`) | Bounds live reseed RAM to ~45s of media. |
 | `OUTPACE_SEED_STORE_BYTES` | `134217728` (128 MiB) | default (`134217728`) | Per-stream hard safety cap on retained pieces. |
-| `OUTPACE_PREBUFFER_MS` | `30000` | default (`30000`, configurable) | Server-side startup reservoir target before releasing direct TS; exposed in Swarmplay config. |
+| `OUTPACE_PREBUFFER_MS` | `20000` (`30000` before v1.9.0) | default (`20000`, configurable) | Server-side startup reservoir target before releasing direct TS; exposed in Swarmplay config. |
 | `OUTPACE_PREBUFFER_BYTES` | `134217728` (128 MiB) | default | Ceiling on startup reservoir payload. |
-| `OUTPACE_PREBUFFER_TIMEOUT_MS` | `15000` | default | Max wait from first media byte before releasing queued bytes. |
+| `OUTPACE_PREBUFFER_TIMEOUT_MS` | `5000` (`15000` before v1.9.0) | default | Max wait from first media byte before releasing queued bytes. |
 | `OUTPACE_ALLOW_NON_GLOBAL_TRANSPORT` | `false` | unset on the shared engine; `1` only on the isolated per-session engine for a local `.acelive` file | Lets the isolated engine fetch the transport file from Swarmplay's loopback `LocalTransportServer` ([ADR 0008](adr/0008-local-acelive-files.md)); the shared engine keeps SSRF protection for untrusted links. |
 | `OUTPACE_DESCRIPTOR_FALLBACK_ENTRIES` | `64` (new in v1.4.0) | default (`64`) | Size of the last-known-good descriptor cache (section 7). |
 
@@ -327,3 +327,15 @@ Reviewed from the `v1.7.0` release notes; checked with Swarmplay's contract test
 - **New `/status` and `/peers` fields** (`cushion`, `delivery_ms`, `unanswered_timeouts`): added only, no field was removed. Swarmplay does not use them.
 - **Live playback**: retries ask only for the missing part of a piece, peers that keep failing are dialed less often, and raw MPEG-TS resumes at the next keyframe after a gap. No Swarmplay change is needed.
 - **Announced port**: with inbound peers off (Swarmplay's default) the engine no longer tells peers about a closed port. With `OUTPACE_ENABLE_INBOUND=1` and automatic port mapping, the announced port can differ from `OUTPACE_PEER_LISTEN`.
+
+## 11. Outpace `v1.8.0`/`v1.9.0` Changes Relevant to Swarmplay
+
+Reviewed from the `v1.8.0` and `v1.9.0` release notes; checked with Swarmplay's contract tests against the real `v1.9.0` binary. `v1.8.0` was never pinned.
+
+- **Smaller startup buffer (`v1.9.0`)**: `OUTPACE_PREBUFFER_MS` went from `30000` to `20000`, `OUTPACE_PREBUFFER_TIMEOUT_MS` from `15000` to `5000`, and `OUTPACE_HLS_STARTUP_SEGMENTS` from `6` to `3`. Playback starts sooner and about 10 s closer to live, with less media in reserve. Swarmplay follows the upstream default (ADR 0002); `DEFAULT_PREBUFFER_MS` in `src/main.rs` and the overlay's fallback were changed to match, because the overlay computes the buffering percentage from them. Upstream saw no stalls in its trials on four channels, but calculated that from media arrival times, not in a real player.
+- **A custom `prebuffer_ms` is cut short sooner**: Swarmplay does not set `OUTPACE_PREBUFFER_TIMEOUT_MS`, so the wait ends 5 s after the first media byte even if a higher `prebuffer_ms` is not reached.
+- **Starts without full keyframes (`v1.8.0`)**: H.264 channels that never send an IDR frame start at an ordinary I picture. The first frames can be missing or damaged for a moment.
+- **Clock jumps (`v1.8.0`)**: a forward jump of more than 5 s no longer counts as buffered media, so such a stream can take longer to start, up to the startup deadline.
+- **Faster recovery (`v1.9.0`)**: when several peers drop together, the engine reconnects first to those that were just delivering. No Swarmplay change is needed.
+- **New optional features, all off by default**: a second P2P network (`OUTPACE_ENABLE_TVBUS`) and channel lists (`OUTPACE_ENABLE_LISTS`). Swarmplay sets neither.
+- **API additions**: `recovery.skipped_behind_live` on `/status`, and `http_addresses` and `features.search_sources` on `GET /engine`. `http_addresses` is empty on a loopback-only bind. Swarmplay does not use them.
